@@ -374,7 +374,7 @@ export function pluginPage() {
     <div class="row"><h2>官方插件 <small>MIT</small></h2>${textLink('/docs/plugin-beta/', '安装与救援手册')}</div>
     ${pluginCards(true)}
     <p class="plugin-footnote">说明：以上为搭配官方公共组件后的轻量版增量体积（<code>tailscale</code> 含精简核心）；不装公共组件时的独立版安装包仍保留在各插件 GitHub Releases 作为可选备用。</p>
-    <aside class="notice">${icon('info')}<div>官方插件与双公共底座面向 <a href="/devices/">ARM64 完整版机型</a>，不适用于 Lite。RPKG v1.2 支持 <code>plugins:read</code> 只读拓扑能力桥、<code>web_ui.device_action</code> 设备页快捷入口、USB 双向迁移与日志归档、回滚备份清理与 <code>runtime_outdated</code> 链式升级；<code>zteplus-box v2.5.0+</code> 与 <code>zteplus-runtime</code> 面向全体社区插件开放安全沙箱 Lua 5.1 与 5 项微工具。BE5100 已真机验证公共底座、7 款插件与 Tailscale 精简版；Tailscale 完整版、智能流控（<code>smart-qos</code>）与组播转单播（<code>mcast-relay</code>）已完成离线 / <code>rpkg dev</code> 及 CI 验签，待真机补测。安装社区插件前请核对来源、签名和权限。</div></aside>
+    <aside class="notice">${icon('info')}<div>官方插件与双公共底座面向 <a href="/devices/">ARM64 完整版机型</a>，不适用于 Lite。RPKG v1.2 支持 <code>plugins:read</code> 只读拓扑能力桥、<code>web_ui.device_action</code> 设备页快捷入口、USB 双向迁移与日志归档、回滚备份清理与 <code>runtime_outdated</code> 链式升级；<code>zteplus-box v2.5.0+</code> 与 <code>zteplus-runtime</code> 面向全体社区插件开放安全沙箱 Lua 5.1 与 5 项微工具。BE5100 已真机验证 <code>zteplus-box</code>、7 款插件与 Tailscale 精简版；<code>zteplus-runtime</code>、Tailscale 完整版、智能流控（<code>smart-qos</code>）与组播转单播（<code>mcast-relay</code>）已完成离线 / <code>rpkg dev</code> 及 CI 验签，待真机补测。安装社区插件前请核对来源、签名和权限。</div></aside>
     <section class="split developer"><div>
       <div class="eyebrow">${icon('code-xml')}RPKG v1.2 · 低门槛开发 · 欢迎用 AI 辅助</div>
       <h2>自己做插件其实很简单</h2>

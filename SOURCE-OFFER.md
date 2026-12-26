@@ -167,6 +167,6 @@ bash companion/scripts/build-ios.sh dist/ZTEPlus-Tool-ios-arm64.ipa "${VERSION}"
 1. **路由器自更新（`zteplus.xz` / `zteplus-lite-arm5.xz` / `zteplus-lite-arm64.xz`）**：核验压缩前写入 ELF 末尾的 80 字节 `ZTEPSIG1` Ed25519 签名尾标，以及在线 `manifest.json` 中的 `signature` 与 `sha256` 字段。
 2. **`ZTEPlus-Tool` 客户端验签**：读取并核验 `manifest.json` 内联的 **`manifest_signature`**（覆盖 `ZTEPLUS-MANIFEST-V1` 规范载荷）；当清单包含 V2 扩展字段（`lite_version` / 文件项 `version` / `manifest_signature_v2`）时，同步强制核验内联 **`manifest_signature_v2`**（覆盖 `ZTEPLUS-MANIFEST-V2` 规范载荷）。**`ZTEPlus-Tool` 不读取独立的 `manifest.json.sig` 文件。**
 3. **独立签名文件 `manifest.json.sig`**：保存与内联 `manifest_signature` 相同的 `ZTEPLUS-MANIFEST-V1` Ed25519 Base64 签名，供第三方脚本或人工独立验签使用，且其 SHA-256 已纳入 `SHA256SUMS.txt`。
-4. **官方独立插件**：5 款官方插件均在各自独立仓库发布（MIT 协议）并附带独立 Ed25519 公钥 `zteplus-official-plugins.pub`，不打入主仓 Release 与宿主自动更新清单。
+4. **官方独立插件与官方公共底座**：9 款官方插件与 2 个官方公共底座（`zteplus-box`、`zteplus-runtime`）均在各自独立仓库发布（MIT 协议）并附带独立 Ed25519 公钥 `zteplus-official-plugins.pub`，不打入主仓 Release 与宿主自动更新清单。
 
 `THIRD_PARTY_NOTICES.md` 是完整的第三方许可证索引；本文件只负责 GPL 对应源码的获取路径。

@@ -65,4 +65,4 @@
 | **iOS** | **iOS 16.0 及以上**（iPhone / iPad） | ARM64 (`arm64`) | `ZTEPlus-Tool-ios-arm64.ipa` | 🧪 CI 构建 & 核心单测（自签侧载） | 未签名 IPA（静态内嵌 Go 核心与 Dropbear 2026.94，不含开发证书），支持 SideStore / AltStore / TrollStore 安装、本地网络授权、防息屏保活与系统分享/文件导出 |
 | **Python 工具（`tools/`）** | Windows 10+ / macOS 12+ / Linux + **Python 3.10+** | 跨架构 | 离线/只读脚本（零 pip 依赖） | ✅ CI 单测 + 实机验证 | 收敛为无状态离线核验（`zte_cfg.py` / `test_profile_contract.py` / `verify_rpkg.py`）与只读巡检（`backup.py` / `verify_backup.py` / `health_check.py`），安装与恢复统一使用 `ZTEPlus-Tool` |
 
-> 四端工具箱 `ZTEPlus-Tool` 的下载、独立使用场景、CLI 子命令（含 `zteplus-tool ctl` / `mcp`）与离线打包方式详见 [`companion/README.md`](../companion/README.md)。
+> 五端工具箱 `ZTEPlus-Tool` 的下载、独立使用场景、CLI 子命令（含 `zteplus-tool ctl` / `mcp`）与离线打包方式详见 [`companion/README.md`](../companion/README.md)。

@@ -5,7 +5,7 @@
 1. **零 `pip` 依赖的 Python 3.10+ 离线 / 只读工具**：仅使用 Python 标准库（内建纯 Python AES-CBC 与 RFC 8032 Ed25519），用于 `config.bin` 容器解码与往返校验、冷备校验、只读体检、机型契约校验、`.rpkg` 插件离线验签与离线固件结构审计；
 2. **静态 Dropbear 可复现构建脚本（Shell）**：用于在 CI 或本机从锁定上游源码复现构建 `dropbear-arm5.xz` 与 `dropbear-arm64.xz`（静态链接 MIT `musl libc`）。
 
-> 路由器安装、开启 Telnet / 固化持久公钥 SSH、关闭静默升级、原地升级与两档还原原厂已全部统一收敛至四端工具箱 **[`ZTEPlus-Tool`](../companion/README.md)**（原命令行安装脚本已退役，避免与工具箱并行维护两套写入门禁）。
+> 路由器安装、开启 Telnet / 固化持久公钥 SSH、关闭静默升级、原地升级与两档还原原厂已全部统一收敛至五端工具箱 **[`ZTEPlus-Tool`](../companion/README.md)**（原命令行安装脚本已退役，避免与工具箱并行维护两套写入门禁）。
 
 ---
 

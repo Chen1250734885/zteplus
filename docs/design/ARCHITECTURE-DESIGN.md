@@ -10,7 +10,7 @@
 > 5. **通用扩展平台（`v2.0.0` 正式版同发，插件标注 Beta）**。完整版多插件、Lite 单槽均支持本地常驻、冷启动与独立恢复。首版支持 RPKG v1（`v2.0.1` 扩展无环路宿主 DNS 桥 `RPKG_UPSTREAM_DNS` 与可选 `network.redirect_cidrs`，`v2.0.2` 扩展插件通知回环桥 `RPKG_NOTIFY_URL` / `RPKG_NOTIFY_TOKEN`），按发布者与插件 ID 区分身份，宿主独立管理安装、授权和运行。参见[长期兼容设计](PLUGIN-ECOSYSTEM.md)、[宿主与风险授权](PLUGIN-DESIGN.md)、[包格式](RPKG-V1.md)和[面板与时间线](CONSOLE-AND-TIMELINE.md)。BE5100 已完成多插件与 5 款官方插件实机验证，其余机型按验证记录持续补测。
 > 6. **硬件与固件证据**。固件归档提供静态线索，实机记录确定已验证的条件，执行前回读当前设备状态。参见[六机型性能基线与复测范围](DEVICE-VALIDATION.md)。
 >
-> **配套文档**：四端工具箱架构见 [`docs/design/COMPANION-ARCHITECTURE.md`](COMPANION-ARCHITECTURE.md)，API 与 MCP 契约见 [`docs/design/API-CONTRACT.md`](API-CONTRACT.md)，原厂底层调优设计见 [`docs/design/MCP-STOCK-TUNING-DESIGN.md`](MCP-STOCK-TUNING-DESIGN.md)，真机硬件档案见 [`docs/devices/README.md`](../devices/README.md)。
+> **配套文档**：五端工具箱架构见 [`docs/design/COMPANION-ARCHITECTURE.md`](COMPANION-ARCHITECTURE.md)，API 与 MCP 契约见 [`docs/design/API-CONTRACT.md`](API-CONTRACT.md)，原厂底层调优设计见 [`docs/design/MCP-STOCK-TUNING-DESIGN.md`](MCP-STOCK-TUNING-DESIGN.md)，真机硬件档案见 [`docs/devices/README.md`](../devices/README.md)。
 
 ---
 
@@ -44,7 +44,7 @@
 
 ## 2. 一键部署、两档复原与防变砖安全防线
 
-通过独立四端工具箱 **`ZTEPlus 工具箱`（`ZTEPlus-Tool`）**（Windows / macOS / Linux / Android，不含 iOS；内嵌 MIT Dropbear 2026.94 离线引导资产）提供全流程可逆操作：
+通过独立五端工具箱 **`ZTEPlus 工具箱`（`ZTEPlus-Tool`）**（Windows / macOS / Linux / Android / iOS 未签名 IPA；内嵌 MIT Dropbear 2026.94 离线引导资产）提供全流程可逆操作：
 
 ### 2.1 标准开通流水线
 ```text

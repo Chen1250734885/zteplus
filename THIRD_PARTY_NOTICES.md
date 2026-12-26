@@ -20,7 +20,7 @@
 | `iperf3` | `3.17.1` | BSD-3-Clause | 通用诊断插件模板（仓库不含二进制；插件平台 v2 重构中） | ✅ 保留声明 |
 | `lego`（ACME） | 随 `http-gateway` 模板 | MIT | 历史通用模板（仓库不含二进制；插件平台 v2 重构中） | ✅ 保留声明 |
 | `golang.org/x/crypto` / `golang.org/x/sys` | `v0.31.0` / `v0.28.0` | BSD-3-Clause | 仅 `companion/`（`ZTEPlus-Tool`）引入；路由器侧 `src/zteplus/` 零第三方依赖 | 见 §2.4 |
-| 独立官方插件第三方依赖 | 见各独立插件仓库 | MIT / BSD-3-Clause | 5 款官方插件独立维护于 `MiohalationM/zteplus-plugin-*`，不随主仓源码分发 | 见 §2.7 |
+| 独立官方插件与双公共底座第三方依赖 | 见各独立插件与底座仓库 | MIT / BSD-3-Clause | 9 款官方插件与 2 个公共底座独立维护于 `MiohalationM/zteplus-plugin-*`，不随主仓源码分发 | 见 §2.7 |
 | `ca-certificates.crt`（Mozilla CA 根证书包） | 源自 curl `cacert.pem` / Mozilla NSS（`167,431 B`） | **MPL-2.0** | **随仓库存放在 `companion/core/workflow/assets/ca-certificates.crt` 并经 `go:embed` 打入 `ZTEPlus-Tool`**，安装时部署至 `/Plugin/zteplus/config/ca-certificates.crt` | ✅ 依 MPL-2.0 §3.3 与 GPL-3.0 兼容，保留 MPL-2.0 声明与来源链接（见 §2.4） |
 
 ---
@@ -110,13 +110,16 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 | `lucide-preact` | 0.562.0 | ISC（图标部分含 Feather MIT） | `licenses.txt` |
 | `@fontsource-variable/geist` | 5.2.5 | SIL OFL-1.1 | `geist-license.txt` |
 
-### 2.7 独立官方插件仓库
+### 2.7 独立官方插件与官方公共底座仓库
 
-官方 5 款正式插件（`lan-speed` / `ddns` / `wireguard` / `tailscale` / `home-dns`）均维护在各自独立公开仓库中，不打入主仓 `src/zteplus/` 控制面，详细依赖与许可声明随各仓库及其 `.rpkg` 包中的 `THIRD_PARTY_LICENSES.txt` 分发：
+官方 9 款正式插件与 2 个官方公共底座（`zteplus-box` / `zteplus-runtime`）均维护在各自独立公开仓库中（全部以 **MIT License** 开源），不打入主仓 `src/zteplus/` 控制面，详细依赖与许可声明随各仓库及其 `.rpkg` 包中的 `THIRD_PARTY_LICENSES.txt` 分发：
 
+- [**MiohalationM/zteplus-plugin-runtime**](https://github.com/MiohalationM/zteplus-plugin-runtime)（开放社区通用底座）：独立引入 `github.com/yuin/gopher-lua`（MIT，纯 Go Lua 5.1 引擎）。
+- [**MiohalationM/zteplus-plugin-box**](https://github.com/MiohalationM/zteplus-plugin-box)（9 合 1 + 社区通用合体底座）：聚合 9 款官方插件与 `zteplus-plugin-runtime`，继承上述 MIT / BSD-3-Clause 上游依赖声明。
 - [**MiohalationM/zteplus-plugin-wireguard**](https://github.com/MiohalationM/zteplus-plugin-wireguard)：独立引入 `golang.zx2c4.com/wireguard`（MIT）、`rsc.io/qr`（BSD-3-Clause）、`golang.org/x/{crypto,net,sys}`（BSD-3-Clause）。
+- [**MiohalationM/zteplus-plugin-ssh-tunnel**](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel)：独立引入 `golang.org/x/crypto`（BSD-3-Clause）。
 - [**MiohalationM/zteplus-plugin-tailscale**](https://github.com/MiohalationM/zteplus-plugin-tailscale)：控制器纯 Go 标准库；Release 打包时引入上游官方 `tailscaled`（BSD-3-Clause）并随包附带许可声明。
-- [**lan-speed**](https://github.com/MiohalationM/zteplus-plugin-lan-speed) / [**ddns**](https://github.com/MiohalationM/zteplus-plugin-ddns) / [**home-dns**](https://github.com/MiohalationM/zteplus-plugin-home-dns)：纯 Go 标准库零第三方依赖。
+- [**lan-speed**](https://github.com/MiohalationM/zteplus-plugin-lan-speed) / [**ddns**](https://github.com/MiohalationM/zteplus-plugin-ddns) / [**home-dns**](https://github.com/MiohalationM/zteplus-plugin-home-dns) / [**net-capture**](https://github.com/MiohalationM/zteplus-plugin-net-capture) / [**smart-qos**](https://github.com/MiohalationM/zteplus-plugin-smart-qos) / [**mcast-relay**](https://github.com/MiohalationM/zteplus-plugin-mcast-relay)：纯 Go 标准库零第三方依赖。
 
 ---
 
@@ -159,7 +162,7 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 |---:|---|---|---|
 | 1 | `zteplus.xz` | 路由器端静态 ARM64 控制面（CRC32 xz） | 正式 tag 发布强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标，哈希见 `SHA256SUMS.txt` |
 | 2 | `zteplus-lite-arm5.xz` | 无 `/Plugin` 软浮点机型（如 `ZXHN E2631`）`ZTEPlus-Lite (Beta)` 静态 ARMv5 轻量守护（CRC32 xz `dict=2MiB`，≤ `1.65 MiB`） | 正式 tag 发布强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标，哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
-| 3 | `zteplus-lite-arm64.xz` | 无 `/Plugin` ARM64 机型（如 `ZXSLC SR6110`）`ZTEPlus-Lite (Beta)` 静态 ARM64 轻量守护（CRC32 xz `dict=2MiB`，≤ `1.65 MiB`） | 正式 tag 发布强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标，哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
+| 3 | `zteplus-lite-arm64.xz` | 无 `/Plugin` ARM64 机型（如 `ZXSLC SR6110` / `ZXSLC SR6211`）`ZTEPlus-Lite (Beta)` 静态 ARM64 轻量守护（CRC32 xz `dict=2MiB`，≤ `1.65 MiB`） | 正式 tag 发布强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标，哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
 | 4 | `manifest.json` | 路由器在线自更新与工具箱在线安装/原地升级元数据清单（`files` 包含 `zteplus.xz`、`zteplus-lite-arm5.xz`、`zteplus-lite-arm64.xz` 与全部工具箱产物） | `ZTEPlus-Tool` 核验内联 `manifest_signature`（V1）与存在 V2 字段时的 `manifest_signature_v2`（V2）；哈希已纳入 `SHA256SUMS.txt` |
 | 5 | `manifest.json.sig` | `manifest.json` 规范载荷（`ZTEPLUS-MANIFEST-V1`）独立 Ed25519 Base64 签名文件（供外部独立核验；`ZTEPlus-Tool` 不读取该独立文件） | Ed25519 验签（与内联 `manifest_signature` 一致）；哈希已纳入 `SHA256SUMS.txt` |
 | 6 | `ZTEPlus-LICENSES-<tag>.tar.gz` | 全套许可证合规包（含 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`、`web-licenses.txt`、`geist-license.txt`、`dropbear-LICENSE.txt`、`LICENSE-musl-MIT.txt`、`mozilla-ca-MPL-2.0.txt`、`golang-x-BSD-3-Clause.txt`） | 哈希见 `SHA256SUMS.txt` |

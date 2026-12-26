@@ -106,7 +106,7 @@ ls /sbin/iw /sbin/apstats /sbin/wlanconfig /kmodule/lib 2>/dev/null || true
 ### 3.2 差异化逻辑隔离与 `ZTEPlus-Tool` 全端同步清单
 
 - 优先通过 `DeviceProfile` 字段声明差异（含 `Aliases` 处理内部主板代号如 `E3710P` → `SR7110`，以及同密钥兄弟机型的 `AcceptsKey` 校验）；如需扩展 `workflow`（例如不同持久化目录、不同 `sendcmd` 升级开关字段或不同 SSH 用户名），**必须通过 Profile 字段或运行时探测控制**。
-- **同步核对 `ZTEPlus-Tool`（`companion/` 四端共享核心与界面）**：
+- **同步核对 `ZTEPlus-Tool`（`companion/` 五端共享核心与界面）**：
   - `companion/core/ztecfg/profile.go`（注册档案，`be5100` 保持首位；按需声明 `Aliases`、`NoPluginPlatform`、`LitePlatform`）；
   - `companion/core/localui/ui/index.html`（唯一机型下拉框 `#gateProfile` 的静态兜底项）与 `app.js`（动态按返回的 `profiles` 列表渲染自动识别文案，同步空回退文案；Android 端直接复用同一套 `localui` 与 Go 核心）；
   - `companion/scripts/package-macos-app.sh` 与 `companion/README.md`；

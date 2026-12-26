@@ -102,7 +102,7 @@ companion/
 
 ### 2.3 `core/mcpclient` 与路由器原生 MCP 协同
 
-- **协议对接**：直连路由器局域网 Streamable HTTP MCP 服务端 `/api/v1/mcp`（Bearer 令牌鉴权，覆盖 **30 个路由器工具** = 18 只读含原厂 Wi-Fi/FFE/CSP 遥测 + 6 标准写 + 6 默认锁定的 Level-3 原厂底层调优工具、3 个资源与运维提示词，完整遵循路由器 Web UI「管理 → AI 与 MCP」的分工具/分组开关）。
+- **协议对接**：直连路由器局域网 Streamable HTTP MCP 服务端 `/api/v1/mcp`（Bearer 令牌鉴权，覆盖 **32 个路由器工具** = 18 只读含原厂 Wi-Fi/FFE/CSP 遥测 + 6 标准写 + 6 默认锁定的 Level-3 原厂底层调优工具 + 2 默认锁定的原厂网页 `:80` 接口工具、3 个资源与运维提示词，完整遵循路由器 Web UI「管理 → AI 与 MCP」的分工具/分组开关）。
 - **凭据解析优先级**：CLI 参数（`--url` / `--token`）> 环境变量（`ZTEPLUS_URL` / `ZTEPLUS_AI_TOKEN`）> `<ProfileDir>/ai-profile.json`（原子写入且权限严格锁定 `0600`）> 默认端点 `http://192.168.5.1:9099/api/v1/mcp`。
 - **双模式复用**：
   - `zteplus-tool mcp` 仅转接到路由器。旧客户端提交本机操作时提示机主手动处理，包含旧操作的批量请求整体拒绝。
@@ -132,7 +132,7 @@ companion/
 
 | 流水线 | 覆盖范围 | 关键保障 |
 | --- | --- | --- |
-| **CI (`.github/workflows/ci.yml`)** | `web`、`go`（路由器本体）、`companion`（`gofmt` / `go vet` / `-race` / 脚本 `bash -n` + `shellcheck`）、`companion-desktop`（5 平台交叉编译矩阵 + macOS `.zip` 启动包打包验证）、`companion-android`（JDK 17 + Gradle 8.11.1 + `gomobile bind` + `assembleDebug` + `git diff` 确认 `go.mod`/`go.sum` 零污染）、`tools`；支持 `workflow_call` 传入 `ref` 供发版流水线直接复用 | 每次 PR/push 与每次正式发版均先拦截五端编译回归、脚本语法问题与 Android/gomobile 绑定破坏 |
+| **CI (`.github/workflows/ci.yml`)** | `web`、`go`（路由器本体）、`companion`（`gofmt` / `go vet` / `-race` / 脚本 `bash -n` + `shellcheck`）、`companion-desktop`（5 平台交叉编译矩阵 + macOS `.zip` 启动包打包验证）、`companion-android`（JDK 17 + Gradle 8.11.1 + `gomobile bind` + `assembleDebug` + `git diff` 确认 `go.mod`/`go.sum` 零污染）、`companion-ios`（SwiftPM 单测 + XcodeGen + Go `c-archive` `XCFramework` + 未签名 IPA 校验）、`tools`；支持 `workflow_call` 传入 `ref` 供发版流水线直接复用 | 每次 PR/push 与每次正式发版均先拦截五端编译回归、脚本语法问题与 Android/iOS 桥接破坏 |
 | **Release (`.github/workflows/release.yml`)** | `prepare`（锁定 tag 对应精确提交 SHA 并前置校验正式签发 Secrets）→ 并行 `ci`（复用 `ci.yml`）+ `build-android` → `build-release` → `publish-release`，正式 tag 发布交付：1) 路由器 ARM64 `zteplus.xz`（CRC32 + 强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标）与 `zteplus-lite-arm5.xz`；2) 签名 `manifest.json`（覆盖 `ZTEPLUS-MANIFEST-V1`/`V2` 规范载荷）+ `manifest.json.sig`；3) 完整许可证合规包 `ZTEPlus-LICENSES-<tag>.tar.gz`；4) 桌面 5 目标（`windows-amd64.exe`、`darwin-arm64.zip`、`darwin-amd64.zip`、`linux-amd64`、`linux-arm64`）；5) 正式签名 Android `android-arm64.apk`；6) 统一校验汇总 `SHA256SUMS.txt` | 全流程运行在 `ubuntu-latest` runner，全部下游任务强制检出并核对同一精确提交 SHA；正式 tag 推送强制要求 `RELEASE_ED25519_PRIVATE_KEY` 与 Android 正式签名 Secrets（传递 `REQUIRE_RELEASE_SIGNING=1` 且禁止静默回退 Debug APK）；仅手动 `workflow_dispatch` 未配置 Android Keystore 时以 `ZTEPlus-Tool-android-debug-preview.apk` 明确标注预览包；临时 Keystore 在 `if: always()` 中强制清理 |
 
 ---
