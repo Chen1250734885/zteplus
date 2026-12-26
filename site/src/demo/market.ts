@@ -6,7 +6,8 @@ declare const DEMO_CATALOG: CatalogItem[]
 // Offline fallback sizes for simulating full GitHub Release asset selection
 // (including Tailscale's slim/full variants and lightweight shared packages).
 const demoStandaloneMiB: Record<string, number[]> = {
-  box: [2.84],
+  box: [3.18],
+  runtime: [2.27],
   'lan-speed': [2.07],
   ddns: [2.11],
   wireguard: [2.29],
@@ -14,7 +15,8 @@ const demoStandaloneMiB: Record<string, number[]> = {
   'home-dns': [2.03],
   'net-capture': [2.02],
   'smart-qos': [2.1],
-  'ssh-tunnel': [2.39],
+  'ssh-tunnel': [2.43],
+  'mcast-relay': [2.02],
 }
 export const official = DEMO_CATALOG.map((p) => ({
   ...p,
@@ -32,6 +34,7 @@ type Repo = {
 }
 const officialCategoryTopics: Record<string, string[]> = {
   box: ['zteplus-cat-tools', 'runtime'],
+  runtime: ['zteplus-cat-tools', 'runtime', 'lua'],
   'lan-speed': ['zteplus-cat-monitor', 'speedtest'],
   ddns: ['zteplus-cat-network', 'ddns', 'ipv6'],
   wireguard: ['zteplus-cat-network', 'vpn', 'wireguard'],
@@ -40,6 +43,7 @@ const officialCategoryTopics: Record<string, string[]> = {
   'net-capture': ['zteplus-cat-monitor', 'pcap', 'traffic'],
   'smart-qos': ['zteplus-cat-network', 'qos', 'sqm'],
   'ssh-tunnel': ['zteplus-cat-network', 'ssh', 'tunnel'],
+  'mcast-relay': ['zteplus-cat-network', 'iptv', 'multicast'],
 }
 const validRepo = (r: string) => /^[\w-]+\/[\w.-]+$/.test(r) && !r.endsWith('/..') && !r.endsWith('/.')
 const repositories = new Map<string, Repo>(
@@ -72,18 +76,23 @@ async function github<T>(path: string): Promise<T | undefined> {
 }
 function fallback(plugin: CatalogItem & { sizes: number[] }): MarketRelease {
   const isBox = plugin.id === 'box'
+  const isRuntime = isBox || plugin.id === 'runtime'
   const releaseVersions: Record<string, string> = {
-    box: '2.3.0',
-    'ssh-tunnel': '1.1.0',
-    ddns: '1.1.1',
-    'lan-speed': '1.1.1',
+    box: '2.5.0',
+    runtime: '1.0.0',
+    'ssh-tunnel': '1.1.2',
+    'mcast-relay': '1.0.0',
+    ddns: '1.1.2',
+    'lan-speed': '1.1.2',
   }
-  const ver = releaseVersions[plugin.id] ?? '1.1.0'
+  const ver = releaseVersions[plugin.id] ?? '1.1.1'
   const exactStandalone: Record<string, number> = {
-    box: 3003384,
+    box: 3331072,
+    runtime: 2382336,
     'lan-speed': 2176000,
     ddns: 2219520,
-    'ssh-tunnel': 2528768,
+    'ssh-tunnel': 2543616,
+    'mcast-relay': 2116608,
   }
   const exactShared: Record<string, number> = {
     'lan-speed': 14848,
@@ -94,16 +103,17 @@ function fallback(plugin: CatalogItem & { sizes: number[] }): MarketRelease {
     'net-capture': 9216,
     'smart-qos': 11776,
     'ssh-tunnel': 20480,
+    'mcast-relay': 13824,
   }
   const assets: MarketAsset[] = plugin.sizes.map((size, i) => ({
     id: i + 1,
-    name: isBox
-      ? `zteplus-box-${ver}-arm64.rpkg`
+    name: isRuntime
+      ? `zteplus-${plugin.id}-${ver}-arm64.rpkg`
       : `${plugin.id}-${ver}-arm64${!i && plugin.sizes.length > 1 ? '-slim' : ''}.rpkg`,
     size: exactStandalone[plugin.id] ?? Math.round(size * MiB),
     download_count: 0,
   }))
-  if (!isBox) {
+  if (!isRuntime) {
     assets.push({
       id: assets.length + 1,
       name: `${plugin.id}-${ver}-arm64-shared.rpkg`,

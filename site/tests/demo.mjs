@@ -77,7 +77,11 @@ const server = createServer(async (req, res) => {
     res.end()
   }
 })
-const browser = await chromium.launch()
+const browser = await chromium.launch(
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+    : undefined,
+)
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const host = 'http://127.0.0.1:' + server.address().port
 const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, locale: 'zh-CN' })
@@ -350,12 +354,14 @@ try {
   await assert.rejects(api('/rpkg/market', { repo: tailRepo, package: 2, install: true }))
   assert.equal(beforeThird, await free())
   const boxRel = await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-box' })
-  assert.equal(boxRel.tag_name, 'v2.3.0')
-  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-ddns' })).tag_name, 'v1.1.1')
-  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-lan-speed' })).tag_name, 'v1.1.1')
+  assert.equal(boxRel.tag_name, 'v2.5.0')
+  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-runtime' })).tag_name, 'v1.0.0')
+  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-ddns' })).tag_name, 'v1.1.2')
+  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-lan-speed' })).tag_name, 'v1.1.2')
+  assert.equal((await api('/rpkg/market', { repo: 'MiohalationM/zteplus-plugin-mcast-relay' })).tag_name, 'v1.0.0')
   const sshRepo = 'MiohalationM/zteplus-plugin-ssh-tunnel'
   const sshRel = await api('/rpkg/market', { repo: sshRepo })
-  assert.equal(sshRel.tag_name, 'v1.1.0')
+  assert.equal(sshRel.tag_name, 'v1.1.2')
   assert.equal(sshRel.shared_runtime_repo, 'MiohalationM/zteplus-plugin-box')
   await api('/rpkg/market', { repo: sshRepo, package: sshRel.shared_package_id, install: true })
   await nav('/remote')
@@ -440,7 +446,7 @@ try {
   assert(github >= 2)
   const beforeOffline = github
   await page.context().setOffline(true)
-  assert.equal((await api('/rpkg/market', { query: '' })).length, 9)
+  assert.equal((await api('/rpkg/market', { query: '' })).length, 11)
   assert((await api('/rpkg/market', { repo: tailRepo })).recommended_package_id)
   assert.equal(github, beforeOffline)
   await page.context().setOffline(false)

@@ -75,14 +75,14 @@ const ai = [
   ],
   [
     'sliders-horizontal',
-    '原厂调优',
-    '调整无线信道、硬件加速或 DHCP 前，由工具箱核验同固件冷备，再由你二次确认。超时未确认会自动回退。',
+    '原厂设置与调优',
+    '验证原厂管理密码后可直管 NAT、防火墙、定时重启、Mesh 漫游与按 MAC 限速；底层无线与硬件加速调优由工具箱核验冷备并支持超时回退。',
     '/docs/design/mcp-stock-tuning-design/',
   ],
   [
     'blocks',
     '封装插件',
-    '声明支持的插件默认接入只读 MCP，受全局开关控制。借助技能手册，让 AI 协助打包和验证新服务。',
+    '声明支持的插件默认接入只读 MCP。基于 zteplus-box / zteplus-runtime 内置的 Lua 5.1 沙箱与技能手册，AI 可快速生成 6 KiB 级轻量插件。',
     '/docs/skills/zteplus-plugin-adapt/',
   ],
   [
@@ -95,11 +95,19 @@ const ai = [
 export const plugins: [string, string, string, string, string, string?][] = [
   [
     'box',
-    '官方公共组件',
+    '官方与社区合体底座',
     'box',
-    '8 合 1 官方公共组件，一次安装供全部 8 款官方插件共用，省约 82% 闪存与 60% 物理内存。',
-    '~2.89 MiB',
+    '9 合 1 官方插件 + 社区通用运行时（Lua 5.1 安全沙箱与 httpd/fetch/json/kv/notify），一次安装全员共用，省约 82% 闪存与 60% 物理内存。',
+    '~3.18 MiB',
     '一次安装 · 全员共用',
+  ],
+  [
+    'terminal',
+    '社区通用运行底座',
+    'runtime',
+    '精简纯社区底座（Lua 5.1 安全沙箱 + 5 个微工具，不含官方插件），与 zteplus-box v2.5.0+ 接口一致，免白名单复用。',
+    '~2.27 MiB',
+    '纯社区精简底座',
   ],
   [
     'gauge',
@@ -155,20 +163,32 @@ export const plugins: [string, string, string, string, string, string?][] = [
     'key-round',
     'SSH 内网穿透',
     'ssh-tunnel',
-    '免服务端安装 SSH 反向穿透网关，三步向导连接 VPS 或 Cloudflare，支持单端口泛域名入口、TOTP 2FA 与限时自动关门。',
+    '免服务端安装 SSH 反向穿透网关，三步向导连接 VPS 或 Cloudflare，支持单端口泛域名入口、TOTP 2FA、限时关门与重启自动补绑。',
     '~20 KiB',
+  ],
+  [
+    'tv',
+    '组播转单播',
+    'mcast-relay',
+    '将已有 UDP / RTP 组播频道转为局域网 HTTP 直播或定向 UDP 单播，支持 IPTV M3U 订阅、在线试收、多人共享与设备页快捷推送。',
+    '~14 KiB',
   ],
 ]
 
 function pluginCards(full = false) {
   return `<div class="plugin-grid ${full ? 'complete' : ''}">${plugins
-    .map(
-      ([glyph, name, id, text, size, sharedNote]) =>
-        `<a href="${github}-plugin-${id}" class="plugin-card${id === 'box' ? ' is-runtime' : ''}"><span class="glyph">${icon(glyph)}</span><div><h3>${name}</h3><small>${id === 'box' ? 'zteplus-box' : id}</small></div>
-    ${full ? `<p>${text}</p><div class="row meta"><span class="pkg">${id === 'box' ? 'ARM64' : '轻量版'}　${size}${sharedNote ? ` · ${sharedNote}` : ''}</span><span class="repo">${githubIcon}GitHub ${icon('arrow-up-right')}</span></div>` : id === 'box' ? `<span class="runtime-summary">8 合 1 官方公共组件 · ${size} · 一次安装全员共用，省约 82% 闪存与 60% 内存</span>` : ''}</a>`,
-    )
+    .map(([glyph, name, id, text, size, sharedNote]) => {
+      const isRuntime = id === 'box' || id === 'runtime'
+      const pkgId = id === 'box' ? 'zteplus-box' : id === 'runtime' ? 'zteplus-runtime' : id
+      const summary =
+        id === 'box'
+          ? `9 合 1 官方插件 + 社区通用运行时 · ${size} · 一次安装全员共用，省约 82% 闪存与 60% 内存`
+          : `纯社区精简运行底座 · ${size} · Lua 5.1 沙箱与微工具集，免白名单复用`
+      return `<a href="${github}-plugin-${id}" class="plugin-card${isRuntime ? ' is-runtime' : ''}"><span class="glyph">${icon(glyph)}</span><div><h3>${name}</h3><small>${pkgId}</small></div>
+    ${full ? `<p>${text}</p><div class="row meta"><span class="pkg">${isRuntime ? 'ARM64' : '轻量版'}　${size}${sharedNote ? ` · ${sharedNote}` : ''}</span><span class="repo">${githubIcon}GitHub ${icon('arrow-up-right')}</span></div>` : isRuntime ? `<span class="runtime-summary">${summary}</span>` : ''}</a>`
+    })
     .join('')}
-    ${full ? `<a class="author" href="/docs/plugins/"><span class="glyph">${icon('code-xml')}</span><h3>发布你的插件</h3><p>使用 RPKG v1 / v1.1 / v1.2 打包，在独立仓库添加 zteplus-plugin 与 zteplus-cat-* 分类话题，上传 Release 后即可按分类进入市场。</p><span class="author-cta">查看上架指南${icon('arrow-right')}</span></a>` : ''}</div>`
+    ${full ? `<a class="author" href="/docs/plugins/"><span class="glyph">${icon('code-xml')}</span><h3>发布你的插件</h3><p>使用 Lua 5.1 沙箱（3–20 KiB）或 RPKG v1 / v1.1 / v1.2 打包，在独立仓库添加 zteplus-plugin 与 zteplus-cat-* 话题，上传 Release 后即可进入市场。</p><span class="author-cta">查看上架指南${icon('arrow-right')}</span></a>` : ''}</div>`
 }
 
 const benchmarks: {
@@ -260,13 +280,13 @@ function benchmarkSection(compact = false) {
 const pluginDevPillars: [string, string, string][] = [
   [
     'box',
-    '官方公共组件与轻量版更省空间',
-    '一次装好约 2.89 MiB 的 zteplus-box 官方公共组件，其余官方纯 Go 插件轻量版仅 9–30 KiB（闪存省约 82%、并发内存 PSS 降约 60%），支持缺组件一键顺带配好、原位清理旧备份、双 WAN 流量与 USB 外置存储（Beta）。',
+    '双官方底座向社区开放，插件仅 3–20 KiB',
+    'zteplus-box v2.5.0+（3.18 MiB，含 9 款官方插件）与精简版 zteplus-runtime（2.27 MiB）均内置 Lua 5.1 安全沙箱与 httpd/fetch/json/kv/notify 微工具；社区插件免白名单、免编译 Go 即可共享代码页，支持 USB 双向迁移与日志归档。',
   ],
   [
     'sparkles',
-    'rpkg init / dev 零路由器开发',
-    '内置 rpkg init（script / go / page / runtime）脚手架与 rpkg dev 本地模拟宿主（含 plugins:read 接口 Mock），不连路由器也能调试 SDK、CSP 与宿主能力桥；配齐 Skill 与 8 款 MIT 官方插件源码供 AI 辅助封装。',
+    'lua-starter + rpkg dev 零路由器开发',
+    '提供 2.7 KiB 零编译 lua-starter 模板、rpkg init 脚手架与 rpkg dev 本地模拟宿主，不连路由器即可调试 SDK、CSP 与宿主能力桥；配齐 Skill 与 9 款 MIT 官方插件源码供 AI 辅助开发。',
   ],
   [
     'share-2',
@@ -297,7 +317,7 @@ export function home() {
     <section class="band"><div class="wrap split"><div>
       <div class="eyebrow">${icon('smartphone')}ZTEPlus 工具箱</div>
       <h2>连上 Wi-Fi，<br>从手机开始。</h2>
-      <p>Android 手机连上路由器就能安装，不需要电脑和网线。用浏览器看网速、管理设备，设置全屋加密 DNS（DoT / DoH），过滤恶意和追踪域名。</p>
+      <p>Android 手机或 iPhone（iOS 16+ 未签名 IPA）连上路由器就能安装，不需要电脑和网线。用浏览器看网速、管理设备，设置全屋加密 DNS（DoT / DoH），过滤恶意和追踪域名。</p>
       <p>工具箱也可以独立使用。即使不装控制台，也能冷备配置、开关 Telnet、固化公钥 SSH、关闭静默升级或还原原厂。</p>
       ${textLink('/download/', '获取手机与桌面版工具箱')}</div>
       <div class="devices-art">${shot('toolbox-desktop', 'ZTEPlus 工具箱桌面端')}${shot('toolbox-mobile', 'ZTEPlus 工具箱 Android 端', 'phone')}</div>
@@ -354,7 +374,7 @@ export function pluginPage() {
     <div class="row"><h2>官方插件 <small>MIT</small></h2>${textLink('/docs/plugin-beta/', '安装与救援手册')}</div>
     ${pluginCards(true)}
     <p class="plugin-footnote">说明：以上为搭配官方公共组件后的轻量版增量体积（<code>tailscale</code> 含精简核心）；不装公共组件时的独立版安装包仍保留在各插件 GitHub Releases 作为可选备用。</p>
-    <aside class="notice">${icon('info')}<div>官方插件与公共组件面向 <a href="/devices/">ARM64 完整版机型</a>，不适用于 Lite。RPKG v1.2 新增 <code>plugins:read</code> 只读拓扑能力桥、回滚备份清理、<code>runtime_outdated</code> 链式升级与公共组件优先排序；<code>ssh-tunnel v1.1.0</code> 升级三步引导向导并支持单端口泛域名入口。BE5100 已真机验证公共组件、其中 6 款插件及 Tailscale 精简版，Tailscale 完整版与智能流控（smart-qos）已完成离线 / <code>rpkg dev</code> 及 CI 验签，待真机补测。安装社区插件前请核对来源、签名和权限。</div></aside>
+    <aside class="notice">${icon('info')}<div>官方插件与双公共底座面向 <a href="/devices/">ARM64 完整版机型</a>，不适用于 Lite。RPKG v1.2 支持 <code>plugins:read</code> 只读拓扑能力桥、<code>web_ui.device_action</code> 设备页快捷入口、USB 双向迁移与日志归档、回滚备份清理与 <code>runtime_outdated</code> 链式升级；<code>zteplus-box v2.5.0+</code> 与 <code>zteplus-runtime</code> 面向全体社区插件开放安全沙箱 Lua 5.1 与 5 项微工具。BE5100 已真机验证公共底座、7 款插件与 Tailscale 精简版；Tailscale 完整版、智能流控（<code>smart-qos</code>）与组播转单播（<code>mcast-relay</code>）已完成离线 / <code>rpkg dev</code> 及 CI 验签，待真机补测。安装社区插件前请核对来源、签名和权限。</div></aside>
     <section class="split developer"><div>
       <div class="eyebrow">${icon('code-xml')}RPKG v1.2 · 低门槛开发 · 欢迎用 AI 辅助</div>
       <h2>自己做插件其实很简单</h2>

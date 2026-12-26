@@ -111,7 +111,7 @@ ZTEPlus-Tool mcp
 
 ### 3.4 通用扩展插件平台（Beta）
 
-社区插件市场现提供 **7 款独立开源（MIT 协议）的官方 ARM64 插件**（`lan-speed` / `ddns` / `wireguard` / `tailscale` 完整与精简双变体 / `home-dns` / `net-capture` / `smart-qos`）。在控制台「插件」页可直接拖入本地 `.rpkg` 导入（支持未签名本地包与同 ID 平滑升级），或在「探索市场」按 7 大固定分类与近期热度筛选、直接粘贴任意 GitHub 仓库链接，全部公开社区仓库均走 SHA-256 验签镜像加速，并支持按本机架构与 `/Plugin` 余量自动匹配版本、弱网自动断点续传与一键取消；更新主程序不会自动安装或授权任何插件，完整操作见[插件 Beta 指引](PLUGIN-BETA.md)与[插件目录说明](../plugins/README.md)。
+社区插件市场现提供 **9 款独立开源（MIT 协议）的官方 ARM64 插件**（`lan-speed` / `ddns` / `wireguard` / `tailscale` 完整与精简双变体 / `home-dns` / `net-capture` / `smart-qos` / `ssh-tunnel` / `mcast-relay`）与 **2 个官方公共底座**（`zteplus-box` 与 `zteplus-runtime`，均向社区开放安全沙箱 Lua 5.1 与微工具）。在控制台「插件」页可直接拖入本地 `.rpkg` 导入（支持未签名本地包与同 ID 平滑升级），或在「探索市场」按 7 大固定分类与近期热度筛选、直接粘贴任意 GitHub 仓库链接，全部公开社区仓库均走 SHA-256 验签镜像加速，并支持按本机架构与 `/Plugin` 余量自动匹配版本、弱网自动断点续传与一键取消；更新主程序不会自动安装或授权任何插件，完整操作见[插件 Beta 指引](PLUGIN-BETA.md)与[插件目录说明](../plugins/README.md)。
 
 ### 3.5 安全模式与紧急恢复
 
@@ -155,10 +155,10 @@ ZTEPlus-Tool mcp
 | 文档 | 内容 |
 | :--- | :--- |
 | [`docs/README.md`](README.md) | 文档中心总索引与仓库导航地图 |
-| [`companion/README.md`](../companion/README.md) | 四端工具箱 `ZTEPlus-Tool` 使用与构建说明 |
+| [`companion/README.md`](../companion/README.md) | 五端工具箱 `ZTEPlus-Tool`（Win / macOS / Linux / Android / iOS）使用与构建说明 |
 | [`tools/README.md`](../tools/README.md) | 离线核验、只读巡检与静态 Dropbear 可复现构建脚本 |
 | [`docs/COMPATIBILITY.md`](COMPATIBILITY.md) | 机型、固件与宿主机兼容性矩阵 |
-| [`docs/devices/README.md`](devices/README.md) | 7 款支持机型硬件档案索引（6 款全链路验证） |
+| [`docs/devices/README.md`](devices/README.md) | 12 款支持机型硬件档案索引（11 款全链路验证，BE7200 Max 卸载待验） |
 | [`SOURCE-OFFER.md`](../SOURCE-OFFER.md) | GPL-3.0 对应源码与可复现构建命令 |
 | [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | 第三方许可证声明与 2.0 正式发行的 15 个文件清单 |
 | [`docs/design/API-CONTRACT.md`](design/API-CONTRACT.md) | HTTP API v1 与 Streamable HTTP MCP 契约 |

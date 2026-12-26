@@ -51,19 +51,19 @@ for (const [path, title, content, desc] of [
     '/download/',
     '下载中心',
     downloadPage(),
-    '下载 ZTEPlus 工具箱（Android APK / Windows / macOS / Linux，提供官方加速分流与 SHA256 校验），支持中兴路由器原厂 config.bin 冷备、开启永久公钥 SSH、关闭静默升级与一键还原原厂。',
+    '下载 ZTEPlus 工具箱（Android APK / iOS 未签名 IPA / Windows / macOS / Linux，提供官方加速分流与 SHA256 校验），支持中兴路由器原厂 config.bin 冷备、开启永久公钥 SSH、关闭静默升级与一键还原原厂。',
   ],
   [
     '/devices/',
     '支持机型',
     devicePage(),
-    '查询 ZTEPlus 已支持的中兴路由器型号与板号（问天 BE7200 Max / BE7200 Pro+ / BE6800 Pro+、星云 MAX、巡天 BE5100 Pro+ / BE5100 / BE3600 Pro / AX3000 Pro+ / AX3000 / AX3000T / 巡天青春版 AX1500）、最低固件版本与真机实测数据。',
+    '查询 ZTEPlus 已支持的中兴路由器型号与板号（问天 BE7200 Max / BE7200 Pro+ / BE6800 Pro+、星云 MAX、巡天 BE5100 Pro+ / BE5100 / BE3600 Pro / AX5400 Pro+ / AX3000 Pro+ / AX3000 / AX3000T / 巡天青春版 AX1500）、最低固件版本与真机实测数据。',
   ],
   [
     '/plugins/',
     '插件生态',
     pluginPage(),
-    '探索 ZTEPlus 免重启热加载插件市场：官方公共组件（zteplus-box）、8 款轻量版官方开源插件、远程访问集中管理、USB 扩展存储（Beta）与 RPKG v1.2 免路由器本地开发指南。',
+    '探索 ZTEPlus 免重启热加载插件市场：官方与社区双公共底座（zteplus-box / zteplus-runtime，开放 Lua 5.1 安全沙箱与微工具）、9 款 MIT 官方开源插件、远程访问集中管理、USB 双向迁移与 RPKG v1.2 零路由器开发指南。',
   ],
   ['/404.html', '页面未找到', notFound, '页面未找到，试试站内搜索或返回 ZTEPlus 首页。'],
 ] as const)

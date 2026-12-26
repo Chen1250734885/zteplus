@@ -700,7 +700,7 @@ p a,
   margin-top: 36px;
 }
 .plugin-grid:not(.complete) {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .plugin-grid a.is-runtime {
   grid-column: 1 / -1;
@@ -1610,7 +1610,7 @@ dialog::backdrop {
     text-align: left;
     font-size: 13px;
   }
-  .plugin-grid:not(.complete) a:not(.is-runtime):last-child:nth-child(even) {
+  .plugin-grid:not(.complete) a:not(.is-runtime):last-child:nth-child(odd) {
     grid-column: 1/-1;
     flex-direction: row;
     justify-content: center;

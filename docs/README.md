@@ -12,7 +12,7 @@
 | **查看自己手里的路由器是否支持** | [`兼容性矩阵`](COMPATIBILITY.md) · [`真机硬件档案`](devices/README.md) |
 | **为其他中兴路由器提交适配 PR（支持 AI 辅助）** | [`新机型适配与 PR 规范`](DEVICE-ADAPTATION.md) → [`BE7200 Pro+ 实战案例`](devices/CASE-STUDY-SR7410.md) → [`AI 适配技能`](../skills/zteplus-device-adapt/SKILL.md) & [`AGENTS.md`](../AGENTS.md) |
 | **让 AI 助手通过 MCP 运维路由器** | [`AI 运维技能手册`](../skills/zteplus-router/SKILL.md) · [`原厂底层联合调优设计`](design/MCP-STOCK-TUNING-DESIGN.md) · [`API 与 MCP 契约`](design/API-CONTRACT.md) |
-| **参与前后端或工具箱开发** | [`总体架构设计`](design/ARCHITECTURE-DESIGN.md) · [`四端工具箱架构`](design/COMPANION-ARCHITECTURE.md) · [`Web 控制台开发`](../web/README.md) · [`贡献指南`](../CONTRIBUTING.md) |
+| **参与前后端或工具箱开发** | [`总体架构设计`](design/ARCHITECTURE-DESIGN.md) · [`五端工具箱架构`](design/COMPANION-ARCHITECTURE.md) · [`Web 控制台开发`](../web/README.md) · [`贡献指南`](../CONTRIBUTING.md) |
 | **查看架构原则、里程碑与中远期路线图** | [`演进路线图`](ROADMAP.md) · [`插件生态与长期兼容`](design/PLUGIN-ECOSYSTEM.md) · [`双端宿主与授权`](design/PLUGIN-DESIGN.md) · [`RPKG v1`](design/RPKG-V1.md) · [`通用面板、事件与 MCP`](design/CONSOLE-AND-TIMELINE.md) |
 | **安装和恢复插件** | [插件 Beta 操作手册](PLUGIN-BETA.md) · [权限预览、独立打开与面板内展示](design/PLUGIN-RISK-AND-UI.md) |
 | **复用固件差分、双核调度与压测记录** | [`固件、实机与性能回归`](design/DEVICE-VALIDATION.md) · [`历史实测档案`](devices/README.md) |
@@ -26,7 +26,7 @@
 docs/
 ├── README.md                          # 文档中心索引（本页）
 ├── INSTALL-AND-RESTORE.md             # 安装、运维与两档复原原厂指南
-├── COMPATIBILITY.md                   # 路由器机型与四端工具箱兼容性矩阵
+├── COMPATIBILITY.md                   # 路由器机型与五端工具箱兼容性矩阵
 ├── DEVICE-ADAPTATION.md               # 新机型分级适配规范与脱敏采集命令
 ├── PLUGIN-BETA.md                     # 插件 Beta 安装、配置、市场与救援手册
 ├── AUTOMATION.md                      # 健康中心与事件自动化规则说明
@@ -51,7 +51,7 @@ docs/
 │
 ├── design/                            # 总体架构、接口契约与子系统设计
 │   ├── ARCHITECTURE-DESIGN.md         # 路由器端总体架构、DNS/过滤数据面与安全护栏
-│   ├── COMPANION-ARCHITECTURE.md      # ZTEPlus-Tool 四端统一架构设计
+│   ├── COMPANION-ARCHITECTURE.md      # ZTEPlus-Tool 五端统一架构设计
 │   ├── API-CONTRACT.md                # HTTP API v1 与 Streamable HTTP MCP 契约
 │   ├── MCP-STOCK-TUNING-DESIGN.md     # Level-3 原厂底层联合调优与双端回滚设计
 │   ├── DEVICE-VALIDATION.md           # 固件差异、六机型性能基线、离线回放与补验范围
@@ -80,10 +80,10 @@ docs/
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 贡献方向、开发安全红线、本地检查与 PR 提交流程 |
 | [`SOURCE-OFFER.md`](../SOURCE-OFFER.md) | GPL-3.0 对应源码坐标与全平台可复现构建命令 |
 | [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | 第三方开源组件清单、版本锁定、哈希与许可证合规说明 |
-| [`companion/README.md`](../companion/README.md) | 四端工具箱 `ZTEPlus-Tool`（Win / macOS / Linux / Android）使用与构建说明 |
+| [`companion/README.md`](../companion/README.md) | 五端工具箱 `ZTEPlus-Tool`（Win / macOS / Linux / Android / iOS）使用与构建说明 |
 | [`web/README.md`](../web/README.md) | 离线 Preact + Vite Web 控制台设计、交互规范与本地开发指南 |
 | [`tools/README.md`](../tools/README.md) | 零 pip 依赖 Python 3.10+ 离线核验/只读巡检脚本与静态 Dropbear 可复现构建脚本 |
-| [`plugins/README.md`](../plugins/README.md) | 8 款官方独立开源插件（`lan-speed`/`ddns`/`wireguard`/`tailscale`/`home-dns`/`net-capture`/`smart-qos`/`ssh-tunnel`）与官方公共组件 `zteplus-box`、开发模板及上架指南 |
+| [`plugins/README.md`](../plugins/README.md) | 9 款官方独立开源插件（含 `mcast-relay`）与 2 个开放公共底座（`zteplus-box` / `zteplus-runtime`）、开发模板及上架指南 |
 | [`skills/zteplus-router/SKILL.md`](../skills/zteplus-router/SKILL.md) | AI 路由日常排障、加密 DNS / 通用域名过滤、设备管控与原厂硬件调优运维手册 |
 | [`skills/zteplus-device-adapt/SKILL.md`](../skills/zteplus-device-adapt/SKILL.md) | AI 辅助新机型三层分诊与全流程适配工作流 |
 | [`skills/zteplus-plugin-adapt/SKILL.md`](../skills/zteplus-plugin-adapt/SKILL.md) | 为现有服务选择插件实现方式，检查程序、权限、页面和升级，离线预演双端安装 |
