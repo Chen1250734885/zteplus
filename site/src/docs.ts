@@ -660,6 +660,7 @@ export function buildDocs(search: SearchItem[], write: (path: string, html: stri
         <a href="/download/">下载工具箱</a>
         <a href="/devices/">支持机型</a>
         <button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button>
+        <button type="button" class="footer-link" data-open="sponsor">赞赏支持</button>
         <a href="${github}/blob/main/LICENSE">GPL-3.0</a>
         <a href="${github}">GitHub</a>
       </nav>

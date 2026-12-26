@@ -296,5 +296,15 @@ REQUIRE_RPKG_INTEROP=1 python3 -m unittest discover -s tools -v
 
 </details>
 
+- **支持与赞助**：ZTEPlus 全部代码与官方插件永久免费开源、无付费墙。如果它帮到了你，欢迎通过 [**爱发电（Miohalation）**](https://afdian.com/a/miohalation) 或微信赞赏码自愿请作者喝杯咖啡，支持项目持续维护与更新。
+
+<details>
+<summary>☕ 展开微信赞赏码（自愿支持持续维护）</summary>
+
+<br />
+<img src="docs/assets/sponsor-wechat.png" width="240" alt="微信赞赏码（弥央弥央亮晶晶）" />
+
+</details>
+
 - **致谢**：感谢 [`Dropbear`](https://github.com/mkj/dropbear)、[`musl libc`](https://musl.libc.org/)、[`Preact`](https://github.com/preactjs/preact)、[`Vite`](https://github.com/vitejs/vite)、[`mkst/zte-config-utility`](https://github.com/mkst/zte-config-utility)、[`gopher-lua`](https://github.com/yuin/gopher-lua)，以及积极参与功能开发、机型适配与问题定位的社区贡献者（`@Hiyajomaho-num9`、`@WSJAAS`、`@kongjue`、`@zbsdsb` 等）与中兴路由器开源社区（完整第三方声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）。
 - **声明**：非中兴通讯（ZTE）官方项目，与中兴通讯无关联或背书。仅面向用户合法拥有的自有零售设备，全部操作均在局域网本机凭原厂管理员密码完成，不含任何免密未授权漏洞，不分发原厂固件或闭源转发核心。请在遵守当地法律法规的前提下使用，操作前务必先完成原厂 `config.bin` 冷备，使用风险自担。

@@ -5,6 +5,7 @@ export const github = 'https://github.com/MiohalationM/zteplus'
 export const latestRelease = 'v2.3.5'
 export const qqGroupNumber = '1020223454'
 export const qqGroupUrl = 'https://qm.qq.com/q/lRM06u19rW'
+export const afdianUrl = 'https://afdian.com/a/miohalation'
 export const read = (file: string) => readFileSync(file, 'utf8')
 export const source = (file: string) => read('../' + file)
 export const escape = (s: string) =>
@@ -75,13 +76,14 @@ ${
   docs
     ? ''
     : `<footer><div class="wrap"><div class="footer-top">${logo}<nav>${links}<a href="${github}">GitHub ${icon('arrow-up-right')}</a></nav></div>
-<div class="footer-bottom"><span>独立开源社区项目，与中兴通讯无关联。仅用于自有零售设备。</span><button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button><a href="https://linux.do" target="_blank" rel="noopener noreferrer">LINUX DO 社区</a><a href="${github}/blob/main/LICENSE">核心 GPL-3.0</a><span>官方插件 MIT</span></div></div></footer>`
+<div class="footer-bottom"><span>独立开源社区项目，与中兴通讯无关联。仅用于自有零售设备。</span><button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button><button type="button" class="footer-link" data-open="sponsor">赞赏支持</button><a href="https://linux.do" target="_blank" rel="noopener noreferrer">LINUX DO 社区</a><a href="${github}/blob/main/LICENSE">核心 GPL-3.0</a><span>官方插件 MIT</span></div></div></footer>`
 }
 <dialog id="search" aria-label="搜索文档"><div class="search-field">${icon('search')}<input aria-label="输入关键词" type="search" placeholder="搜索文档、机型、命令…" autocomplete="off"><button type="button" class="search-clear" hidden aria-label="清空搜索">${icon('x')}</button><button type="button" data-close aria-label="关闭搜索">${icon('x')}</button></div>
 <div class="search-list"><div role="status"></div><div id="results"></div></div>
 <div class="search-hints">↑ ↓ 切换　 ↵ 打开　 Esc 关闭</div></dialog>
 <dialog id="zoom" aria-label="截图预览"><button type="button" data-close aria-label="关闭预览">${icon('x')}</button><img alt=""></dialog>
 <dialog id="qq-group" class="qr-dialog" aria-label="加入 ZTEPlus QQ 交流群"><div class="qr-top"><strong>ZTEPlus 中兴路由交流群</strong><button type="button" data-close aria-label="关闭弹窗">${icon('x')}</button></div><div class="qr-body"><img loading="lazy" width="440" height="753" src="/assets/qq-group-qr.png" alt="ZTEPlus QQ 交流群二维码（群号 ${qqGroupNumber}）"><div class="qr-meta"><span>群号 <code>${qqGroupNumber}</code></span><button type="button" class="qr-copy" data-copy-text="${qqGroupNumber}">${icon('copy')}<span>复制群号</span></button></div><a class="btn primary qr-join" href="${qqGroupUrl}" target="_blank" rel="noopener noreferrer">直接打开 QQ 加群${icon('arrow-up-right')}</a><p>日常折腾、互助答疑与新机型适配交流</p></div></dialog>
+<dialog id="sponsor" class="qr-dialog" aria-label="支持 ZTEPlus 持续维护"><div class="qr-top"><strong>支持项目持续维护</strong><button type="button" data-close aria-label="关闭弹窗">${icon('x')}</button></div><div class="qr-body"><img loading="lazy" width="512" height="512" src="/assets/sponsor-wechat.png" alt="微信赞赏码（弥央弥央亮晶晶）"><a class="btn primary qr-join" href="${afdianUrl}" target="_blank" rel="noopener noreferrer">前往爱发电支持${icon('arrow-up-right')}</a><p>全部功能永久开源免费、无付费墙，自愿赞赏用于支持持续维护与更新</p></div></dialog>
 <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </body></html>`
 }
