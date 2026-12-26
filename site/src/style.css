@@ -1992,8 +1992,9 @@ dialog::backdrop {
   }
 }
 
-/* QQ group modal & inline triggers */
-.tools .qq-btn {
+/* QQ group & sponsor modal + inline triggers */
+.tools .qq-btn,
+.tools .sponsor-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2004,10 +2005,14 @@ dialog::backdrop {
   color: var(--ink);
   white-space: nowrap;
 }
-.tools .qq-btn svg {
+.tools .qq-btn svg,
+.tools .sponsor-btn svg {
   width: 16px;
   height: 16px;
   flex: none;
+}
+.tools .sponsor-btn svg {
+  color: #e11d48;
 }
 .hero-community {
   margin-top: 18px;
@@ -2045,19 +2050,27 @@ dialog::backdrop {
   cursor: pointer;
 }
 @media (max-width: 1150px) {
-  .tools .qq-btn {
+  .tools .qq-btn,
+  .tools .sponsor-btn {
     display: grid;
     width: 36px;
     padding: 0;
   }
-  .tools .qq-btn span {
+  .tools .qq-btn span,
+  .tools .sponsor-btn span {
     display: none;
   }
 }
 @media (max-width: 960px) {
-  .tools .qq-btn {
+  .tools .qq-btn,
+  .tools .sponsor-btn {
     width: 44px;
     height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .tools .sponsor-btn {
+    display: none;
   }
 }
 @media (max-width: 740px) {

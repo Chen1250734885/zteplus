@@ -16,10 +16,11 @@ An open-source SSH toolbox, zero-flash router dashboard, hot-reloadable plugin m
   <a href="LICENSE"><img src="https://img.shields.io/badge/Core-GPL--3.0-2563eb" alt="Core GPL-3.0" /></a>
   <a href="#official-plugin-ecosystem"><img src="https://img.shields.io/badge/Plugins-MIT-10b981" alt="Official Plugins MIT" /></a>
   <img src="https://img.shields.io/badge/Go-Zero_Deps-00ADD8?logo=go&logoColor=white" alt="Go Pure Stdlib" />
+  <a href="https://afdian.com/a/miohalation"><img src="https://img.shields.io/badge/Sponsor-Afdian-946ce6" alt="Sponsor on Afdian" /></a>
 </p>
 
 <p>
-  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://zteplus.org">Website & Docs</a> · <a href="https://zteplus.org/demo/">Live Demo</a>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://zteplus.org">Website & Docs</a> · <a href="https://zteplus.org/demo/">Live Demo</a> · <a href="#license-credits--disclaimer">Sponsor</a>
 </p>
 
 <p>
@@ -252,13 +253,7 @@ Core architecture invariants enforced by CI:
 - **Community**: Open-source sharing and feedback on [`GitHub Discussions`](https://github.com/MiohalationM/zteplus/discussions), [`LINUX DO`](https://linux.do), and [QQ Group `1020223454`](https://qm.qq.com/q/lRM06u19rW) (Chinese user community).
 - **Support**: ZTEPlus and all official plugins are free and open-source with no paywalls. If it helped you, voluntary support via [**Afdian (Miohalation)**](https://afdian.com/a/miohalation) or the WeChat reward QR below helps keep ongoing maintenance and updates going.
 
-<details>
-<summary>☕ Expand WeChat Reward QR (voluntary support)</summary>
-
-<br />
-<img src="docs/assets/sponsor-wechat.png" width="240" alt="WeChat Reward QR (Miohalation)" />
-
-</details>
+<a href="https://afdian.com/a/miohalation"><img src="docs/assets/sponsor-wechat.png" width="200" alt="WeChat Reward QR (Miohalation)" /></a>
 
 - **Credits**: Built with [`Dropbear`](https://github.com/mkj/dropbear), [`musl libc`](https://musl.libc.org/), [`Preact`](https://github.com/preactjs/preact), [`Vite`](https://github.com/vitejs/vite), [`mkst/zte-config-utility`](https://github.com/mkst/zte-config-utility), [`gopher-lua`](https://github.com/yuin/gopher-lua), community contributors (`@Hiyajomaho-num9`, `@WSJAAS`, `@kongjue`, `@zbsdsb`, etc.), and the open-source ZTE router community (full notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 - **Disclaimer**: Independent community project — not affiliated with or endorsed by ZTE Corporation. Intended strictly for user-owned devices on your own LAN using your stock administrator password. Contains no unauthenticated exploits, stock firmware images, or closed-source forwarding cores. Always create and verify a `config.bin` cold backup before modifying your router.

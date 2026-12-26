@@ -67,10 +67,11 @@ ${path === '/404.html' ? '<meta name="robots" content="noindex">' : `<link rel="
 <button type="button" class="search-open" data-search aria-label="搜索文档">${icon('search')}<span>搜索文档</span><kbd>⌘ K</kbd></button>
 <button type="button" id="theme" aria-label="切换明暗主题" title="切换明暗主题">${icon('moon')}${icon('sun')}</button>
 <button type="button" class="qq-btn" data-open="qq-group" aria-label="加入 QQ 交流群 ${qqGroupNumber}" title="QQ 交流群 ${qqGroupNumber}">${qqIcon}<span>QQ 群</span></button>
+<button type="button" class="sponsor-btn" data-open="sponsor" aria-label="赞赏支持持续维护" title="赞赏支持持续维护">${icon('heart')}<span>赞赏</span></button>
 <a class="git" href="${github}" aria-label="GitHub 仓库" title="GitHub">${githubIcon}</a>
 <button type="button" class="mobile-menu" data-open="menu" aria-label="打开导航">${icon('menu')}</button>
 </div></div></header>
-<dialog id="menu" class="drawer"><div class="drawer-top">${logo}<button type="button" data-close aria-label="关闭导航">${icon('x')}</button></div><nav>${links}<button type="button" class="drawer-action" data-open="qq-group">QQ 交流群 ${qqGroupNumber} ${icon('qr-code')}</button><a href="${github}">GitHub ${icon('arrow-up-right')}</a></nav></dialog>
+<dialog id="menu" class="drawer"><div class="drawer-top">${logo}<button type="button" data-close aria-label="关闭导航">${icon('x')}</button></div><nav>${links}<button type="button" class="drawer-action" data-open="qq-group">QQ 交流群 ${qqGroupNumber} ${icon('qr-code')}</button><button type="button" class="drawer-action" data-open="sponsor">赞赏支持 ${icon('heart')}</button><a href="${github}">GitHub ${icon('arrow-up-right')}</a></nav></dialog>
 <main id="main">${main}</main>
 ${
   docs

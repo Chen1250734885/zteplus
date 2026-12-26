@@ -1074,6 +1074,8 @@
 }
 .prose img[src$='/qq-group-qr.png'],
 .prose img[src$='/sponsor-wechat.png'] {
+  width: auto;
+  max-height: 220px;
   max-width: 240px;
   border-radius: 14px;
 }

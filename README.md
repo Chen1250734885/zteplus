@@ -17,10 +17,11 @@
   <a href="#官方插件生态"><img src="https://img.shields.io/badge/Plugins-MIT-10b981" alt="Official Plugins MIT" /></a>
   <img src="https://img.shields.io/badge/Go-Zero_Deps-00ADD8?logo=go&logoColor=white" alt="Go Pure Stdlib" />
   <a href="https://qm.qq.com/q/lRM06u19rW"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-1020223454-12B7F5" alt="QQ 交流群 1020223454" /></a>
+  <a href="https://afdian.com/a/miohalation"><img src="https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E6%94%AF%E6%8C%81%E7%BB%B4%E6%8A%A4-946ce6" alt="爱发电支持持续维护" /></a>
 </p>
 
 <p>
-  <b>简体中文</b> · <a href="README_EN.md">English</a> · <a href="https://zteplus.org">官网与文档</a> · <a href="https://zteplus.org/demo/">在线体验</a> · <a href="#致谢与声明">QQ 群 1020223454</a>
+  <b>简体中文</b> · <a href="README_EN.md">English</a> · <a href="https://zteplus.org">官网与文档</a> · <a href="https://zteplus.org/demo/">在线体验</a> · <a href="#致谢与声明">QQ 群 1020223454</a> · <a href="#致谢与声明">赞赏支持</a>
 </p>
 
 <p>
@@ -287,24 +288,20 @@ REQUIRE_RPKG_INTEROP=1 python3 -m unittest discover -s tools -v
 
 - **开源协议**：主仓库以 **GNU GPL v3.0**（[`LICENSE`](LICENSE)）开源；9 款官方独立插件与 2 个官方公共底座（`zteplus-plugin-box`、`zteplus-plugin-runtime`）仓库均以 **MIT License** 开源。
 - **社区交流**：欢迎加入 [QQ 交流群 `1020223454`](https://qm.qq.com/q/lRM06u19rW)（日常交流与中兴新机型适配互助），或在 [`GitHub Discussions`](https://github.com/MiohalationM/zteplus/discussions) 与 [`LINUX DO`](https://linux.do) 社区交流反馈。
+- **支持与赞助**：ZTEPlus 全部代码与官方插件永久免费开源、无付费墙。如果它帮到了你，欢迎通过 [**爱发电（Miohalation）**](https://afdian.com/a/miohalation) 或下方微信赞赏码自愿请作者喝杯咖啡，支持项目持续维护与更新。
 
-<details>
-<summary>📱 展开扫码加入 QQ 交流群（群号 <code>1020223454</code>）</summary>
-
-<br />
-<a href="https://qm.qq.com/q/lRM06u19rW"><img src="docs/assets/qq-group-qr.png" width="240" alt="ZTEPlus QQ 交流群二维码（1020223454）" /></a>
-
-</details>
-
-- **支持与赞助**：ZTEPlus 全部代码与官方插件永久免费开源、无付费墙。如果它帮到了你，欢迎通过 [**爱发电（Miohalation）**](https://afdian.com/a/miohalation) 或微信赞赏码自愿请作者喝杯咖啡，支持项目持续维护与更新。
-
-<details>
-<summary>☕ 展开微信赞赏码（自愿支持持续维护）</summary>
-
-<br />
-<img src="docs/assets/sponsor-wechat.png" width="240" alt="微信赞赏码（弥央弥央亮晶晶）" />
-
-</details>
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <a href="https://qm.qq.com/q/lRM06u19rW"><img src="docs/assets/qq-group-qr.png" height="220" alt="ZTEPlus QQ 交流群二维码（1020223454）" /></a><br />
+      <sub>📱 QQ 交流群 <code>1020223454</code></sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="https://afdian.com/a/miohalation"><img src="docs/assets/sponsor-wechat.png" height="220" alt="微信赞赏码（弥央弥央亮晶晶）" /></a><br />
+      <sub>☕ 微信赞赏码 · <a href="https://afdian.com/a/miohalation">爱发电支持</a></sub>
+    </td>
+  </tr>
+</table>
 
 - **致谢**：感谢 [`Dropbear`](https://github.com/mkj/dropbear)、[`musl libc`](https://musl.libc.org/)、[`Preact`](https://github.com/preactjs/preact)、[`Vite`](https://github.com/vitejs/vite)、[`mkst/zte-config-utility`](https://github.com/mkst/zte-config-utility)、[`gopher-lua`](https://github.com/yuin/gopher-lua)，以及积极参与功能开发、机型适配与问题定位的社区贡献者（`@Hiyajomaho-num9`、`@WSJAAS`、`@kongjue`、`@zbsdsb` 等）与中兴路由器开源社区（完整第三方声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）。
 - **声明**：非中兴通讯（ZTE）官方项目，与中兴通讯无关联或背书。仅面向用户合法拥有的自有零售设备，全部操作均在局域网本机凭原厂管理员密码完成，不含任何免密未授权漏洞，不分发原厂固件或闭源转发核心。请在遵守当地法律法规的前提下使用，操作前务必先完成原厂 `config.bin` 冷备，使用风险自担。
