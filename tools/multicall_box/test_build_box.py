@@ -53,17 +53,23 @@ func main() {{
         )
 
     def test_parse_applets_and_presets(self) -> None:
-        self.assertEqual(len(build_box.OFFICIAL_APPLETS), 9)
+        self.assertEqual(len(build_box.OFFICIAL_APPLETS), 10)
         self.assertEqual([a.name for a in build_box.parse_applets("stdlib-5")], build_box.PRESETS["stdlib-5"])
         self.assertEqual([a.name for a in build_box.parse_applets("stdlib-6")], build_box.PRESETS["stdlib-6"])
         self.assertEqual([a.name for a in build_box.parse_applets("stdlib-7")], build_box.PRESETS["stdlib-7"])
         self.assertIn("ssh-tunnel", build_box.PRESETS["all"])
         self.assertIn("mcast-relay", build_box.PRESETS["all"])
+        self.assertIn("runtime", build_box.PRESETS["all"])
         self.assertIn("mcast-relay", build_box.PRESETS["stdlib-7"])
-        self.assertEqual(len(build_box.PRESETS["all"]), 9)
+        self.assertEqual(len(build_box.PRESETS["all"]), 10)
         for preset in ("stdlib-5", "stdlib-6", "stdlib-7"):
             self.assertNotIn("ssh-tunnel", build_box.PRESETS[preset])
+            self.assertNotIn("runtime", build_box.PRESETS[preset])
             self.assertTrue(all(build_box.APPLET_BY_NAME[n].pure_stdlib for n in build_box.PRESETS[preset]))
+        rt_spec = build_box.APPLET_BY_NAME["runtime"]
+        self.assertTrue(rt_spec.multi_register)
+        self.assertFalse(rt_spec.pure_stdlib)
+        self.assertEqual(rt_spec.repo, "zteplus-plugin-runtime")
         ssh_spec = build_box.APPLET_BY_NAME["ssh-tunnel"]
         self.assertEqual(ssh_spec.pkg, "sshtunnel")
         self.assertEqual(ssh_spec.repo, "zteplus-plugin-ssh-tunnel")
@@ -75,6 +81,34 @@ func main() {{
         self.assertEqual([a.name for a in build_box.parse_applets("ddns,home-dns,ddns")], ["ddns", "home-dns"])
         with self.assertRaises(ValueError):
             build_box.parse_applets("nonexistent-applet")
+
+    def test_multi_register_runtime_applet(self) -> None:
+        rt = build_box.APPLET_BY_NAME["runtime"]
+        repo = self.plugins_dir / rt.repo
+        (repo / "applet").mkdir(parents=True)
+        (repo / "go.mod").write_text(f"module {rt.repo}\n\ngo 1.24\n", encoding="utf-8")
+        (repo / "applet" / "rt.go").write_text(
+            """package applet
+
+import "fmt"
+
+func Main() { fmt.Println("rt:main") }
+
+func Register(m map[string]func()) {
+\tm["lua"] = func() { fmt.Println("rt:lua") }
+\tm["fetch"] = func() { fmt.Println("rt:fetch") }
+\tm["runtime"] = Main
+}
+""",
+            encoding="utf-8",
+        )
+        mod = self.tmp / "rt-box"
+        build_box.generate_box_module(mod, self.plugins_dir, [rt])
+        binary = build_box.build_box(mod, [rt], self.tmp / "rt-bin", arch="host", offline=True)
+        subprocess.run([str(binary), "--has", "lua"], check=True)
+        subprocess.run([str(binary), "--has", "fetch"], check=True)
+        self.assertEqual(subprocess.check_output([str(binary), "lua"], text=True).strip(), "rt:lua")
+        self.assertEqual(subprocess.check_output([str(binary), "fetch"], text=True).strip(), "rt:fetch")
 
     def test_official_multicast_applet(self) -> None:
         specs = build_box.parse_applets("all")

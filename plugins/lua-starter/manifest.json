@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "id": "lua-starter",
+  "name": "Lua 轻量插件模板",
+  "version": "1.0.0",
+  "revision": 1,
+  "min_host_version": "2.2.0",
+  "description": "基于 zteplus-box v2.5.0+ / zteplus-runtime 的 6 KiB 零编译社区插件起手模板（含 Web 面板、KV 持久化、定时任务与宿主通知）。",
+  "author": "Community Template",
+  "arch": "any",
+  "kind": "service",
+  "entry": "bin/run.sh",
+  "restart": "on_failure",
+  "memory_mb": 32,
+  "cpu_affinity": "auto",
+  "host_api": [
+    "devices:read",
+    "notify",
+    "summary:write"
+  ],
+  "requires_pkg": {
+    "id": "zteplus-box",
+    "min_version": "2.5.0",
+    "repo": "MiohalationM/zteplus-plugin-box"
+  },
+  "web_ui": {
+    "unix_socket": true,
+    "path": "/",
+    "mount": "menu",
+    "title": "Lua 模板"
+  },
+  "healthcheck": {
+    "http_path": "/health",
+    "interval_s": 30,
+    "timeout_s": 3,
+    "retries": 3
+  },
+  "mcp": {
+    "expose_status": true
+  }
+}

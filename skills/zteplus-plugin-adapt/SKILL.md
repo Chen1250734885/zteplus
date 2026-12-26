@@ -15,8 +15,9 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 | 目标形态 | 参考示例 | 关键清单字段 |
 |---|---|---|
+| 社区免编译轻量插件（**推荐首选，6–20 KiB**） | [lua-starter](../../plugins/lua-starter/README.md)、[zteplus-plugin-runtime](https://github.com/MiohalationM/zteplus-plugin-runtime) | `arch: "any"` + `requires_pkg` 指向 `zteplus-box (>= 2.5.0)` 或 `zteplus-runtime (>= 1.0.0)`，直接复用底座内置 `lua`（Lua 5.1 安全沙箱，含 `zte.http`/`kv`/`fs`/`host`/`timer`/`crypto`）及 `httpd`/`fetch`/`json`/`kv`/`notify` 微工具，免编 Go 零体积膨胀 |
 | 官方纯 Go 零依赖完整插件（含原生界面） | [zteplus-plugin-lan-speed](https://github.com/MiohalationM/zteplus-plugin-lan-speed)、[zteplus-plugin-ddns](https://github.com/MiohalationM/zteplus-plugin-ddns) | `applet/` + `bin/<id>.xz` + `bin/run.sh`（`-format tar`、`xz --lzma2=dict=2MiB --check=crc32`）、`web_ui.port`/`auto_port` + `ui-starter` SDK、`actions`、`mcp.expose_status` |
-| 共享运行时包（Multi-call Box） | `zteplus-box`（见 `tools/multicall_box/README.md`） | `kind: "runtime"`, `entry_mode: "xz_runtime"`；禁止声明 `privileged`、`network`、`requires_pkg`、`web_ui` |
+| 共享运行时包（Multi-call Box / 通用底座） | `zteplus-box` / `zteplus-runtime`（见 `tools/multicall_box/README.md`） | `kind: "runtime"`, `entry_mode: "xz_runtime"`；禁止声明 `privileged`、`network`、`requires_pkg`、`web_ui` |
 | 薄壳复用插件（`-shared.rpkg`） | `tools/multicall_box/build_box.py --emit-shims` | `requires_pkg`（或 `optional: true` 软复用）、`<id>-arm64-shared.rpkg` / `<id>-any-shared.rpkg`（约 `6 KiB`） |
 | 定时任务插件（空闲 0 RAM） | `rpkg init -template script` | `kind: "task"`, `schedule`（`@every 30s`–`168h` 或 5 段 cron）、`restart: "never"` |
 | 特权只读观测 / 抓包诊断插件（纯 Go 零依赖） | [zteplus-plugin-net-capture](https://github.com/MiohalationM/zteplus-plugin-net-capture) | `privileged: true` + `AF_PACKET`/BPF、`memory_mb: 64` + `cpu_affinity: non_cpu0`、解压到 `${RPKG_RUNTIME_DIR}/cache/`、纯内存零闪存写入 |

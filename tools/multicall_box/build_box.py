@@ -80,6 +80,7 @@ class AppletSpec:
     pure_stdlib: bool
     web_port: int  # 0 when web_ui uses a Unix socket (no TCP listener)
     status_path: str
+    multi_register: bool = False  # True when applet exports Register(map[string]func())
 
 
 OFFICIAL_APPLETS: tuple[AppletSpec, ...] = (
@@ -92,6 +93,7 @@ OFFICIAL_APPLETS: tuple[AppletSpec, ...] = (
     AppletSpec("wg-panel", "wgpanel", "zteplus-plugin-wireguard", "wg-panel", "applet_wg_panel", False, 9114, "/api/status"),
     AppletSpec("ssh-tunnel", "sshtunnel", "zteplus-plugin-ssh-tunnel", "ssh-tunnel", "applet_ssh_tunnel", False, 0, "/api/health"),
     AppletSpec("mcast-relay", "mcastrelay", "zteplus-plugin-mcast-relay", "mcast-relay", "applet_mcast_relay", True, 0, "/health"),
+    AppletSpec("runtime", "runtime", "zteplus-plugin-runtime", "zteplus-runtime", "applet_runtime", False, 0, "", multi_register=True),
 )
 
 # Local applets are opt-in until their source repositories are published.
@@ -587,11 +589,15 @@ def generate_box_module(
     for spec in specs:
         repo_dir = resolve_repo_dir(plugins_dir, spec)
         copy_applet_package(repo_dir, spec, mod_dir / "applets" / spec.pkg)
+        if spec.multi_register:
+            init_stmt = f"{spec.pkg}.Register(applets)"
+        else:
+            init_stmt = f"register({json.dumps(spec.name)}, {spec.pkg}.Main)"
         reg_go = (
             f"//go:build {spec.tag} || all_applets\n\n"
             "package main\n\n"
             f'import "{module_name}/applets/{spec.pkg}"\n\n'
-            f"func init() {{ register({json.dumps(spec.name)}, {spec.pkg}.Main) }}\n"
+            f"func init() {{ {init_stmt} }}\n"
         )
         (mod_dir / "cmd" / "zteplus-box" / f"reg_{spec.pkg}.go").write_text(reg_go, encoding="utf-8")
 
