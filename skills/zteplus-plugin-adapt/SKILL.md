@@ -1,9 +1,9 @@
 ---
 name: zteplus-plugin-adapt
-description: 将已有静态二进制或自定义常驻服务、页面、官方公共组件封装为 ZTEPlus RPKG v1/v1.1/v1.2 (.rpkg) 插件，配置表单/模板、动态监听、Multi-call 复用、plugins:read 泛域名发现、冷启动 DNS 回退与 wan_changed 事件、Web 会话持久化、USB 扩展存储（Beta）、原生 DNS/REDIRECT 与离线 dev 调试验证。适用于插件开发者与社区移植。
+description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定义常驻服务、页面、官方公共组件封装为 ZTEPlus RPKG v1/v1.1/v1.2 (.rpkg) 插件，涵盖双开放公共底座（zteplus-box v2.5.0+ / zteplus-runtime）Lua 沙箱与微工具、配置表单/模板、动态监听、web_ui.device_action 声明式设备插槽、Multi-call 复用、plugins:read 泛域名发现、冷启动 DNS 回退与 wan_changed 事件、Web 会话持久化、USB 扩展存储（Beta）、原生 DNS/REDIRECT 与离线 dev 调试验证。适用于插件开发者与社区移植。
 ---
 
-# ZTEPlus `.rpkg` 插件适配指南（v2.2 / RPKG v1.2）
+# ZTEPlus `.rpkg` 插件适配指南（v2.3 / RPKG v1.2）
 
 在 ZTEPlus 仓库根目录工作，遵守 [AGENTS.md](../../AGENTS.md)。公开仓库、示例与测试只放通用合规代码与合成数据，绝不提交真实凭据、私有配置或第三方闭源二进制。
 
@@ -28,6 +28,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 | 现成静态二进制 + 原生配置文件 | [ddns-go](../../plugins/ddns-go/README.md) | `entry`, `ui-schema.json` + `templates/` 或 `config_files`, `web_ui.port`/`auto_port` |
 | 按需局域网诊断服务 | [iperf3](../../plugins/iperf3/README.md) | `restart: "never"`, `network.lan_ports` |
 | 网关穿透与单端口泛域名入口 | [zteplus-plugin-ssh-tunnel](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel) | `min_host_version: "2.2.0"`、`host_api: ["plugins:read", "events:sub"]`、`web_ui.unix_socket: true`、三步引导向导 + 单端口泛域名反代（`*.<base_domain>`，严格 `Host` 匹配 + 拦截 `/api/v1/mcp` 与 `/api/v1/ha`）、ED25519 优先主机密钥协商 |
+| 组播转单播与声明式设备页快捷插槽 | [zteplus-plugin-mcast-relay](https://github.com/MiohalationM/zteplus-plugin-mcast-relay) | `web_ui.unix_socket: true` + `web_ui.device_action`（联网设备弹窗「推送组播」快捷按钮）、`host_api: ["devices:read", "summary:write"]`、按需加退组与定向 UDP 推送 |
 | 原生 DNS 接管插件（`dns_port` / `auto_dns_port`） | [zteplus-plugin-home-dns](https://github.com/MiohalationM/zteplus-plugin-home-dns) | `network.dns_port` 或 `auto_dns_port`（UDP+TCP）、优先复用宿主 `RPKG_UPSTREAM_DNS`（`v2.0.1+`）防环路、分设备/全屋作用域与异常毫秒回落 |
 
 ---
@@ -36,8 +37,8 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 1. **版本门禁与共享运行时**：
    - `min_host_version`：可选 `X.Y.Z`（如 `"2.1.0"`；凡声明 `host_api: ["plugins:read"]` 的插件须设 **`"2.2.0"`**，因旧版宿主校验器不识别该权限）；宿主版本低于要求时拒绝安装（`ErrIncompatibleHost`）。
-   - `kind: "runtime"`：官方公共组件 / 共享二进制运行时包（如 `zteplus-box`），仅支持 1 级扁平依赖（禁止嵌套 `requires_pkg`，亦禁止 `privileged`、`network`、`web_ui`）。
-   - `requires_pkg`：`{ "id": "zteplus-box", "min_version": "2.3.0", "repo": "MiohalationM/zteplus-plugin-box", "optional": false }`。
+   - `kind: "runtime"`：官方公共组件 / 共享二进制运行时包（如 `zteplus-box`、`zteplus-runtime`），仅支持 1 级扁平依赖（禁止嵌套 `requires_pkg`，亦禁止 `privileged`、`network`、`web_ui`）。
+   - `requires_pkg`：`{ "id": "zteplus-box", "min_version": "2.5.0", "repo": "MiohalationM/zteplus-plugin-box", "optional": false }`（或指向 `zteplus-runtime >= 1.0.0`）。
      - `optional: false`（默认）：严格轻量版依赖；运行时缺失、版本不满足、所在 USB 卷未挂载或被隔离时拒绝启动并报告 `missing_dependency`，安装/市场接口返回结构化 **`409 Conflict` JSON**（`error: "runtime_outdated"`，附 `required_id`、`required_min_version`、`installed_version`、`required_repo` 供控制台链式升级），且运行期间阻止卸载被引用的运行时（`depended_by` / `ErrDependencyInUse`）。
      - `optional: true`：软复用；运行时存在且兼容时自动注入 `RPKG_DEP_DIR` / `RPKG_DEP_BIN`，缺失时无报错回退插件自身逻辑。
    - `entry_mode: "xz_runtime"`：将 `<entry>.xz` 压缩包留在闪存，由宿主按 SHA-256 一次性解压到 `tmpfs` `${RPKG_RUNTIME_DIR}` 上级的 `.exec-cache/<sha256>/` 目录实现零拷贝复用（默认预算 `48 MiB`，保留 `8 MiB` 内存余量；需要求 `entry` 非空；`v2.2+` 空间预检不再重复叠加 `xzSize`）。
@@ -73,6 +74,9 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
    - `window.ZTEPlusSDK` 新增：
      - `ZTEPlusSDK.context(force)`：拉取 `GET /api/v1/rpkg-sdk/context`（返回 `version`、`lan_bridge`、`lan_cidr`、`hw_tier`、`vendor`、`usb_present`、`usb_connected`）。
      - `ZTEPlusSDK.toast(message, tone)`：通过同源 `postMessage`（`zteplus-rpkg-toast`）调用宿主统一轻提示。
+   - **声明式宿主界面插槽（`web_ui.device_action`，`v2.3.5+`）**：
+     - 插件严禁直接修改宿主 DOM 或向宿主页面注入脚本，仅允许在 `manifest.json` 声明挂载宿主预留的标准插槽。
+     - 声明 `web_ui.device_action: { "label": "推送组播", "path": "/#mac={mac}" }`（`label` ≤ `32` 字符；`path` 可选，默认 `/#mac={mac}`，仅允许 `/` 或 `#` 开头的相对路径，支持 `{mac}`、`{ip}`、`{name}` 自动 URL 编码，推荐放入 `#` 片段避免设备标识进入服务端日志）后，宿主在插件已安装且可用时于「联网设备」弹窗自动渲染统一风格快捷按钮并通过隔离 `iframe` 打开对应路由；插件停用或卸载时宿主界面零残留（`kind: "page"` 纯静态页亦可配合 `static_dir` 使用）。
 7. **既有核心能力（保持兼容）**：
    - **零牢笼热加载**：不做空 `chroot`，插件安装/更新/启停/配置/卸载绝不重启路由器或 ZTEPlus 面板；`stdout`/`stderr` 自动进 64 KiB（Lite 16 KiB）内存日志环。
    - **配置机制与模板引擎**（`src/zteplus/internal/rpkg/template.go`）：`ui-schema.json` + `templates/` 渲染至 `${RPKG_CONFIG_DIR}/`（仅顶层 `{{ .key }}`、`if`/`if not`/`else`/`end`、`default`、`json`/`yamlQuote`；不支持 `{{- -}}`、`range`、`with`、`else if`、嵌套字段）；也可并用 `config_files` + `defaults/` 提供原始 YAML/JSON/TOML 编辑。
@@ -85,7 +89,43 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 3. Multi-call 官方公共组件复用（`applet/` + `zteplus-box` + `-shared.rpkg` + `zteplus-compact`）
+## 3. 开放社区通用运行时开发规范（`zteplus-box v2.5.0+` / `zteplus-runtime`，推荐首选）
+
+为解决嵌入式路由器闪存与内存紧张问题，官方提供两款对外命令、Lua API 与 `--has <cmd>` 探测协议 **100% 一致** 的开放公共底座（无需官方白名单收录，完整保留 RPKG 独立进程与 `cgroup` 隔离）：
+- [**`zteplus-box v2.5.0+`**](https://github.com/MiohalationM/zteplus-plugin-box)（`~3.18 MiB`）：9 款官方插件 + 6 个社区通用命令，一次安装全员共用；现有 `v2.2+` / `v2.3.5` 面板支持一键自动链式安装与升级。
+- [**`zteplus-runtime v1.0.0+`**](https://github.com/MiohalationM/zteplus-plugin-runtime)（`~2.27 MiB`）：独立精简社区底座，仅含 6 个社区通用命令。
+
+1. **双底座兼容入口模板**（见 [`plugins/lua-starter/`](../../plugins/lua-starter/)，`arch: "any"`，单包约 `6 KiB`）：
+   - `manifest.json` 建议声明 `requires_pkg: { "id": "zteplus-box", "min_version": "2.5.0", "repo": "MiohalationM/zteplus-plugin-box" }`（现网面板可一键联动安装，也可按需改为 `zteplus-runtime >= 1.0.0`），同时 `bin/run.sh` 依次探测 `$RPKG_DEP_BIN` 与 `$RPKG_SHARED_BOX`：
+     ```sh
+     #!/bin/sh
+     set -eu
+     for rt in "${RPKG_DEP_BIN:-}" "${RPKG_SHARED_BOX:-}"; do
+       if [ -x "$rt" ] && "$rt" --has lua >/dev/null 2>&1; then
+         exec "$rt" lua "$RPKG_PKG_DIR/app/main.lua"
+       fi
+     done
+     echo "需要安装 zteplus-box (>= 2.5.0) 或 zteplus-runtime (>= 1.0.0)" >&2
+     exit 1
+     ```
+2. **Layer 1 · 5 个零脚本微工具（纯 Shell / 静态页插件直接调用）**：
+   - `httpd`：托管 `RPKG_ADMIN_SOCKET`（`0600`）或 `127.0.0.1:$RPKG_ADMIN_PORT` 静态页 + `/health` + `/api/config` 原子 JSON 配置读写；
+   - `fetch`：内置系统 CA、代理环境变量与 4 MiB 上限的 HTTPS 客户端（`fetch -f --timeout 10s <url>`）；
+   - `json`：JSON 查询 / 改写 / 删除 / 格式化（替代 `jq`）；
+   - `kv`：限域 `${RPKG_DATA_DIR}/kv.json` 原子键值存储（含空间底线校验）；
+   - `notify`：一行调用宿主通知中心或更新插件状态摘要。
+3. **Layer 2 · 安全沙箱 Lua 5.1 引擎（`lua <entry.lua>`）**：
+   - 全局对象 **`zte`**：
+     - `zte.http.serve_admin(opts)`（自动监听 `RPKG_ADMIN_SOCKET` / `RPKG_ADMIN_PORT`，`web_dir` 静态文件由 Go 直接托管、默认提供 `GET /health -> 204`）、`zte.http.serve_lan(port, opts)`（仅绑定 `RPKG_LAN_IP:<port>` 并校验局域网同网段来源）、`zte.http.fetch(url_or_opts)`（默认 15s/上限 60s，默认 4 MiB/上限 8 MiB）；
+     - `zte.kv`（`get`/`set`/`del`/`all`，原子 `0600` 落盘 `RPKG_DATA_DIR/kv.json`）；
+     - `zte.fs`（`read_data`/`write_data`/`remove_data`/`list_data`/`read_pkg`，全部经 Go `os.Root` 强限域并在写前强制校验 `/Plugin ≥ 2.5 MiB` / USB `≥ 64 MiB`）；
+     - `zte.host`（`devices`/`network`/`plugins`/`notify`/`summary`，直连本机回环且受 `manifest.host_api` 权限控制，不向 Lua 明文暴露 `RPKG_HOST_TOKEN`）；
+     - `zte.json`（`encode`/`decode`）、`zte.crypto`（`sha256`/`hmac_sha256`/`base64_encode`/`base64_decode`/`random_hex`）、`zte.timer`（`every`/`after`，上限 16 个）、`zte.env`（仅白名单 `RPKG_*` 元数据）与限域 `require("mod")`（仅限 `${RPKG_PKG_DIR}` 内 `.lua`）。
+   - **沙箱硬性红线**：默认禁用 `io`、`debug`、`package`、`dofile`、`loadfile`、`load`、`loadstring`、`os.execute`、`os.remove`、`os.rename`、`os.getenv`、`os.exit`（保留 `os.time`/`date`/`clock`/`difftime`）；单事件循环串行调度回调，单次调用带超时上下文（死循环自动中止），默认应用 `GOMEMLIMIT=22MiB` 与 `GOMAXPROCS=1`。
+
+---
+
+## 4. Multi-call 官方公共组件复用（`applet/` + `zteplus-box` + `-shared.rpkg` + `zteplus-compact`）
 
 1. **Go 插件源码约定（零侵入复用）**：
    - 将插件全部核心逻辑放在 `applet/` 包中，导出 `func Main()`（内部使用局部 `flag.NewFlagSet(...)` 解析参数，**严禁**全局 `init()` 注册 `flag` 或修改全局状态导致多 applet 合并冲突）；
@@ -108,16 +148,16 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
      ```
 2. **轻量版 `-shared.rpkg` 命名与市场链式安装**：
    - Release 中可同时上传 `<id>-arm64.rpkg`（独立版备用）与 `<id>-arm64-shared.rpkg` / `<id>-any-shared.rpkg`（轻量版，纯 Go 官方插件实测约 `9–30 KiB`，保持相同 `manifest.id`）；
-   - 当插件 `applet/` 代码升级依赖新版 `zteplus-box` 时，务必同步提升 `requires_pkg.min_version`（如 `"2.3.0"`）并递增 `revision`：ZTEPlus `v2.2+` 市场会据此返回 `shared_runtime_repo` / `shared_package_id` / `standalone_package_id` 并在缺组件或版本过旧（`409 runtime_outdated`）时自动引导用户「先装/升官方公共组件 → 再装轻量版」；
+   - 当插件 `applet/` 代码升级依赖新版 `zteplus-box` 时，务必同步提升 `requires_pkg.min_version`（如 `"2.5.0"`）并递增 `revision`：ZTEPlus `v2.2+` 市场会据此返回 `shared_runtime_repo` / `shared_package_id` / `standalone_package_id` 并在缺组件或版本过旧（`409 runtime_outdated`）时自动引导用户「先装/升官方公共组件 → 再装轻量版」；
    - 备份恢复配方与自动更新队列都会把 `kind: "runtime"` 排在首位，确保公共组件先于依赖插件完成恢复与升级。
 3. **使用 `tools/multicall_box/build_box.py` 构建**：
    ```sh
-   # 打包为 RPKG v1.1 共享运行时包（kind=runtime, entry_mode=xz_runtime）+ 薄壳 run.sh 示例
+   # 打包为 RPKG v1.1 共享运行时包（kind=runtime, entry_mode=xz_runtime，含 9 插件 + 社区运行时）+ 薄壳 run.sh 示例
    python3 tools/multicall_box/build_box.py \
      --plugins-dir /path/to/plugins \
-     --applets stdlib-5 \
+     --applets all \
      --arch arm64 --xz \
-     --version 2.1.0 \
+     --version 2.5.0 \
      --pack-rpkg /tmp/zteplus-box-arm64.rpkg \
      --emit-shims /tmp/zteplus-shims \
      --out /tmp/zteplus-box-arm64
@@ -134,7 +174,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 4. Web UI 登录态隔离与账号会话持久化规范
+## 5. Web UI 登录态隔离与账号会话持久化规范
 
 反向代理 `/api/v1/rpkg-ui/<id>/`（`src/zteplus/internal/rpkghost/webui.go`）会**强制剥离请求中的 `Cookie`、`X-CSRF-Token` 与响应中的 `Set-Cookie`**。这是硬性安全红线：避免第三方插件读取或覆盖 ZTEPlus 面板自身的管理员 `zteplus_session` Cookie。
 
@@ -151,7 +191,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 5. CSP 与零路由器本地开发工作流（`rpkg init` / `rpkg dev`）
+## 6. CSP 与零路由器本地开发工作流（`rpkg init` / `rpkg dev`）
 
 1. **严格 CSP 与静态页约束**：
    - 宿主（含 `rpkg dev`）统一执行 `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`。
@@ -174,7 +214,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 6. USB 外接存储（Beta）适配规范
+## 7. USB 外接存储（Beta）适配规范
 
 - 在 `manifest.json` 通过 `requires.storage` 声明存储偏好：
   - `"any"`：默认，可装内置 `/Plugin` 或已绑定 USB 卷；
@@ -189,7 +229,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 7. 便携备份配方兼容性（`.zteplus` Backup Recipe）
+## 8. 便携备份配方兼容性（`.zteplus` Backup Recipe）
 
 - ZTEPlus 备份与快照仅导出轻量无密配方 `PluginRecipe`（ID、版本、市场仓库、存储位置、网络作用域及非敏感 `values`），**绝不**导出二进制、内联脚本、原始配置文件或任何密钥；恢复时**不会**自动下载插件，仅记录 `pending_plugin_recipes` 供用户手动确认安装/应用。
 - 开发者规范：
@@ -198,7 +238,7 @@ description: 将已有静态二进制或自定义常驻服务、页面、官方�
 
 ---
 
-## 8. 打包、双端离线校验与上架社区市场
+## 9. 打包、双端离线校验与上架社区市场
 
 ```sh
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
@@ -236,15 +276,17 @@ ZTEPlus 面板「插件 → 探索市场」通过 GitHub 搜索 `topic:zteplus-p
 
 ---
 
-## 9. 交付自检清单
+## 10. 交付自检清单
 
 - [ ] `manifest.json` 的 `id`、`arch`、`kind`、`entry`、`entry_mode`、`min_host_version`、`memory_mb` 与目标二进制一致（`kind: "page"` 无 `entry`/`port`/`auto_port`/`unix_socket`）；
 - [ ] `rpkg lint`、`rpkg verify` 与 `tools/verify_rpkg.py` 全部通过；
+- [ ] 若为社区免编译 Lua 插件，已声明 `arch: "any"` + `requires_pkg`（`zteplus-box >= 2.5.0` 或 `zteplus-runtime >= 1.0.0`），`bin/run.sh` 兼容探测 `$RPKG_DEP_BIN` / `$RPKG_SHARED_BOX`（`--has lua`），未依赖被沙箱禁用的 `io`/`os.execute`/`debug`/`package`；
 - [ ] 若支持 Multi-call 复用，逻辑已拆分至 `applet/`（`func Main()` + 局部 `FlagSet`），`bin/run.sh` 正确按 `RPKG_DEP_BIN` → `RPKG_SHARED_BOX` → `RPKG_BUILTIN_BOX --applet` → 回退解析；
+- [ ] 若声明 `web_ui.device_action`，`label ≤ 32` 且 `path` 为 `/` 或 `#` 开头相对路径（设备参数放 `#` 片段），未向宿主页面注入脚本或修改宿主 DOM；
 - [ ] 进程响应 `SIGTERM` 干净退出（必要时声明 `stop` / `reload`）；日志走 stdout/stderr，可再生缓存放 `${RPKG_RUNTIME_DIR}`，持久化放 `${RPKG_DATA_DIR}`；
 - [ ] 如使用 `host_api`，仅申请最小 `host_api` scopes（`plugins:read` 仅用于只读拓扑展示并兼容旧宿主 `403`/`404`）；`notify` 仅在真实状态跃迁时触发、禁代理短超时不持锁；`summary:write` 不上报密钥；
 - [ ] 凡有外部域名请求的插件均已配备冷启动 `127.0.0.1:$RPKG_DNS_PORT`（默认 `1054`）限时回退；订阅 `events:sub` 时兼容 `wan_changed` 的 `payload` 嵌套与扁平格式；
-- [ ] 如需第三方账号登录态，已按第 4 节选用服务端 `${RPKG_DATA_DIR}`/`secret: true`、带前缀 `Authorization: Bearer` 或 `direct_ui_url` 直连方案，未假设反代会透传 `Cookie`/`Set-Cookie`；
+- [ ] 如需第三方账号登录态，已按第 5 节选用服务端 `${RPKG_DATA_DIR}`/`secret: true`、带前缀 `Authorization: Bearer` 或 `direct_ui_url` 直连方案，未假设反代会透传 `Cookie`/`Set-Cookie`；
 - [ ] 所有前端 JS 外置满足 `script-src 'self'` CSP，且已用 `rpkg dev -dir <dir>` 在亮/暗主题下完成零路由器自测；
 - [ ] 全部敏感字段标记 `secret: true`（且升级未降级为 `text`）；USB 存储类插件未向内置 `/Plugin` 写大文件，并妥善处理 `noexec` 与 `waiting_usb`/`usb_detached`；
 - [ ] 如上架 GitHub 社区市场，已使用独立公开仓库、填好 `Description`、打齐 Topics、发布非 Draft/Pre-release 正式 Release、递增 `revision` 且未提交 `.key` 私钥。

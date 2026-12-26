@@ -1,6 +1,7 @@
 # Multi-call Binary 插件运行时 PoC 设计与实测评估
 
-> **状态**：实验性 PoC / 设计参考（不改动主仓现有代码与 `.rpkg` 兼容契约）。  
+> **状态**：早期 7 插件 PoC 基准档案（完整保留初版实测对照数据）。现网已基于本方案落地为正式双开放公共底座：[**`zteplus-box v2.5.0+`**](https://github.com/MiohalationM/zteplus-plugin-box)（9 合 1 官方插件 + 开放社区 Lua 5.1 / 微工具运行时，`~3.18 MiB` `xz`）与独立社区底座 [**`zteplus-runtime v1.0.0+`**](https://github.com/MiohalationM/zteplus-plugin-runtime)（`~2.27 MiB` `xz`），最新契约见 [`RPKG-V1.md`](RPKG-V1.md) 与 [`plugins/README.md`](../../plugins/README.md)。
+>
 > **配套脚本**：[`tools/multicall_box/build_box.py`](../../tools/multicall_box/build_box.py)（零第三方 Python 依赖，支持按需组合编译 ARM64 静态二进制与本地复现基准）。
 
 ## 1. 背景与动机
