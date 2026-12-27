@@ -245,7 +245,7 @@ p a,
 }
 .top-inner {
   height: calc(var(--bar) - 1px);
-  gap: clamp(36px, 5vw, 76px);
+  gap: clamp(20px, 2.6vw, 44px);
 }
 .brand {
   font-size: 22px;
@@ -253,13 +253,16 @@ p a,
   gap: 9px;
   font-weight: 760;
   color: var(--ink) !important;
-}
-.top-inner nav,
-.footer-top nav {
-  gap: clamp(18px, 2.4vw, 34px);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .top-inner nav {
+  gap: clamp(14px, 1.8vw, 24px);
   height: 100%;
+  flex-shrink: 0;
+}
+.footer-top nav {
+  gap: clamp(18px, 2.4vw, 34px);
 }
 .top-inner nav a,
 .footer-top nav a {
@@ -287,7 +290,8 @@ p a,
 }
 .tools {
   margin-left: auto;
-  gap: 7px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .tools button,
 .git,
@@ -300,6 +304,7 @@ p a,
   height: 36px;
   font-size: 17px;
   border-radius: 9px;
+  flex-shrink: 0;
 }
 .tools button:hover,
 .git:hover,
@@ -309,13 +314,17 @@ p a,
 }
 .tools .search-open {
   display: flex;
+  align-items: center;
+  gap: 6px;
   width: auto;
   font-size: 13px;
   color: var(--muted);
   background: var(--soft);
   padding: 0 10px;
   border: 1px solid var(--line);
-  margin-right: 10px;
+  margin-right: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .search-open kbd {
   background: var(--bg);
@@ -326,7 +335,9 @@ p a,
   font:
     500 11px/19px Inter,
     sans-serif;
-  margin-left: 18px;
+  margin-left: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tools .mobile-menu,
 #theme .lucide-sun,
@@ -1315,7 +1326,7 @@ dialog::backdrop {
 
 @media (max-width: 1150px) {
   .top-inner {
-    gap: 35px;
+    gap: 20px;
   }
   .tools .search-open {
     margin-right: 0;
@@ -2049,7 +2060,7 @@ dialog::backdrop {
   text-align: left;
   cursor: pointer;
 }
-@media (max-width: 1150px) {
+@media (max-width: 1200px) {
   .tools .qq-btn,
   .tools .sponsor-btn {
     display: grid;
