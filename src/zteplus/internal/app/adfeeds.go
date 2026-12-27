@@ -1601,18 +1601,11 @@ func (a *App) feedTick(ctx context.Context) bool {
 	return true
 }
 
-func (a *App) wanReadyForFeeds() bool {
-	if a.mon == nil {
-		return false
-	}
-	return a.wanLinkUp(a.mon.WAN())
-}
-
 func (a *App) waitForFeedBootWAN(ctx context.Context) {
 	if a.opts.Plane != nil {
 		return
 	}
-	waitForWANBeforeFirstFeed(ctx, a.wanReadyForFeeds, feedBootPollInterval, feedBootWaitMax, feedBootSettleDelay)
+	waitForWANBeforeFirstFeed(ctx, a.bootNetworkReady, feedBootPollInterval, feedBootWaitMax, feedBootSettleDelay)
 }
 
 // waitForWANBeforeFirstFeed defers the initial cold-boot feed refresh until

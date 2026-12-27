@@ -433,9 +433,9 @@ func (m *Manager) removePluginChainLocked(ctx context.Context, tool, chain strin
 func (m *Manager) detachAllPluginRedirectsLocked(ctx context.Context) error {
 	var firstErr error
 	for _, tool := range []string{"iptables", "ip6tables"} {
-		out, err := m.backend.ExecFamily(ctx, tool, "-t", "nat", "-S")
+		out, err := m.listFamily(ctx, tool, "-t", "nat", "-S")
 		if err != nil {
-			if tool == "iptables" {
+			if tool == "iptables" || probeInterrupted(err) {
 				return err
 			}
 			for _, st := range m.pluginRedirects {

@@ -279,6 +279,53 @@ func openWANWaitApp(t *testing.T, dir string, maxWait, poll, settle time.Duratio
 	return a
 }
 
+func TestAPBootWaitsForBridgeUplink(t *testing.T) {
+	for _, iface := range []string{"br0", "eth0"} {
+		t.Run(iface, func(t *testing.T) {
+			a := openWANWaitApp(t, t.TempDir(), time.Second, time.Millisecond, time.Millisecond, func(context.Context) clock.StartupResult {
+				return clock.StartupResult{SNTPOK: true}
+			})
+			a.mon = stewards.NewMonitor(fakeWANProcReader{iface: iface}, iface, time.Now, nil)
+			a.mon.Tick()
+			a.setClockResult(clock.StartupResult{Clamped: true})
+			ready := false
+			a.hostEvents.wanLinkProbe = func(name string) bool { return name == "br0" && ready }
+			if a.bootNetworkReady() {
+				t.Fatal("bridge without an uplink released feed refresh")
+			}
+			ready = true
+			if !a.bootNetworkReady() {
+				t.Fatal("routed bridge did not release feed refresh")
+			}
+			if a.wanLinkUp(a.mon.WAN()) {
+				t.Fatal("AP connectivity must not turn a LAN interface into a WAN event")
+			}
+			if !a.waitForPluginWAN(t.Context(), t.Context()) {
+				t.Fatal("network plugins still blocked on the AP")
+			}
+			waitForCondition(t, time.Second, func() bool { return a.ClockResult().SNTPOK }, "post-DHCP clock sync")
+		})
+	}
+}
+
+func TestAPBridgeRequiresDefaultGateway(t *testing.T) {
+	const header = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n"
+	for _, row := range []string{
+		"br0 00000000 00000000 0001 0 0 0 00000000",
+		"br0 00000000 0100000A 0003 0 0 0 00000080",
+		"br0 00000000 0100000A 0203 0 0 0 00000000",
+		"br0 00000000 FFFFFFFF 0003 0 0 0 00000000",
+		"br0 00000000 0100000A badflags 0 0 0 00000000",
+	} {
+		if procRouteHasDefault([]byte(header+row), "br0") {
+			t.Errorf("invalid bridge default accepted: %s", row)
+		}
+	}
+	if !procRouteHasDefault([]byte(header+"br0 00000000 0100000A 0003 0 0 0 00000000"), "br0") {
+		t.Fatal("valid bridge default rejected")
+	}
+}
+
 func TestPluginWANWaitEarlyReleaseTimeoutAndRescueWithoutDeadlock(t *testing.T) {
 	t.Run("wan_up_early_release", func(t *testing.T) {
 		dir := t.TempDir()

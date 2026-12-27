@@ -176,6 +176,7 @@ func (noopPlane) VerifyEngine(context.Context) error                        { re
 func (noopPlane) Apply(context.Context, model.Mode, dataplane.Policy) error { return nil }
 func (noopPlane) Bypass(context.Context) error                              { return nil }
 func (noopPlane) Reconcile(context.Context) error                           { return nil }
+func (noopPlane) DNSCaptureActive() bool                                    { return false }
 func (noopPlane) Snapshot() dataplane.Snapshot                              { return dataplane.Snapshot{} }
 func (noopPlane) Mode() model.Mode                                          { return model.ModeBypass }
 

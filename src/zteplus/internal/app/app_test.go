@@ -137,6 +137,8 @@ func (f *fakePlane) Bypass(context.Context) error {
 
 func (f *fakePlane) Reconcile(context.Context) error { return nil }
 
+func (f *fakePlane) DNSCaptureActive() bool { return false }
+
 func (f *fakePlane) Check(context.Context) dataplane.CheckResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1115,6 +1117,77 @@ func (r *memIPTablesRunner) callList() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.calls...)
+}
+
+type stalledListings struct {
+	t      *testing.T
+	probes atomic.Int32
+}
+
+func (r *stalledListings) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	if name == "ip6tables" {
+		return nil, nil, exec.ErrNotFound
+	}
+	if name == "iptables" && len(args) == 1 && args[0] == "--version" {
+		return []byte("iptables v1.4.13"), nil, nil
+	}
+	for _, arg := range args {
+		if arg == "-S" {
+			r.probes.Add(1)
+			if _, ok := ctx.Deadline(); !ok {
+				r.t.Errorf("unbounded boot probe: %s %v", name, args)
+			}
+			return nil, nil, context.DeadlineExceeded
+		}
+	}
+	r.t.Errorf("unexpected command after listing timeout: %s %v", name, args)
+	return nil, nil, errors.New("unexpected command")
+}
+
+func TestStartupWithStalledFirewallListings(t *testing.T) {
+	a := newTestApp(t)
+	a.opts.NoClockWrite = true
+	r := &stalledListings{t: t}
+	dp := dataplane.New(r, noopSysctl{}, dataplane.DefaultOptions())
+	a.dp = dp
+	a.sec = stewards.NewSecGuard(dp, &fakeCmdRunner{}, "", time.Now)
+	if err := a.Store().Update(func(c *config.Config) error { c.Adblock.Enabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.probes.Load() == 0 || dp.EngineFailed() || a.Status().DNSCapture {
+		t.Fatal("expected successful version check, bounded listings and no DNS capture")
+	}
+}
+
+type snapshotCountingPlane struct {
+	*decouplePlane
+	snapshots int
+}
+
+func (p *snapshotCountingPlane) Snapshot() dataplane.Snapshot {
+	p.snapshots++
+	return p.decouplePlane.Snapshot()
+}
+
+func TestReconcileSafeModeUsesCaptureStateWithoutDiagnosticProbe(t *testing.T) {
+	a, plane := newDecoupleApp(t)
+	p := &snapshotCountingPlane{decouplePlane: plane}
+	a.dp = p
+	if err := p.Apply(t.Context(), model.ModeBypass, dataplane.Policy{StandaloneDNS: true}); err != nil {
+		t.Fatal(err)
+	}
+	a.safeMode.Store(true)
+	if err := a.reconcileDataplane(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p.DNSCaptureActive() || p.snapshots != 0 {
+		t.Fatalf("safe mode: DNS capture=%v, diagnostic probes=%d", p.DNSCaptureActive(), p.snapshots)
+	}
 }
 
 func TestReconcileDataplaneCleansOrphanStandaloneDNSCapture(t *testing.T) {
