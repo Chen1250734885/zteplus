@@ -124,7 +124,7 @@ func NewZTEStockMeshProvider() MeshProvider {
 			return nil
 		}
 		lanXML := readTbl("LaninfoDev", 2000*time.Millisecond)
-		return ParseMeshTopology(cfgXML, p1905XML, lanXML, time.Now())
+		return parseMeshTopology(cfgXML, p1905XML, lanXML, time.Now(), newMeshReachProbe(ctx))
 	}
 }
 
@@ -222,6 +222,13 @@ func parseMeshUptimeSeconds(linkTimeRaw string, now time.Time) int64 {
 // XML dumps into a sanitized MeshTopology with per-node online status, backhaul
 // link info, management IP, uptime, and attached client counts.
 func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.MeshTopology {
+	return parseMeshTopology(cfgXML, p1905XML, lanXML, now, nil)
+}
+
+// parseMeshTopology trusts P1905DeviceInfo.Active=1 and asks probe (when set)
+// about every other node: P1905 can stay inactive while a node is connected, and
+// LaninfoDev.Active can stay 1 after it lost power, so neither settles it alone.
+func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe meshReachProbe) *model.MeshTopology {
 	cfg := parseFirstRowFields(cfgXML)
 	if cfg["Enable"] != "1" {
 		return nil
@@ -337,6 +344,25 @@ func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.Me
 		}
 		if strings.TrimSpace(row["ParentRunningRole"]) == "1" {
 			mainClients++
+		}
+	}
+
+	if probe != nil {
+		var unconfirmed []string
+		for _, mac := range order {
+			if !nodesByMAC[mac].Online {
+				unconfirmed = append(unconfirmed, mac)
+			}
+		}
+		if len(unconfirmed) > 0 {
+			for mac, ip := range probe(unconfirmed) {
+				if node, ok := nodesByMAC[mac]; ok {
+					node.Online = true
+					if ip != "" {
+						node.IP = ip
+					}
+				}
+			}
 		}
 	}
 
