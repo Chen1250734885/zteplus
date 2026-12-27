@@ -94,6 +94,9 @@ type liteFakeShell struct {
 	seen              []string
 	files             map[string][]byte
 	statusFreeKB      int64
+	hookFreeKB        int64 // <= 0 uses default 256 KiB unless hookFreeKBSet is true
+	hookFreeKBSet     bool
+	hookMountLine     string // custom /proc/mounts reply for preflightLiteHookPartition
 	firmware          string
 	boardType         string
 	badBlocks         int
@@ -252,6 +255,22 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 	case strings.Contains(cmd, "df -k '/status'"):
 		return fmt.Sprintf("Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/mtdblock9 10240 %d %d 40%% /status\n",
 			10240-s.statusFreeKB, s.statusFreeKB), "", 0, nil
+	case strings.Contains(cmd, "df -k '/owdptsplugin/bin'"):
+		freeKB := int64(256)
+		if s.hookFreeKBSet {
+			freeKB = s.hookFreeKB
+		}
+		usedKB := int64(640) - freeKB
+		if usedKB < 0 {
+			usedKB = 0
+		}
+		return fmt.Sprintf("Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/mtdblock10 640 %d %d 60%% /owdptsplugin/bin\n",
+			usedKB, freeKB), "", 0, nil
+	case strings.Contains(cmd, `awk '$2=="/owdptsplugin/bin"||$2=="/"{print $2,$4}' /proc/mounts`):
+		if s.hookMountLine != "" {
+			return s.hookMountLine, "", 0, nil
+		}
+		return "/ ro,relatime\n/owdptsplugin/bin rw,relatime\n", "", 0, nil
 	case strings.HasPrefix(cmd, "curl -sS --connect-timeout 3 --max-time 8 -o "):
 		if s.failCurl {
 			return "", "curl failed", 7, nil
@@ -274,8 +293,8 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 		}
 		s.files[dst] = buf.Bytes()
 		return "", "", 0, nil
-	case strings.HasPrefix(cmd, ": > '") && strings.HasSuffix(cmd, "'"):
-		p := strings.TrimSuffix(strings.TrimPrefix(cmd, ": > '"), "'")
+	case (strings.HasPrefix(cmd, "true > '") || strings.HasPrefix(cmd, ": > '")) && strings.HasSuffix(cmd, "'"):
+		p := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(cmd, "true > '"), ": > '"), "'")
 		s.files[p] = nil
 		return "", "", 0, nil
 	case strings.HasPrefix(cmd, "printf '") && strings.Contains(cmd, "' >> '"):
