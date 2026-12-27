@@ -73,14 +73,14 @@ export type DeviceLinkPick = Pick<
 export function deviceConnectionType(device: DeviceLinkPick): 'wired' | 'wifi' | '' {
   if (device.connection_type === 'wired' || device.connection_type === 'wifi') return device.connection_type
   if (device.rate_source === 'wifi' || (device.signal_dbm ?? 0) < 0 || !!device.wifi_mode || !!device.wifi_band) return 'wifi'
-  if (device.interface?.startsWith('wlan') || /^wl\d+$/.test(device.interface || '')) return 'wifi'
-  if (device.interface?.startsWith('eth')) return 'wired'
+  if (/^(wlan|ath|ra|rai)/.test(device.interface || '') || /^wl\d+$/.test(device.interface || '')) return 'wifi'
+  if (/^eth[1-8]$/.test(device.interface || '')) return 'wired'
   return ''
 }
 
 export function formatDeviceLinkLabel(device: DeviceLinkPick): string {
   const conn = deviceConnectionType(device)
-  const port = device.port_label || (device.interface?.startsWith('eth') && !device.mesh_parent ? `LAN${device.interface.slice(3)}` : '')
+  const port = device.port_label || (/^eth[1-8]$/.test(device.interface || '') && !device.mesh_parent ? `LAN${device.interface!.slice(3)}` : '')
   if (device.is_mesh_node) {
     if (device.mesh_parent) {
       if (conn === 'wifi') {

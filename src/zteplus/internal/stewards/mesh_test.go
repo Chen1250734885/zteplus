@@ -178,3 +178,57 @@ func TestMeshDataObserverSharesSingleFetchCache(t *testing.T) {
 		t.Fatalf("expected shared cache hit (calls=%d), links=%+v", calls, links)
 	}
 }
+
+func TestNormalizeMeshBandWhitelist(t *testing.T) {
+	for raw, want := range map[string]string{
+		"2.4G": "2.4G", "5G": "5G", "6G": "6G", "MLO": "MLO",
+		// Placeholders / bare DirectBand codes must not read as Wi-Fi.
+		"NULL": "", "None": "", "-1": "", "N/A": "", "0": "", "": "",
+		"1": "", "2": "", "3": "", "5": "",
+	} {
+		if got := normalizeMeshBand(raw); got != want {
+			t.Fatalf("normalizeMeshBand(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestParseLaninfoWirelessBackhaulSubRouterWiredClient(t *testing.T) {
+	now := time.Date(2026, 12, 27, 7, 0, 0, 0, time.UTC)
+	meshNodes := map[string]string{"aa:bb:cc:00:00:02": "问天BE6800 Pro+"}
+	// Client on the sub-router's physical LAN1, but the sub-router's
+	// wireless backhaul leaks wlan7 / InterfaceType=2 / Band=5G into
+	// the main router's view. Explicit LAN1 + no DirectBand/DirectRssi
+	// must win and classify as wired.
+	lanXML := `<Tbl name="LaninfoDev" RowCount="1">
+		<Row No="0"><DM name="MACAddress" val="11:22:33:44:55:07"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="2"/><DM name="Interface" val="wlan7"/><DM name="IFAliasName" val="LAN1"/><DM name="Band" val="5G"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
+	</Tbl>`
+	links := ParseLaninfoDeviceLinks(lanXML, meshNodes, now)
+	got := links["11:22:33:44:55:07"]
+	if got.ConnectionType != "wired" || got.PortLabel != "LAN1" || got.WiFiBand != "" || got.MeshParent != "问天BE6800 Pro+" {
+		t.Fatalf("wireless-backhaul sub-router wired client = %+v", got)
+	}
+}
+
+func TestMeshObserverDisabledBackoffWithClientLinks(t *testing.T) {
+	now := time.Date(2026, 12, 27, 7, 5, 0, 0, time.UTC)
+	calls := 0
+	obs := NewMeshDataObserver(func(context.Context) MeshSnapshotResult {
+		calls++
+		return MeshSnapshotResult{
+			MeshDisabled: true,
+			ClientLinks:  map[string]DeviceLinkMeta{"11:22:33:44:55:01": {Active: true, ConnectionType: "wired"}},
+		}
+	}, func() time.Time { return now })
+
+	obs.ClientLinks()
+	now = now.Add(30 * time.Second)
+	obs.ClientLinks()
+	if calls != 1 {
+		t.Fatalf("expected 60s disabled backoff despite ClientLinks, calls=%d", calls)
+	}
+	now = now.Add(35 * time.Second)
+	obs.ClientLinks()
+	if calls != 2 {
+		t.Fatalf("expected refresh after 60s, calls=%d", calls)
+	}
+}

@@ -527,7 +527,7 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 			switch {
 			case isWirelessDeviceIface(d.Interface) || d.RateSource == "wifi" || d.Signal < 0 || d.WiFiMode != "":
 				d.ConnectionType = "wifi"
-			case isLANPort(d.Interface):
+			case isEthLANIface(d.Interface):
 				d.ConnectionType = "wired"
 				if d.PortLabel == "" {
 					d.PortLabel = "LAN" + d.Interface[3:]

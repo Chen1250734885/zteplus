@@ -45,6 +45,11 @@ type DeviceLinkMeta struct {
 type MeshSnapshotResult struct {
 	Topology    *model.MeshTopology
 	ClientLinks map[string]DeviceLinkMeta
+	// MeshDisabled is true when MultiAPCfg explicitly reports EasyMesh off
+	// (or sendcmd is absent). Single-router installs still return
+	// ClientLinks, so this flag — not an empty ClientLinks map — drives
+	// the longer disabled-state backoff in MeshObserver.refresh.
+	MeshDisabled bool
 }
 
 // MeshDataProvider fetches both EasyMesh topology and per-client link metadata.
@@ -127,7 +132,9 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 	o.cached = fresh.Topology
 	o.clientLinks = fresh.ClientLinks
 	o.checkedAt = o.now()
-	if (fresh.Topology == nil || len(fresh.Topology.Nodes) == 0) && len(fresh.ClientLinks) == 0 {
+	// Keep the 60s backoff whenever EasyMesh is disabled, even though a
+	// single-router install still yields ClientLinks for /api/v1/devices.
+	if fresh.MeshDisabled || ((fresh.Topology == nil || len(fresh.Topology.Nodes) == 0) && len(fresh.ClientLinks) == 0) {
 		o.ttl = meshDisabledCacheT
 	} else {
 		o.ttl = meshCacheTTL
@@ -190,7 +197,7 @@ func NewZTEStockMeshProvider() MeshProvider {
 func NewZTEStockMeshDataProvider() MeshDataProvider {
 	return func(ctx context.Context) MeshSnapshotResult {
 		if _, err := exec.LookPath("sendcmd"); err != nil {
-			return MeshSnapshotResult{}
+			return MeshSnapshotResult{MeshDisabled: true}
 		}
 		readTbl := func(name string, timeout time.Duration) string {
 			cctx, cancel := context.WithTimeout(ctx, timeout)
@@ -203,10 +210,14 @@ func NewZTEStockMeshDataProvider() MeshDataProvider {
 		}
 		lanXML := readTbl("LaninfoDev", 2000*time.Millisecond)
 		var topo *model.MeshTopology
+		meshDisabled := false
 		meshNodeNames := map[string]string{}
 		cfgXML := readTbl("MultiAPCfg", 1500*time.Millisecond)
 		if cfgXML != "" && strings.Contains(cfgXML, "<Tbl") {
 			cfg := parseFirstRowFields(cfgXML)
+			if cfg["Enable"] != "1" {
+				meshDisabled = true
+			}
 			if cfg["Enable"] == "1" {
 				p1905XML := readTbl("P1905DeviceInfo", 1500*time.Millisecond)
 				if p1905XML != "" && strings.Contains(p1905XML, "<Row") {
@@ -221,10 +232,20 @@ func NewZTEStockMeshDataProvider() MeshDataProvider {
 		}
 		links := ParseLaninfoDeviceLinks(lanXML, meshNodeNames, time.Now())
 		return MeshSnapshotResult{
-			Topology:    topo,
-			ClientLinks: links,
+			Topology:     topo,
+			ClientLinks:  links,
+			MeshDisabled: meshDisabled,
 		}
 	}
+}
+
+// isEthLANIface reports whether name is a main-router LAN ethernet
+// interface (eth1-eth8). eth0 is WAN on stock ZTE firmware and must not
+// be labelled as a LAN port. (LinkMeter.isLANPort is switch-aware and
+// needs a meter instance; link parsing here is stateless.)
+func isEthLANIface(name string) bool {
+	n, ok := ethIndex(strings.TrimSpace(name))
+	return ok && n >= 1
 }
 
 func normalizeMeshMAC(raw string) string {
@@ -278,21 +299,25 @@ func parseNegotiatedMbps(downRaw, upRaw string) int {
 	return best
 }
 
+// normalizeMeshBand maps a descriptive band string to the whitelist
+// {"2.4G", "5G", "6G", "MLO"} and returns "" for anything else. Unknown
+// placeholders some firmwares write on wired rows (NULL / None / -1 /
+// N/A) must not pass through: downstream treats any non-empty band as
+// Wi-Fi. Bare digits are rejected too — DirectBand codes ("1"/"2"/"3")
+// belong to parseDirectBand and mean something different here.
 func normalizeMeshBand(raw string) string {
 	up := strings.ToUpper(strings.TrimSpace(raw))
 	switch {
-	case up == "" || up == "0":
-		return ""
 	case strings.Contains(up, "MLO"):
 		return "MLO"
 	case strings.Contains(up, "6G") || strings.Contains(up, "6."):
 		return "6G"
-	case strings.Contains(up, "5G") || strings.Contains(up, "5.") || up == "5":
+	case strings.Contains(up, "5G") || strings.Contains(up, "5."):
 		return "5G"
-	case strings.Contains(up, "2.4") || strings.Contains(up, "2G") || up == "2":
+	case strings.Contains(up, "2.4") || strings.Contains(up, "2G"):
 		return "2.4G"
 	default:
-		return strings.TrimSpace(raw)
+		return ""
 	}
 }
 
@@ -565,7 +590,7 @@ func normalizePortLabel(alias, iface, port string, allowMainPortFallback bool) s
 	if n, err := strconv.Atoi(strings.TrimSpace(port)); err == nil && n >= 1 && n <= 16 {
 		return "LAN" + strconv.Itoa(n)
 	}
-	if isLANPort(strings.TrimSpace(iface)) {
+	if isEthLANIface(strings.TrimSpace(iface)) {
 		return "LAN" + strings.TrimSpace(iface)[3:]
 	}
 	return ""
@@ -673,6 +698,10 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			}
 		} else if pmac != "" {
 			if friendly, ok := meshNodeNames[pmac]; ok {
+				// Daisy-chained (2-hop) sub-router: its Interface/Port
+				// describe the upstream sub-router, not the main router,
+				// so don't let it inherit the main router's eth* label.
+				parentIsSubRouter = true
 				meshParent = friendly
 				meshParentMAC = pmac
 			}
@@ -696,11 +725,27 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 		isSSIDAlias := strings.HasPrefix(strings.ToUpper(ifAlias), "SSID")
 		isWiFi := wifiBand != "" || rssi < 0 || itype == "2" || itype == "3" || isWirelessDeviceIface(iface) || isSSIDAlias
 
+		// Wireless-backhaul sub-routers leak their backhaul radio into the
+		// main router's Interface/InterfaceType/Band fields. A client
+		// plugged into that sub-router's physical LAN port still reports
+		// an explicit LAN* IFAliasName with no DirectBand/DirectRssi of
+		// its own — that explicit wired evidence wins over the inherited
+		// backhaul attributes.
+		subRouterWired := parentIsSubRouter &&
+			normalizePortLabel(ifAlias, "", "", false) != "" &&
+			parseDirectBand(row["DirectBand"]) == "" &&
+			rssi == 0 &&
+			strings.TrimSpace(row["MLOEnable"]) != "1"
+
 		connType := ""
 		portLabel := ""
-		if isWiFi {
+		if subRouterWired {
+			connType = "wired"
+			wifiBand = ""
+			portLabel = normalizePortLabel(ifAlias, iface, row["Port"], false)
+		} else if isWiFi {
 			connType = "wifi"
-		} else if itype == "1" || isLANPort(iface) || strings.HasPrefix(strings.ToUpper(ifAlias), "LAN") || strings.TrimSpace(row["Port"]) != "" && strings.TrimSpace(row["Port"]) != "0" {
+		} else if itype == "1" || isEthLANIface(iface) || strings.HasPrefix(strings.ToUpper(ifAlias), "LAN") || strings.TrimSpace(row["Port"]) != "" && strings.TrimSpace(row["Port"]) != "0" {
 			connType = "wired"
 			// For sub-router wired clients, row["Interface"] and row["Port"] reflect the
 			// main router's backhaul port rather than the sub-router's LAN port; only
