@@ -653,8 +653,11 @@ def pack_runtime_rpkg(
     version: str = "2.1.0",
     arch: str = "arm64",
     xz_path: Path | None = None,
+    runtime_id: str = "zteplus-box",
 ) -> Path:
-    """Pack a compiled zteplus-box binary into a deterministic RPKG v1.1 runtime archive."""
+    """Pack a compiled shared runtime into a deterministic RPKG v1.1 archive."""
+    if runtime_id not in ("zteplus-box", "zteplus-runtime"):
+        raise ValueError(f"invalid runtime id {runtime_id!r}")
     ver = version.strip()
     if not RPKG_VERSION_RE.fullmatch(ver):
         raise ValueError(f"invalid --version {version!r}")
@@ -668,18 +671,21 @@ def pack_runtime_rpkg(
     else:
         xz_data = xz_compress_bytes(bin_path.read_bytes())
 
-    entry_xz_rel = "bin/zteplus-box.xz"
+    notice = (Path(__file__).resolve().parents[2] / "THIRD_PARTY_NOTICES.md").read_bytes()
+    notice_name = "THIRD_PARTY_LICENSES.txt"
+    entry_xz_rel = f"bin/{runtime_id}.xz"
     manifest = {
         "format": 1,
-        "id": "zteplus-box",
+        "id": runtime_id,
         "name": "ZTEPlus Shared Runtime",
         "version": ver,
         "description": "Shared multi-call Go runtime for ZTEPlus thin plugins",
         "arch": manifest_arch,
         "kind": "runtime",
-        "entry": "bin/zteplus-box",
+        "entry": f"bin/{runtime_id}",
         "entry_mode": "xz_runtime",
         "files": {
+            notice_name: hashlib.sha256(notice).hexdigest(),
             entry_xz_rel: hashlib.sha256(xz_data).hexdigest(),
         },
     }
@@ -691,6 +697,7 @@ def pack_runtime_rpkg(
             with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.USTAR_FORMAT) as tf:
                 for name, payload, mode in (
                     ("manifest.json", manifest_bytes, 0o644),
+                    (notice_name, notice, 0o644),
                     (entry_xz_rel, xz_data, 0o755),
                 ):
                     ti = tarfile.TarInfo(name=name)
@@ -1166,7 +1173,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Compressed {xz_path} ({xz_bytes:,} B / {xz_bytes/1048576:.2f} MiB)")
 
         if args.pack_rpkg:
-            pack_runtime_rpkg(out_path, args.pack_rpkg, version=args.version, arch=args.arch, xz_path=xz_path)
+            runtime_id = "zteplus-runtime" if [s.name for s in specs] == ["runtime"] else "zteplus-box"
+            pack_runtime_rpkg(out_path, args.pack_rpkg, version=args.version, arch=args.arch,
+                              xz_path=xz_path, runtime_id=runtime_id)
             rpkg_bytes = args.pack_rpkg.stat().st_size
             print(f"Packed runtime RPKG {args.pack_rpkg} ({rpkg_bytes:,} B / {rpkg_bytes/1048576:.2f} MiB)")
 

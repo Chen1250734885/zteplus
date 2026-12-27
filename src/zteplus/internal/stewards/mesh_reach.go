@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -31,20 +33,30 @@ func newMeshReachProbe(ctx context.Context) meshReachProbe {
 		if err != nil {
 			return nil
 		}
-		return probeMeshNodes(ctx, macs, arp, (&net.Dialer{}).DialContext, meshProbeTimeout)
+		var prefixes []netip.Prefix
+		if br, err := net.InterfaceByName("br0"); err == nil {
+			addrs, _ := br.Addrs()
+			for _, addr := range addrs {
+				if p, err := netip.ParsePrefix(addr.String()); err == nil && p.Addr().Is4() {
+					prefixes = append(prefixes, p.Masked())
+				}
+			}
+		}
+		return probeMeshNodes(ctx, macs, arp, (&net.Dialer{}).DialContext, meshProbeTimeout, prefixes...)
 	}
 }
 
-func probeMeshNodes(ctx context.Context, macs []string, arp []byte, dial meshDialFunc, timeout time.Duration) map[string]string {
+func probeMeshNodes(ctx context.Context, macs []string, arp []byte, dial meshDialFunc, timeout time.Duration, prefixes ...netip.Prefix) map[string]string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ipByMAC := map[string]string{}
+	ipByMAC := map[string][]netip.Addr{}
 	for _, d := range ParseARP(arp) {
 		// The EasyMesh tables only exist on ZTE stock firmware, whose LAN bridge is
 		// br0. IsPrivate rules out public, CGNAT, link-local and multicast targets.
-		if ip := net.ParseIP(d.IP).To4(); d.Interface == "br0" && ip.IsPrivate() {
-			ipByMAC[normalizeMeshMAC(d.MAC)] = ip.String()
+		if ip, err := netip.ParseAddr(d.IP); err == nil && ip.Is4() && d.Interface == "br0" && ip.IsPrivate() && !subnetEndpoint(ip, prefixes) {
+			mac := normalizeMeshMAC(d.MAC)
+			ipByMAC[mac] = append(ipByMAC[mac], ip)
 		}
 	}
 
@@ -55,29 +67,59 @@ func probeMeshNodes(ctx context.Context, macs []string, arp []byte, dial meshDia
 		sem = make(chan struct{}, meshProbeConcurrency)
 	)
 	for _, mac := range macs {
-		ip := ipByMAC[mac]
-		if ip == "" {
+		ips := ipByMAC[mac]
+		if len(ips) == 0 {
 			continue
 		}
 		delete(ipByMAC, mac) // ask each node once
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return out
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
 		wg.Add(1)
-		go func(mac, ip string) {
+		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			dialCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			conn, err := dial(dialCtx, "tcp4", net.JoinHostPort(ip, "80"))
-			if err == nil {
-				_ = conn.Close()
-			} else if !errors.Is(err, syscall.ECONNREFUSED) {
+			slices.SortFunc(ips, netip.Addr.Compare)
+			for _, addr := range slices.Compact(ips) {
+				if dialCtx.Err() != nil {
+					return
+				}
+				ip := addr.String()
+				conn, err := dial(dialCtx, "tcp4", net.JoinHostPort(ip, "80"))
+				if err == nil {
+					_ = conn.Close()
+				} else if !errors.Is(err, syscall.ECONNREFUSED) {
+					continue
+				}
+				mu.Lock()
+				out[mac] = ip
+				mu.Unlock()
 				return
 			}
-			mu.Lock()
-			out[mac] = ip
-			mu.Unlock()
-		}(mac, ip)
+		}()
 	}
 	wg.Wait()
 	return out
+}
+
+// /31 and /32 have no reserved network or broadcast endpoints.
+func subnetEndpoint(ip netip.Addr, prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if !p.Contains(ip) || p.Bits() >= 31 {
+			continue
+		}
+		if ip == p.Masked().Addr() || !p.Contains(ip.Next()) {
+			return true
+		}
+	}
+	return false
 }

@@ -46,7 +46,7 @@ func TestCheckRelease(t *testing.T) {
 	disableMarketAPIMirror(t)
 	b := new(updateStub)
 	downloads := 0
-	release := `{"tag_name":"v3","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096},{"state":"uploaded","name":"demo-lite.rpkg","id":16,"size":4096}]}`
+	release := `{"tag_name":"v3.0.0","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096},{"state":"uploaded","name":"demo-lite.rpkg","id":16,"size":4096}]}`
 	payload := strings.Repeat("z", 4096)
 	b.client = &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		raw := release
@@ -60,7 +60,7 @@ func TestCheckRelease(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
 	})}
-	target := rpkghost.UpdateTarget{ID: "demo", Repo: "example/sample", AssetID: 15}
+	target := rpkghost.UpdateTarget{Version: "1.0.0", ID: "demo", Repo: "example/sample", AssetID: 15}
 	expect := func(want string) {
 		t.Helper()
 		got := checkRelease(t.Context(), b.client, b, target)
@@ -141,7 +141,7 @@ func TestCheckReleaseMachineAware(t *testing.T) {
 		})}
 	}
 
-	dualJSON := `{"tag_name":"v2","assets":[` +
+	dualJSON := `{"tag_name":"v2.0.0","assets":[` +
 		`{"state":"uploaded","name":"tailscale-arm64.rpkg","id":10,"size":19922944},` +
 		`{"state":"uploaded","name":"tailscale-arm64-slim.rpkg","id":11,"size":6291456}` +
 		`]}`
@@ -162,7 +162,7 @@ func TestCheckReleaseMachineAware(t *testing.T) {
 				},
 			},
 		}
-		target := rpkghost.UpdateTarget{
+		target := rpkghost.UpdateTarget{Version: "1.0.0",
 			ID:        "tailscale",
 			Repo:      "example/ts",
 			AssetID:   1,
@@ -204,7 +204,7 @@ func TestCheckReleaseMachineAware(t *testing.T) {
 	}
 
 	// 5. Ambiguous dual same-arch same-variant assets -> fail closed with manual without downloading.
-	ambJSON := `{"tag_name":"v2","assets":[` +
+	ambJSON := `{"tag_name":"v2.0.0","assets":[` +
 		`{"state":"uploaded","name":"foo-arm64-a.rpkg","id":20,"size":4096},` +
 		`{"state":"uploaded","name":"foo-arm64-b.rpkg","id":21,"size":4096}` +
 		`]}`
@@ -223,7 +223,7 @@ func TestCheckReleaseRangeResume(t *testing.T) {
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
 
 	payload := bytes.Repeat([]byte("z"), 4096)
-	release := `{"tag_name":"v3","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096}]}`
+	release := `{"tag_name":"v3.0.0","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096}]}`
 	var attempts atomic.Int32
 	b := new(updateStub)
 	b.client = &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
@@ -254,7 +254,7 @@ func TestCheckReleaseRangeResume(t *testing.T) {
 			Request:       req,
 		}, nil
 	})}
-	target := rpkghost.UpdateTarget{ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
+	target := rpkghost.UpdateTarget{Version: "1.0.0", ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
 	if got := checkRelease(t.Context(), b.client, b, target); got != "updated" || !b.installed || b.locked || attempts.Load() != 2 {
 		t.Fatalf("checkRelease resume=(%s,installed=%v,locked=%v,attempts=%d)", got, b.installed, b.locked, attempts.Load())
 	}
@@ -289,7 +289,7 @@ func TestCheckReleaseSeparateInstallBudget(t *testing.T) {
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
 
 	payload := bytes.Repeat([]byte("z"), 4096)
-	release := `{"tag_name":"v3","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096}]}`
+	release := `{"tag_name":"v3.0.0","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096}]}`
 	client := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/repos/example/sample/releases/latest" {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(release)), Request: req}, nil
@@ -303,7 +303,7 @@ func TestCheckReleaseSeparateInstallBudget(t *testing.T) {
 	})}
 
 	// 1. Slow download near marketDownloadMaxTimeout still gives PluginAutoInstall its own marketInstallTimeout budget.
-	target := rpkghost.UpdateTarget{ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
+	target := rpkghost.UpdateTarget{Version: "1.0.0", ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
 	var remainingAtInstall time.Duration
 	b := &installBudgetStub{
 		client: client,
@@ -368,7 +368,7 @@ func TestCheckReleaseUsesMirrorsWithDigest(t *testing.T) {
 	poisoned := bytes.Repeat([]byte("x"), 4096)
 	pkgSHA := sha256HexBytes(payload)
 	release := fmt.Sprintf(
-		`{"tag_name":"v3","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096,"digest":"sha256:%s","browser_download_url":%q}]}`,
+		`{"tag_name":"v3.0.0","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096,"digest":"sha256:%s","browser_download_url":%q}]}`,
 		pkgSHA, pkgURL,
 	)
 
@@ -389,7 +389,7 @@ func TestCheckReleaseUsesMirrorsWithDigest(t *testing.T) {
 			return nil, nil
 		}
 	})}
-	target := rpkghost.UpdateTarget{ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
+	target := rpkghost.UpdateTarget{Version: "1.0.0", ID: "demo", Repo: "example/sample", AssetID: 12, Auto: true, Verified: true}
 	if got := checkRelease(t.Context(), b.client, b, target); got != "updated" || !b.installed || b.locked {
 		t.Fatalf("checkRelease mirror fallback=(%s,installed=%v,locked=%v)", got, b.installed, b.locked)
 	}
@@ -458,7 +458,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 	// 1. Installed >32 MiB USB asset returns "current".
 	bigSize := 34 * MiB
 	bigPayload := make([]byte, bigSize)
-	relJSON := fmt.Sprintf(`{"tag_name":"v2","assets":[{"state":"uploaded","name":"big-arm64.rpkg","id":50,"size":%d}]}`, bigSize)
+	relJSON := fmt.Sprintf(`{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"big-arm64.rpkg","id":50,"size":%d}]}`, bigSize)
 	client := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/repos/example/big/releases/latest":
@@ -482,7 +482,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 			},
 		},
 	}
-	tCurrent := rpkghost.UpdateTarget{
+	tCurrent := rpkghost.UpdateTarget{Version: "1.0.0",
 		ID:              "big",
 		Repo:            "example/big",
 		AssetID:         50,
@@ -520,7 +520,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 	}
 
 	// 4. Standalone plugin must NOT silently auto-switch to a -shared-only release.
-	sharedOnlyJSON := `{"tag_name":"v2","assets":[{"state":"uploaded","name":"demo-any-shared.rpkg","id":77,"size":2048}]}`
+	sharedOnlyJSON := `{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"demo-any-shared.rpkg","id":77,"size":2048}]}`
 	sharedClient := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/repos/example/demo/releases/latest" {
 			t.Fatalf("should not download shared asset for standalone plugin: %s", req.URL.Path)
@@ -536,7 +536,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 			},
 		},
 	}
-	tStandalone := rpkghost.UpdateTarget{
+	tStandalone := rpkghost.UpdateTarget{Version: "1.0.0",
 		ID:                    "demo",
 		Repo:                  "example/demo",
 		AssetID:               1,
@@ -550,7 +550,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 	}
 
 	// 5. Shared thin-shell plugin must NOT silently auto-switch to standalone full/slim release.
-	standaloneOnlyJSON := `{"tag_name":"v2","assets":[` +
+	standaloneOnlyJSON := `{"tag_name":"v2.0.0","assets":[` +
 		`{"state":"uploaded","name":"demo-arm64.rpkg","id":80,"size":4096},` +
 		`{"state":"uploaded","name":"demo-arm64-slim.rpkg","id":81,"size":2048}` +
 		`]}`
@@ -569,7 +569,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 			},
 		},
 	}
-	tShared := rpkghost.UpdateTarget{
+	tShared := rpkghost.UpdateTarget{Version: "1.0.0",
 		ID:                    "demo",
 		Repo:                  "example/demo",
 		AssetID:               1,
@@ -584,7 +584,7 @@ func TestCheckReleaseUSBAware(t *testing.T) {
 
 	// 6. Shared target still auto-updates when a -shared.rpkg asset is present alongside standalone.
 	mixedPayload := bytes.Repeat([]byte("s"), 2048)
-	mixedJSON := `{"tag_name":"v2","assets":[` +
+	mixedJSON := `{"tag_name":"v2.0.0","assets":[` +
 		`{"state":"uploaded","name":"demo-arm64.rpkg","id":82,"size":4096},` +
 		`{"state":"uploaded","name":"demo-any-shared.rpkg","id":83,"size":2048}` +
 		`]}`
@@ -638,7 +638,7 @@ func TestCheckReleasePrefersOpenUSBStageRootWithoutFallback(t *testing.T) {
 
 	usbStage := t.TempDir()
 	payload := bytes.Repeat([]byte("u"), 4096)
-	relJSON := `{"tag_name":"v2","assets":[{"state":"uploaded","name":"usb-arm64.rpkg","id":90,"size":4096}]}`
+	relJSON := `{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"usb-arm64.rpkg","id":90,"size":4096}]}`
 	client := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/repos/example/usb/releases/latest":
@@ -658,7 +658,7 @@ func TestCheckReleasePrefersOpenUSBStageRootWithoutFallback(t *testing.T) {
 			stageDir: usbStage,
 		},
 	}
-	target := rpkghost.UpdateTarget{
+	target := rpkghost.UpdateTarget{Version: "1.0.0",
 		ID:              "usb",
 		Repo:            "example/usb",
 		AssetID:         1,
@@ -693,7 +693,7 @@ func TestCheckReleaseUSBDoesNotCreditLiveSlotDiskBytes(t *testing.T) {
 
 	// Asset is 10 MiB; USB free is USBFloorBytes + 4 MiB (budget < 4 MiB).
 	// If live t.DiskBytes (12 MiB) were credited, budget would appear to fit 10 MiB.
-	relJSON := fmt.Sprintf(`{"tag_name":"v2","assets":[{"state":"uploaded","name":"usb-arm64.rpkg","id":95,"size":%d}]}`, 10*MiB)
+	relJSON := fmt.Sprintf(`{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"usb-arm64.rpkg","id":95,"size":%d}]}`, 10*MiB)
 	client := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/repos/example/usb/releases/latest" {
 			t.Fatalf("must not download when dual-slot USB free space is insufficient: %s", req.URL.Path)
@@ -706,7 +706,7 @@ func TestCheckReleaseUSBDoesNotCreditLiveSlotDiskBytes(t *testing.T) {
 		usbFree:  rpkghost.USBFloorBytes + 4*MiB,
 		stageDir: t.TempDir(),
 	}
-	target := rpkghost.UpdateTarget{
+	target := rpkghost.UpdateTarget{Version: "1.0.0",
 		ID:              "usb",
 		Repo:            "example/usb",
 		AssetID:         1,
@@ -809,6 +809,7 @@ func TestHandleRPKGCheckUpdatesReadOnlyAndSingleFlight(t *testing.T) {
 		},
 	}
 	s := &Server{be: be}
+	s.marketCache.putRelease(be.targets[0].Repo, marketRelease{Tag: "old"})
 
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -828,6 +829,9 @@ func TestHandleRPKGCheckUpdatesReadOnlyAndSingleFlight(t *testing.T) {
 	releaseGateOnce.Do(func() { close(gate) })
 
 	w1 := <-done
+	if rel, ok := s.marketCache.getRelease(be.targets[0].Repo); !ok || rel.Tag != "v1.2.0" {
+		t.Fatal("cached release stale")
+	}
 	if w1.Code != http.StatusOK {
 		t.Fatalf("check-updates failed: %d %s", w1.Code, w1.Body.String())
 	}
@@ -852,5 +856,93 @@ func TestHandleRPKGCheckUpdatesReadOnlyAndSingleFlight(t *testing.T) {
 	}
 	if got := be.results["fail"]; got != [2]string{"failed", ""} {
 		t.Fatalf("failed recorded=%v want [failed ]", got)
+	}
+}
+
+func TestUpdateVersionAndArchitectureGate(t *testing.T) {
+	disableMarketAPIMirror(t)
+	for _, tc := range []struct{ local, remote, arch, want string }{
+		{"2.0.0", "v1.9.9", "any", "current"},
+		{"1.0.0", "V1.0.0-rc.2", "any", "current"},
+		{"1.0.0", "v1.0.0", "any", "current"},
+		{"snapshot", "v2.0.0", "any", "available"},
+		{"1.0.0", "v2", "any", "available"},
+		{"1.0.0", "v2.0.0", "amd64", "current"},
+		{"1.0.0", "v2.0.0", map[string]string{"arm64": "armv5", "armv5": "arm64"}[marketHostArch()], "current"},
+	} {
+		b := new(updateStub)
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			if !strings.HasSuffix(req.URL.Path, "/latest") {
+				t.Fatal("unexpected download")
+			}
+			body := fmt.Sprintf(`{"tag_name":%q,"assets":[{"state":"uploaded","id":9,"name":"demo-%s.rpkg","size":100}]}`, tc.remote, tc.arch)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})}
+		target := rpkghost.UpdateTarget{ID: "demo", Repo: "example/demo", Version: tc.local, AssetID: 2, Auto: true, Verified: true}
+		s := new(Server)
+		for _, auto := range []bool{false, true} {
+			got, _ := s.checkReleaseDetailed(t.Context(), c, b, target, auto)
+			if got != tc.want || b.installed {
+				t.Fatalf("%+v auto=%v got %s", tc, auto, got)
+			}
+			if rel, ok := s.marketCache.getRelease(target.Repo); !ok || rel.Tag != tc.remote {
+				t.Fatal("missing cached release")
+			}
+		}
+	}
+}
+
+func TestMarketCheckMirrorBudgetAndFallback(t *testing.T) {
+	var direct, mirrors atomic.Int32
+	b := new(checkUpdatesStub)
+	for i := range 12 {
+		id := fmt.Sprintf("demo%d", i)
+		b.targets = append(b.targets, rpkghost.UpdateTarget{ID: id, Repo: "example/" + id, Version: "1.0.0"})
+	}
+	b.client = &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"tag_name":"v1.0.0","assets":[]}`
+		if req.URL.Host == "api.github.com" {
+			direct.Add(1)
+		} else {
+			deadline, ok := req.Context().Deadline()
+			if !ok || time.Until(deadline) > 3500*time.Millisecond {
+				t.Error("mirror budget too long")
+			}
+			switch mirrors.Add(1) % 4 {
+			case 0:
+				return nil, context.DeadlineExceeded
+			case 1:
+				body = `{"tag_name":"v2.0.0"}`
+			case 2:
+				body = `{"tag_name":"v2.0.0","assets":null}`
+			case 3:
+				body = `{"tag_name":"v2.0.0","assets":{}}`
+			}
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	s := &Server{be: b}
+	check := func(ctx context.Context) pluginUpdateCheckResp {
+		w := httptest.NewRecorder()
+		s.handleRPKGCheckUpdates(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil))
+		var resp pluginUpdateCheckResp
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	if res := check(t.Context()); res.Failed != 0 || res.Checked != 12 || direct.Load() != 12 || mirrors.Load() != 12 {
+		t.Fatalf("fallback failed %+v direct=%d", res, direct.Load())
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	res := check(ctx)
+	if res.Failed != 12 {
+		t.Fatalf("timeouts lost %+v", res)
+	}
+	for _, item := range res.Items {
+		if !item.TimedOut || item.Status != "failed" {
+			t.Fatalf("timeout: %+v", item)
+		}
 	}
 }

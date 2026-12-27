@@ -133,8 +133,8 @@ export function identify(repo: string) {
   if (!validRepo(repo)) throw Error('无效仓库名')
   const item = official.find((p) => p.repo.toLowerCase() === repo.toLowerCase())
   const id =
-    item?.id === 'box'
-      ? 'zteplus-box'
+    item?.id === 'box' || item?.id === 'runtime'
+      ? `zteplus-${item.id}`
       : item?.id || repo.toLowerCase().replace('/zteplus-plugin-', '/').replace('/', '-')
   const name = item?.name || repo.split('/')[1].replace(/^zteplus-plugin-/, '')
   const description = item?.description || repositories.get(repo)?.description || repo

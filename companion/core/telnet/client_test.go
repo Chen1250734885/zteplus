@@ -486,7 +486,7 @@ func TestDialHonoursContextCancel(t *testing.T) {
 
 func TestRunCapturesOutputAndExitCode(t *testing.T) {
 	s := newMockServer(t)
-	s.commands["echo hello"] = mockResult{stdout: "hello", code: 0}
+	s.commands["echo hello"] = mockResult{stdout: "hello ); printf tail }; printf end", code: 0}
 	s.commands["false"] = mockResult{stdout: "", code: 1}
 	s.commands["printf multi\\nline"] = mockResult{stdout: "multi\nline", code: 0}
 	c := dialMock(t, s)
@@ -496,7 +496,7 @@ func TestRunCapturesOutputAndExitCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if out != "hello" || code != 0 {
+	if out != "hello ); printf tail }; printf end" || code != 0 {
 		t.Fatalf("Run(echo hello) = (%q, %d)", out, code)
 	}
 
@@ -1037,7 +1037,10 @@ func TestSanitizeRemoteHintRedactsSecrets(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		got := sanitizeRemoteHint(tc.in, 120)
+		got := SanitizeRemoteHint(tc.in)
+		if timeoutOutputHint([]byte("START\r\n"+tc.in), "START") != got || formatTelnetCmdErr("failed", tc.in).Error() != "failed: "+got {
+			t.Errorf("error paths disagree for %q", tc.in)
+		}
 		if strings.Contains(got, tc.forbid) {
 			t.Errorf("sanitizeRemoteHint(%q) leaked %q: %q", tc.in, tc.forbid, got)
 		}

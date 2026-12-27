@@ -241,22 +241,25 @@ exit 2
         fake_bin = self.tmp / "zteplus-box-arm64"
         fake_bin.write_bytes(bytes(fake_elf))
 
-        out_rpkg = self.tmp / "zteplus-box-2.1.0-arm64.rpkg"
-        build_box.pack_runtime_rpkg(fake_bin, out_rpkg, version="2.1.0", arch="arm64")
-
-        report = verify_rpkg.verify_files(out_rpkg)
-        self.assertEqual(report["id"], "zteplus-box")
-        self.assertEqual(report["version"], "2.1.0")
-        self.assertEqual(report["arch"], "arm64")
-        self.assertEqual(report["kind"], "runtime")
-        self.assertEqual(report["files"], ["bin/zteplus-box.xz", "manifest.json"])
-
-        # Re-open manifest directly to assert entry_mode=xz_runtime.
-        with tarfile.open(out_rpkg, mode="r:gz") as tf:
-            manifest = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
-        self.assertEqual(manifest["entry"], "bin/zteplus-box")
-        self.assertEqual(manifest["entry_mode"], "xz_runtime")
-        self.assertEqual(manifest["kind"], "runtime")
+        notice = (Path(__file__).resolve().parents[2] / "THIRD_PARTY_NOTICES.md").read_bytes()
+        for runtime_id in ("zteplus-box", "zteplus-runtime"):
+            with self.subTest(runtime_id=runtime_id):
+                out_rpkg = self.tmp / f"{runtime_id}-2.1.0-arm64.rpkg"
+                build_box.pack_runtime_rpkg(fake_bin, out_rpkg, runtime_id=runtime_id)
+                report = verify_rpkg.verify_files(out_rpkg)
+                self.assertEqual(report["id"], runtime_id)
+                self.assertEqual(report["version"], "2.1.0")
+                self.assertEqual(report["arch"], "arm64")
+                self.assertEqual(report["kind"], "runtime")
+                license_path = "THIRD_PARTY_LICENSES.txt"
+                self.assertEqual(report["files"], [license_path, f"bin/{runtime_id}.xz", "manifest.json"])
+                with tarfile.open(out_rpkg, mode="r:gz") as tf:
+                    manifest = json.loads(tf.extractfile("manifest.json").read())
+                    self.assertEqual(tf.extractfile(license_path).read(), notice)
+                self.assertIn(license_path, manifest["files"])
+                self.assertEqual(manifest["entry"], f"bin/{runtime_id}")
+                self.assertEqual(manifest["entry_mode"], "xz_runtime")
+                self.assertEqual(manifest["kind"], "runtime")
 
         # Invalid version is rejected.
         with self.assertRaises(ValueError):

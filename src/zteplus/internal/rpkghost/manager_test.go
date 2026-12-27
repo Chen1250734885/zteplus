@@ -448,7 +448,7 @@ func TestVerifiedUpdatesAndRecursiveRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := pack("sample", "1", key)
+	old := pack("sample", "1.0.0", key)
 	first, err := m.Install(t.Context(), bytes.NewReader(old), int64(len(old)), pub, "example/sample", 21)
 	if err != nil {
 		t.Fatal(err)
@@ -478,9 +478,19 @@ func TestVerifiedUpdatesAndRecursiveRollback(t *testing.T) {
 			t.Fatal("accepted untrusted update")
 		}
 	}
-	newPkg := pack("sample", "2", key)
+	for _, v := range []string{"0.9.9", "1.0.0", "preview"} {
+		bad := pack("sample", v, key)
+		if err := m.AutoInstall(t.Context(), target, 22, bytes.NewReader(bad), int64(len(bad))); err == nil {
+			t.Fatalf("accepted %s", v)
+		}
+	}
+	newPkg := pack("sample", "2.0.0", key)
 	if err := m.AutoInstall(t.Context(), target, 22, bytes.NewReader(newPkg), int64(len(newPkg))); err != nil {
 		t.Fatal(err)
+	}
+	m.SetUpdateResult(target, "available", "v9.0.0")
+	if target.ETag == "" || m.plugins["sample"].updateStatus != "updated" {
+		t.Fatal("stale result overwrote successful upgrade")
 	}
 	if err := config("new"); err != nil {
 		t.Fatal(err)
@@ -492,6 +502,25 @@ func TestVerifiedUpdatesAndRecursiveRollback(t *testing.T) {
 	files, err := m.ConfigFiles("sample")
 	if err != nil || files["sub/options"] != "previous" || item.Config["name"] != "previous" || item.PackageSHA256 != first.PackageSHA256 || item.Publisher != rpkg.Digest(pub) || m.UpdateTargets()[0].AssetID != 21 {
 		t.Fatal("incomplete rollback", err)
+	}
+	m.SetUpdateResult(target, "available", "v9.0.0")
+	if m.plugins["sample"].updateStatus != "" {
+		t.Fatal("pre-rollback result accepted")
+	}
+	fresh := m.UpdateTargets()[0]
+	for _, change := range []func(*UpdateTarget){
+		func(t *UpdateTarget) { t.AssetID++ }, func(t *UpdateTarget) { t.Version = "different" }, func(t *UpdateTarget) { t.Repo = "other/repo" }, func(t *UpdateTarget) { t.ETag = "previous-install" },
+	} {
+		stale := fresh
+		change(&stale)
+		m.SetUpdateResult(stale, "available", "v9.0.0")
+		if m.plugins["sample"].updateStatus != "" {
+			t.Fatal("stale result accepted")
+		}
+	}
+	m.SetUpdateResult(fresh, "available", "v2.0.0")
+	if m.plugins["sample"].latestVersion != "v2.0.0" {
+		t.Fatal("fresh result lost")
 	}
 	m.o.Free = func(string) (int64, error) { return 0, os.ErrPermission }
 	if config("lost") == nil {

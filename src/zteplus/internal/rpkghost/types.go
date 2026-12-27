@@ -326,6 +326,7 @@ type MCPStatus struct {
 
 // UpdateTarget identifies a marketplace-installed plugin eligible for update checks.
 type UpdateTarget struct {
+	ETag                  string
 	ID                    string
 	Version               string
 	Repo                  string

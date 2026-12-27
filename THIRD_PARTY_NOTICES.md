@@ -112,7 +112,7 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 
 ### 2.7 独立官方插件与官方公共底座仓库
 
-官方 9 款正式插件与 2 个官方公共底座（`zteplus-box` / `zteplus-runtime`）均维护在各自独立公开仓库中（全部以 **MIT License** 开源），不打入主仓 `src/zteplus/` 控制面，详细依赖与许可声明随各仓库及其 `.rpkg` 包中的 `THIRD_PARTY_LICENSES.txt` 分发：
+官方 9 款正式插件与 2 个官方公共底座（`zteplus-box` / `zteplus-runtime`）均维护在各自独立公开仓库中（全部以 **MIT License** 开源），不打入主仓 `src/zteplus/` 控制面，各插件的详细依赖与许可声明见各自仓库。本仓库的 `tools/multicall_box/build_box.py` 打包这两个底座时，将本声明作为 `THIRD_PARTY_LICENSES.txt` 写入 `.rpkg` 根目录，并在清单中记录其 SHA-256。
 
 - [**MiohalationM/zteplus-plugin-runtime**](https://github.com/MiohalationM/zteplus-plugin-runtime)（开放社区通用底座）：独立引入 `github.com/yuin/gopher-lua`（MIT，纯 Go Lua 5.1 引擎）。
 - [**MiohalationM/zteplus-plugin-box**](https://github.com/MiohalationM/zteplus-plugin-box)（9 合 1 + 社区通用合体底座）：聚合 9 款官方插件与 `zteplus-plugin-runtime`，继承上述 MIT / BSD-3-Clause 上游依赖声明。

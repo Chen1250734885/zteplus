@@ -173,6 +173,7 @@ export function ReleaseModal({
   installed,
   runtimeStorage,
   preferredVariant,
+  forceRefresh = false,
   close,
   onInstalled,
   onOpenImport,
@@ -184,6 +185,7 @@ export function ReleaseModal({
   installed?: PluginItem
   runtimeStorage?: StorageTarget
   preferredVariant?: 'shared'
+  forceRefresh?: boolean
   close: () => void
   onInstalled: (item?: PluginItem) => Promise<void>
   onOpenImport: () => void
@@ -430,12 +432,12 @@ export function ReleaseModal({
   }
 
   useEffect(() => {
-    void fetchRelease()
+    void fetchRelease(forceRefresh)
     return () => {
       reqIdRef.current += 1
       releaseAbortRef.current?.abort()
     }
-  }, [repo, preferredVariant])
+  }, [repo, preferredVariant, forceRefresh])
 
   async function refreshReleaseSilently() {
     try {

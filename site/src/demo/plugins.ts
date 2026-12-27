@@ -137,7 +137,7 @@ function install(
 }
 function marketInstall(repo: string, version: string, bytes: number) {
   const { id, name, description, item } = identify(repo)
-  const isRuntime = id === 'zteplus-box'
+  const isRuntime = id === 'zteplus-box' || id === 'zteplus-runtime'
   const icon = item
     ? 'data:image/svg+xml;charset=utf-8,' +
       encodeURIComponent(item.svg.replaceAll('currentColor', '#129587'))
@@ -154,7 +154,7 @@ function marketInstall(repo: string, version: string, bytes: number) {
     homepage: 'https://github.com/' + repo,
     memory_mb: isRuntime ? 0 : 16,
     revision: isRuntime ? 1 : 2,
-    entry: isRuntime ? 'bin/zteplus-box' : 'bin/run.sh',
+    entry: isRuntime ? `bin/${id}` : 'bin/run.sh',
     entry_mode: isRuntime ? 'xz_runtime' : undefined,
     web_ui: isRuntime ? undefined : { title: name, mount: 'menu', path: '/' },
     network: item?.id === 'home-dns' ? { dns_port: 1056 } : undefined,

@@ -66,7 +66,7 @@ type Dialog =
   | { kind: 'config'; item: PluginItem }
   | { kind: 'logs'; item: PluginItem }
   | { kind: 'usb' }
-  | { kind: 'market-release'; repo: string; preferredVariant?: 'shared' }
+  | { kind: 'market-release'; repo: string; preferredVariant?: 'shared'; forceRefresh?: boolean }
 
 const sameRec = (a: Record<string, unknown>, b: Record<string, unknown>) => {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)])
@@ -1277,7 +1277,7 @@ export function PluginCard({
                 type="button"
                 class="rpkg-update-pill"
                 title={latestTag ? `发现新版本 ${latestTag}，点击查看更新` : '发现新版本，点击查看更新'}
-                onClick={() => onOpenDialog({ kind: 'market-release', repo: item.market_repo! })}
+                onClick={() => onOpenDialog({ kind: 'market-release', repo: item.market_repo!, forceRefresh: true })}
               >
                 {updateLabel}
               </button>
@@ -1839,13 +1839,14 @@ export default function PluginsPage() {
       const res = await checkPluginUpdates()
       await source.reload()
       if (res.available > 0) {
-        notify(`发现 ${res.available} 个插件有新版本`)
+        const found = `发现 ${res.available} 个插件有新版本`
+        notify(res.failed ? `${found}（另有 ${res.failed} 个检查失败）` : found)
       } else if (res.failed > 0 && res.failed >= res.checked) {
         notify('检查插件更新失败，请检查联网后重试', 'warn')
       } else if (res.failed > 0) {
         notify(`已检查 ${res.checked - res.failed} 个插件（${res.failed} 个失败），暂无新版本`, 'warn')
       } else {
-        notify('所有已安装插件均为最新版本')
+        notify('已从市场安装的插件均为最新版本')
       }
     })
   }
@@ -2264,6 +2265,7 @@ export default function PluginsPage() {
         <ReleaseModal
           repo={dialog.repo}
           preferredVariant={dialog.preferredVariant}
+          forceRefresh={dialog.forceRefresh}
           installed={items.find((i) => i.market_repo?.toLowerCase() === dialog.repo.toLowerCase())}
           runtimeStorage={boxItem?.storage_location}
           close={() => setDialog(undefined)}

@@ -1629,7 +1629,7 @@ func validMarketMirrorJSON(path string, data []byte) bool {
 		return ok && strings.HasPrefix(strings.TrimSpace(string(rawItems)), "[")
 	case strings.HasPrefix(path, "/repos/") && strings.HasSuffix(path, "/releases/latest"):
 		var tag string
-		return json.Unmarshal(obj["tag_name"], &tag) == nil && strings.TrimSpace(tag) != ""
+		return strings.HasPrefix(strings.TrimSpace(string(obj["assets"])), "[") && json.Unmarshal(obj["tag_name"], &tag) == nil && strings.TrimSpace(tag) != ""
 	case strings.HasPrefix(path, "/repos/"):
 		var fullName string
 		return json.Unmarshal(obj["full_name"], &fullName) == nil && strings.TrimSpace(fullName) != ""
@@ -1639,13 +1639,7 @@ func validMarketMirrorJSON(path string, data []byte) bool {
 }
 
 func marketJSONViaMirror(ctx context.Context, c *http.Client, mirrorURL, path string, out any) error {
-	mCtx := ctx
-	var cancel context.CancelFunc
-	if marketMirrorHeaderTimeout > 0 {
-		mCtx, cancel = context.WithTimeout(ctx, marketMirrorHeaderTimeout)
-		defer cancel()
-	}
-	req, err := http.NewRequestWithContext(mCtx, http.MethodGet, mirrorURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mirrorURL, nil)
 	if err != nil {
 		return err
 	}
@@ -1681,8 +1675,14 @@ func marketJSONViaMirror(ctx context.Context, c *http.Client, mirrorURL, path st
 }
 
 func marketJSONObserved(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver) error {
+	return marketJSONObservedWithBudget(ctx, c, path, out, obs, marketMirrorHeaderTimeout)
+}
+
+func marketJSONObservedWithBudget(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver, mirrorBudget time.Duration) error {
 	if mirrorURL, ok := marketAPIMirrorURL(path); ok {
-		err := marketJSONViaMirror(ctx, c, mirrorURL, path, out)
+		mirrorCtx, cancel := context.WithTimeout(ctx, mirrorBudget)
+		err := marketJSONViaMirror(mirrorCtx, c, mirrorURL, path, out)
+		cancel()
 		if err == nil {
 			return nil
 		}
@@ -3209,10 +3209,14 @@ func fetchMarketRepoMeta(ctx context.Context, c *http.Client, repo string) (mark
 }
 
 func fetchMarketRelease(ctx context.Context, c *http.Client, repo string, obs *marketObserver) (marketRelease, error) {
+	return fetchMarketReleaseWithBudget(ctx, c, repo, obs, marketMirrorHeaderTimeout)
+}
+
+func fetchMarketReleaseWithBudget(ctx context.Context, c *http.Client, repo string, obs *marketObserver, mirrorBudget time.Duration) (marketRelease, error) {
 	obs.setPhase("metadata")
 	base := "/repos/" + repo + "/releases/"
 	var raw rawMarketRelease
-	if err := marketJSONObserved(ctx, c, base+"latest", &raw, obs); err != nil {
+	if err := marketJSONObservedWithBudget(ctx, c, base+"latest", &raw, obs, mirrorBudget); err != nil {
 		return marketRelease{}, err
 	}
 	if raw.Tag == "" || len(raw.Tag) > 128 {

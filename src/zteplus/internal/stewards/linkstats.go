@@ -126,7 +126,7 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			if p, ok := m.Switch.cached(d.Interface, now); ok {
 				cacheEpoch, nc, hardware = p.epoch, p.sum, true
 			} else if m.Switch != nil {
-				nc, hardware = m.Switch.read(d.Interface)
+				nc, hardware = m.Switch.readSample(d.Interface, now, false)
 			}
 			if !hardware {
 				// Read netdev at most once and only for ports that need it.

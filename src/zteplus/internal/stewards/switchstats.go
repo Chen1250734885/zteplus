@@ -45,8 +45,12 @@ func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
 	}
 	var pf portFile
 	c := new(portCache)
-	if c.poll(&pf, time.Now()) {
+	now := time.Now()
+	if c.poll(&pf, now) {
 		s.cache = c
+		if _, ok := s.cached(s.wan, now); !ok && s.direct == nil {
+			s.cache = nil
+		}
 	}
 	pf.close()
 	if s.direct == nil && s.cache == nil {
@@ -105,6 +109,25 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 		return nil
 	}
 	return s
+}
+
+// Throttle the command fallback independently per missing or stalled port.
+// A healthy WAN cache still needs periodic hardware anchors.
+func (s *SwitchStats) readSample(iface string, now time.Time, healthy bool) (netCounters, bool) {
+	if c := s.cache; c != nil && s.direct == nil && !healthy {
+		n, ok := ethIndex(iface)
+		if !ok {
+			return netCounters{}, false
+		}
+		c.mu.Lock()
+		if now.Before(c.retryAt[n]) {
+			c.mu.Unlock()
+			return netCounters{}, false
+		}
+		c.retryAt[n] = now.Add(switchCheck)
+		c.mu.Unlock()
+	}
+	return s.read(iface)
 }
 
 func (s *SwitchStats) read(iface string) (netCounters, bool) {

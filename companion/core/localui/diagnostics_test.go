@@ -104,6 +104,8 @@ func TestSanitizeDiagnosticTextAndErrorClassification(t *testing.T) {
 		{errors.New("下载官方清单失败：context deadline exceeded"), "cloud_download_failed"},
 		{errors.New("剩余空间不足，低于 2.5 MiB 底线"), "flash_or_ram_space_low"},
 		{errors.New("workflow: 自动固化 Lite SSH 失败: telnet: cannot create /owdptsplugin/bin/owdpts/bin/.version.b64 (rc=2): No space left on device"), "flash_or_ram_space_low"},
+		{errors.New("telnet: cannot create /Plugin/ssh32/dbd/authorized_keys.b64 (rc=1): Permission denied"), "remote_command_failed"},
+		{errors.New("telnet: authorized_keys.b64: Permission denied"), "remote_command_failed"},
 		{errors.New("workflow: 自启挂钩分区 /owdptsplugin/bin 当前为只读挂载（ro），无法写入"), "remote_command_failed"},
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: workflow: 初始化临时文件失败（rc=2：Read-only file system）"), "remote_command_failed"},
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: telnet: cannot create /owdptsplugin/bin/owdpts/bin/.version.b64 (rc=1): Permission denied"), "remote_command_failed"},

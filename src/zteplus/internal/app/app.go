@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -640,6 +641,23 @@ func (a *App) recheckStockDevAfterBoot(ctx context.Context, delay time.Duration)
 	}
 }
 
+// Keep startup writes blocked through transient version probe failures. Retry
+// before the ordinary initialization sequence so no startup step is skipped.
+func (a *App) verifyStartupEngine(ctx context.Context) error {
+	for attempt := 0; ; attempt++ {
+		err := a.dp.VerifyEngine(ctx)
+		a.setDPEngineFailed(err)
+		if attempt >= 2 || !(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+}
+
 // Start brings the daemon up in the mandated order.
 func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	defer func() { a.recordOutcome("system.start", outcomeErr) }()
@@ -671,12 +689,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	// 1. Clock guard first: never start TLS-dependent work on a 1970 clock.
 	a.setClockResult(a.clockStartup(ctx))
 	// 2. Verify the iptables generation before touching anything.
-	if err := a.dp.VerifyEngine(ctx); err != nil {
-		a.setDPEngineFailed(err)
+	if err := a.verifyStartupEngine(daemonCtx); err != nil {
 		a.log.Printf("dataplane: %v (keeping router in stock bypass mode)", err)
 		a.raiseAlert(model.Alert{ID: "iptables", Level: "error", Code: "iptables_unsupported", Message: a.dpEngineBlockedErr().Error()})
-	} else {
-		a.setDPEngineFailed(nil)
 	}
 	dpBlocked := a.dpBlocked()
 	// 3. SEC_GUARD is always installed when the iptables engine is verified.
@@ -834,16 +849,26 @@ func (a *App) Close(ctx context.Context) error {
 				_ = p.SyncAccess(ctx, nil)
 			}
 		}
-		a.modeMu.Unlock()
+		closeDNS := !a.dns.Running()
 		if !a.dpEngineFailed.Load() {
 			// Remove DNS redirection while the listener is still available.
 			bypassCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := a.dp.Bypass(bypassCtx); err != nil && first == nil {
+			err := a.dp.Bypass(bypassCtx)
+			if !closeDNS && !a.dnsDetached(err) && err != nil && bypassCtx.Err() == nil {
+				err = a.dp.Bypass(bypassCtx)
+			}
+			closeDNS = closeDNS || a.dnsDetached(err)
+			if err != nil && first == nil {
 				first = err
 			}
 			cancel()
 		}
-		_ = a.dns.Close()
+		if closeDNS {
+			_ = a.dns.Close()
+		} else if first == nil {
+			first = errors.New("DNS redirection cleanup unconfirmed")
+		}
+		a.modeMu.Unlock()
 		a.mon.Flush()
 	})
 	return first
@@ -1309,6 +1334,14 @@ func (a *App) prepareLocalDNSListenersDNSSynced(ctx context.Context, cfg config.
 	return startErr
 }
 
+// IPv6 cleanup can fail after both IPv4 hooks have been removed.
+func (a *App) dnsDetached(err error) bool {
+	if p, ok := a.dp.(interface{ DNSRedirectsRemoved() bool }); ok {
+		return p.DNSRedirectsRemoved()
+	}
+	return err == nil && !a.dp.DNSCaptureActive()
+}
+
 // stopUnusedLocalDNSListenersDNSSynced runs under both a.modeMu and a.dnsSyncMu.
 func (a *App) stopUnusedLocalDNSListenersDNSSynced(ctx context.Context, cfg config.Config) {
 	if !a.localDNSNeeded(cfg) && a.dns.Running() {
@@ -1333,7 +1366,9 @@ func (a *App) syncLocalDNSLocked(ctx context.Context, cfg config.Config) error {
 		p := a.buildDevicePolicy(cfg, a.localDNSNeeded(cfg) && a.dns.Running())
 		dpErr = a.dp.Apply(ctx, model.ModeBypass, p)
 	}
-	a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
+	if a.dnsDetached(dpErr) {
+		a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
+	}
 	if dpErr != nil {
 		return dpErr
 	}
@@ -1427,7 +1462,11 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 	// Read the applied state, even in safe mode. A diagnostic Snapshot would
 	// run an extra iptables probe under both locks before we can bypass DNS.
 	if a.dp.DNSCaptureActive() && (a.safeMode.Load() || !a.localDNSNeeded(cfg) || a.dns == nil || !a.dns.Running()) {
-		if err := a.dp.Bypass(ctx); err != nil {
+		err := a.dp.Bypass(ctx)
+		if a.dns != nil && a.dnsDetached(err) {
+			a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
+		}
+		if err != nil {
 			return err
 		}
 		return a.dp.EnsureSecGuard(ctx)
@@ -1438,7 +1477,11 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 			return err
 		}
 	}
-	return a.dp.Reconcile(ctx)
+	err := a.dp.Reconcile(ctx)
+	if a.dns != nil && a.dns.Running() && a.dnsDetached(err) {
+		a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
+	}
+	return err
 }
 
 func (a *App) reconcileLoop(ctx context.Context) {

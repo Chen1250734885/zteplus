@@ -35,11 +35,12 @@ type portWindow struct {
 }
 
 type portCache struct {
-	mu     sync.Mutex
-	origin time.Time // one monotonic reference for all ports
-	at     time.Duration
-	seq    uint64
-	ports  [9]portWindow
+	mu      sync.Mutex
+	origin  time.Time // one monotonic reference for all ports
+	at      time.Duration
+	seq     uint64
+	ports   [9]portWindow
+	retryAt [9]time.Time
 }
 
 // In between hardware reads, pending is an estimate for display only.
@@ -66,7 +67,7 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 		return m.lastNet[iface], w, now, true
 	}
 	m.mu.Unlock()
-	actual, ok := s.read(s.wan)
+	actual, ok := s.readSample(s.wan, now, p.epoch != 0)
 	m.mu.Lock()
 	if !ok {
 		if !continuous {

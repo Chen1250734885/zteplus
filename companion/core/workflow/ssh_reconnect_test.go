@@ -450,3 +450,110 @@ func TestUploadSSH32TreeHTTPPullFastPathAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestFirstSSHDeploymentCleansStagingAfterFailure(t *testing.T) {
+	for _, cancelUpload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancelUpload), func(t *testing.T) {
+			env := newTestEnv(t)
+			env.sshOpen = false
+			env.deps.Probe = func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort }
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := env.req()
+			req.TelnetPassword = "fixture-only"
+			dials, cleans := 0, 0
+			env.deps.OpenTelnet = func(c context.Context, _ Request) (Transport, error) {
+				dials++
+				if dials == 3 || (cancelUpload && dials == 2) {
+					if _, ok := c.Deadline(); !ok || c.Err() != nil {
+						t.Fatal("recovery needs its own live deadline")
+					}
+				}
+				tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
+					if strings.HasPrefix(cmd, "rm -f ") && strings.Contains(cmd, "/*.tmp") {
+						want := fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/dbd/*.tmp %s/dbd/*.b64 %s/*.tmp %s/*.b64", SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir, SSH32AppDir, SSH32AppDir)
+						if cmd != want {
+							t.Fatalf("unexpected cleanup %q", cmd)
+						}
+						cleans++
+						if cancelUpload {
+							return "", "", 7, nil, true
+						}
+						return "", "", 0, nil, true
+					}
+					return "", "", 0, nil, false
+				}}
+				return &uploadFaultTransport{Transport: tr, onUpload: func(string) error {
+					if cancelUpload {
+						cancel()
+						return context.Canceled
+					}
+					return telnet.ErrTimeout
+				}}, nil
+			}
+			_, err := SetupSSH(ctx, req, env.deps, SetupSSHOptions{DropbearPath: writeSSH32Fixture(t, t.TempDir())}, env.emit())
+			if cancelUpload {
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "rc=7") || cleans != 1 || dials != 2 {
+					t.Fatalf("cancel recovery: %v cleans=%d dials=%d", err, cleans, dials)
+				}
+			} else if !errors.Is(err, telnet.ErrTimeout) || cleans != 2 || dials != 3 {
+				t.Fatalf("retry recovery: %v cleans=%d dials=%d", err, cleans, dials)
+			}
+		})
+	}
+}
+
+func TestSSH32PullCommitTimeoutAndCleanupFailure(t *testing.T) {
+	orig := liteEphemeralServerHook
+	defer func() { liteEphemeralServerHook = orig }()
+	liteEphemeralServerHook = func(string, []byte) (string, func(), error) { return "http://127.0.0.1/fixture", nil, nil }
+	data := bytes.Repeat([]byte("x"), ssh32HTTPPullMinBytes)
+	for _, timeout := range []bool{true, false} {
+		ctx := withLiteHTTPPullState(context.Background())
+		tr := &sshPullTestTransport{fakeShell: newFakeShell(), wantPull: true}
+		tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+			switch {
+			case strings.HasPrefix(cmd, "curl "):
+				return "ok", "", 0, nil
+			case strings.Contains(cmd, "sha256sum"):
+				return fmt.Sprintf("%x", sha256.Sum256(data)), "", 0, nil
+			case strings.HasPrefix(cmd, "chmod "):
+				if timeout {
+					return "", "", 1, telnet.ErrTimeout
+				}
+				return "", "ENOSPC", 1, nil
+			case strings.HasPrefix(cmd, "rm -f "):
+				return "", "", 9, nil
+			}
+			t.Fatalf("unexpected command %s", cmd)
+			return "", "", 1, nil
+		}
+		_, err := trySSH32HTTPPull(ctx, tr, "localhost", "/fixture", data, 0755)
+		if timeout {
+			if !errors.Is(err, telnet.ErrTimeout) || !liteHTTPPullDisabled(ctx) {
+				t.Fatalf("commit timeout: %v", err)
+			}
+		} else if !errors.Is(err, ErrFlashFloor) || !strings.Contains(err.Error(), "rc=9") {
+			t.Fatalf("cleanup: %v", err)
+		}
+	}
+}
+
+func TestRemoteErrDetailUsesTelnetRedaction(t *testing.T) {
+	for _, raw := range []string{
+		`<Row><DM name="TS_UPwd" val="fixture-secret"/></Row>`,
+		"-----BEGIN EC PRIVATE KEY-----\nfixture-secret\n-----END EC PRIVATE KEY-----",
+		"sendcmd 1 DB set Example 0 Field fixture-secret",
+		strings.Repeat("%41", 32),
+		strings.Repeat("界", 113) + strings.Repeat("abcd1234", 12),
+		"Authorization: Bearer fixture-secret",
+	} {
+		hint := telnet.SanitizeRemoteHint(raw)
+		if strings.Contains(hint, "fixture-secret") || strings.Contains(hint, "abcd") || !strings.Contains(strings.ToLower(hint), "redact") {
+			t.Errorf("unsafe hint %q", hint)
+		}
+		if remoteErrDetail(raw, "") != "："+hint || remoteErrDetail("ignored", raw) != "："+hint {
+			t.Errorf("inconsistent hint for %q", raw)
+		}
+	}
+}

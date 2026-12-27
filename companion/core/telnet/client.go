@@ -236,17 +236,14 @@ func (c *Client) runWithTimeout(ctx context.Context, command string, timeout tim
 	if !ok {
 		return "", "", 1, errors.New("telnet: missing exit-status sentinel")
 	}
-	// Drop the echoed command line (everything up to and including the echoed
-	// start marker) and the trailing wrapper fragment.
-	if idx := strings.LastIndex(body, startMark); idx >= 0 {
-		body = body[idx+len(startMark):]
+	// The echoed wrapper contains a literal backslash-n after the token.
+	// Only the executed marker ends with a real line break.
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	idx := strings.LastIndex(body, startMark+"\n")
+	if idx < 0 {
+		return "", "", 1, errors.New("telnet: missing start sentinel")
 	}
-	if idx := strings.Index(body, "); printf"); idx >= 0 {
-		body = body[:idx]
-	}
-	if idx := strings.Index(body, "}; printf"); idx >= 0 {
-		body = body[:idx]
-	}
+	body = body[idx+len(startMark)+1:]
 	return trimOutput(body), "", code, nil
 }
 
@@ -565,23 +562,26 @@ func timeoutOutputHint(buf []byte, startMark string) string {
 	if idx < 0 {
 		return ""
 	}
-	return sanitizeRemoteHint(trimOutput(text[idx+len(marker):]), 120)
+	return SanitizeRemoteHint(trimOutput(text[idx+len(marker):]))
 }
 
 func formatTelnetCmdErr(prefix, out string) error {
-	if hint := sanitizeRemoteHint(out, 120); hint != "" {
+	if hint := SanitizeRemoteHint(out); hint != "" {
 		return fmt.Errorf("%s: %s", prefix, hint)
 	}
 	return errors.New(prefix)
 }
 
 var (
-	remoteSecretKVRE  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|ts_upwd|wpa_psk|passphrase|token|secret|authorization)\b(\s*[:=]\s*|\s+)(\S+)`)
-	remoteXMLSecretRE = regexp.MustCompile(`(?i)(name="(?:[^"]*(?:pwd|pass|key|secret|token)[^"]*)"\s+val=")([^"]*)(")`)
-	remoteLongBlobRE  = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
+	remoteSecretKVRE = regexp.MustCompile(`(?i)\b(password|passwd|pwd|ts_upwd|wpa_psk|wpapsk|psk|private_key|passphrase|token|secret|authorization)\b["']?(\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"]*"?|'[^']*'?|\S+)`)
+	remotePayloadRE  = regexp.MustCompile(`(?i)\bDB\s+(?:set|get|show|dump)\b|<[!?/]?[a-z][^>]*>|<(?:dm|row|tbl|db)\b|\bname\s*=.*\bval\s*=`)
+	remotePEMRE      = regexp.MustCompile(`(?i)(?:BEGIN|END) (?:[A-Z0-9-]+ )*PRIVATE KEY`)
+	remoteLongBlobRE = regexp.MustCompile(`[A-Za-z0-9+/=_%~-]{48,}`)
 )
 
-func sanitizeRemoteHint(raw string, maxRunes int) string {
+// SanitizeRemoteHint redacts device output before shortening it for diagnostics.
+func SanitizeRemoteHint(raw string) string {
+	const maxRunes = 120
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
@@ -603,17 +603,17 @@ func sanitizeRemoteHint(raw string, maxRunes int) string {
 		prevSpace = r == ' '
 	}
 	clean := strings.TrimSpace(b.String())
-	if strings.Contains(clean, "BEGIN OPENSSH PRIVATE KEY") || strings.Contains(clean, "BEGIN RSA PRIVATE KEY") || strings.Contains(clean, "BEGIN PRIVATE KEY") {
+	if remotePEMRE.MatchString(clean) {
 		return "[redacted private key output]"
 	}
-	clean = remoteXMLSecretRE.ReplaceAllString(clean, "${1}[REDACTED]${3}")
+	if remotePayloadRE.MatchString(clean) {
+		return "[REDACTED]"
+	}
 	clean = remoteSecretKVRE.ReplaceAllString(clean, "${1}${2}[REDACTED]")
 	clean = remoteLongBlobRE.ReplaceAllString(clean, "[REDACTED]")
-	if maxRunes > 0 {
-		runes := []rune(clean)
-		if len(runes) > maxRunes {
-			return string(runes[:maxRunes]) + "…"
-		}
+	runes := []rune(clean)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
 	}
 	return clean
 }

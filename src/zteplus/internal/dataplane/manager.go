@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -162,11 +161,29 @@ type Snapshot struct {
 // ErrEngineCheckFailed is the base error returned when VerifyEngine failed.
 const errEngineCheckFailedMsg = "iptables 引擎校验失败，已禁止写入数据面规则，仅保留控制台诊断"
 
+// A single token serializes mutations and lets diagnostics abandon a queued read.
+type managerLock chan struct{}
+
+func (l managerLock) Lock()   { l <- struct{}{} }
+func (l managerLock) Unlock() { <-l }
+func (l managerLock) lockContext(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
+	defer cancel()
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Manager serialises all dataplane mutations with a mutex.  zteplus runs a
 // single goroutine that applies changes; readers only call Snapshot/Check.
 type Manager struct {
 	pluginRedirects map[string]*pluginRedirectState
-	mu              sync.Mutex
+	mu              managerLock
+	sec6Pending     bool
+	dnsDetached     bool
 	r               Runner
 	backend         Backend
 	sys             Sysctl
@@ -222,7 +239,7 @@ func New(r Runner, sys Sysctl, o Options) *Manager {
 	if backend == nil {
 		backend = newIPTablesBackend(r)
 	}
-	m := &Manager{r: r, backend: backend, sys: sys, o: o, alert: o.Alert}
+	m := &Manager{mu: make(managerLock, 1), r: r, backend: backend, sys: sys, o: o, alert: o.Alert}
 	if markerExists(m.o.StateFile) {
 		m.ipOwned = true
 	}
@@ -281,10 +298,15 @@ func firewallListing(ctx context.Context, list func(context.Context, string, ...
 // If verification fails, the manager enters a fail-closed state that refuses
 // subsequent iptables mutations until a subsequent VerifyEngine call succeeds.
 func (m *Manager) VerifyEngine(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
 	defer cancel()
-	if err := m.backend.VerifyVersion(ctx); err != nil {
-		m.mu.Lock()
+	err := m.backend.VerifyVersion(ctx)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		m.engineFailed = true
 		m.engineErr = err.Error()
 		m.mode = model.ModeBypass
@@ -292,13 +314,14 @@ func (m *Manager) VerifyEngine(ctx context.Context) error {
 		m.aborted = true
 		m.teardownPending = false
 		m.lastErr = errEngineCheckFailedMsg + ": " + err.Error()
-		m.mu.Unlock()
 		return err
 	}
-	m.mu.Lock()
+	if m.engineFailed {
+		m.lastErr = ""
+		m.aborted = false
+	}
 	m.engineFailed = false
 	m.engineErr = ""
-	m.mu.Unlock()
 	return nil
 }
 
@@ -376,7 +399,10 @@ func (m *Manager) applyBaseLocked(ctx context.Context, mode model.Mode, policy P
 
 	// SEC_GUARD is independent of proxy mode.  A failure here must never block
 	// the emergency bypass path below.
-	secErr := m.ensureSecGuardLocked(ctx)
+	var secErr error
+	if policy.StandaloneDNS {
+		secErr = m.ensureSecGuardLocked(ctx)
+	}
 
 	isDirectTarget := mode == model.ModeBypass && !policy.StandaloneDNS
 	if isDirectTarget {
@@ -400,13 +426,14 @@ func (m *Manager) applyBaseLocked(ctx context.Context, mode model.Mode, policy P
 		m.lastErr = err.Error()
 		m.last = time.Now()
 		if !isDirectTarget {
-			m.mode, m.policy, m.applied, m.aborted = mode, policy, false, true
+			m.mode, m.policy, m.applied, m.aborted = mode, policy, false, !probeInterrupted(err)
 		}
 		return err
 	}
 	m.teardownPending = false
 
 	if !policy.StandaloneDNS {
+		secErr = m.ensureSecGuardLocked(ctx)
 		m.mode, m.policy, m.applied, m.aborted = mode, policy, true, false
 		m.last = time.Now()
 		if secErr != nil {
@@ -416,13 +443,13 @@ func (m *Manager) applyBaseLocked(ctx context.Context, mode model.Mode, policy P
 	}
 	if secErr != nil {
 		m.lastErr = secErr.Error()
-		m.mode, m.policy, m.applied, m.aborted = mode, policy, false, true
+		m.mode, m.policy, m.applied, m.aborted = mode, policy, false, !probeInterrupted(secErr)
 		m.last = time.Now()
 		return secErr
 	}
 	if err := m.applyStandaloneDNSLocked(ctx, policy); err != nil {
 		_ = m.teardownCaptureLocked(context.Background())
-		m.aborted = true
+		m.aborted = !probeInterrupted(err)
 		m.lastErr = err.Error()
 		m.mode, m.policy, m.applied = mode, policy, false
 		m.last = time.Now()
@@ -434,6 +461,7 @@ func (m *Manager) applyBaseLocked(ctx context.Context, mode model.Mode, policy P
 }
 
 func (m *Manager) applyStandaloneDNSLocked(ctx context.Context, policy Policy) error {
+	m.dnsDetached = false
 	// --- nat: standalone DNS capture only (tcp+udp:53 -> :1054) ---
 	if err := m.ensureChainLocked(ctx, "nat", ChainDNSRedir); err != nil {
 		return err
@@ -701,11 +729,6 @@ func (m *Manager) inspectFwdGuardBodyLocked(ctx context.Context, want [][]string
 	return true, nil
 }
 
-func (m *Manager) fwdGuardBodyHealthyLocked(ctx context.Context, want [][]string) bool {
-	ok, _ := m.inspectFwdGuardBodyLocked(ctx, want)
-	return ok
-}
-
 func (m *Manager) fwdGuardJumpHealthyLocked(fwdOut string) bool {
 	want := strings.Join([]string{"-i", m.o.BrIface, "-j", ChainFwdGuard}, " ")
 	barrier := firstFilterBarrierIndex(fwdOut, "FORWARD")
@@ -781,7 +804,9 @@ func (m *Manager) syncFwdGuardForLocked(ctx context.Context, p Policy, standalon
 		}
 		return m.flushAndDeleteChainLocked(ctx, "filter", ChainFwdGuard)
 	}
-	if !m.fwdGuardBodyHealthyLocked(ctx, want) {
+	if healthy, err := m.inspectFwdGuardBodyLocked(ctx, want); err != nil {
+		return err
+	} else if !healthy {
 		if err := m.ensureChainLocked(ctx, "filter", ChainFwdGuard); err != nil {
 			return err
 		}
@@ -1004,64 +1029,31 @@ func (m *Manager) applyDNS6GuardLocked(ctx context.Context, policy Policy, _ boo
 }
 
 // teardownDNS6GuardLocked removes ZTEPLUS_DNS6_GUARD jumps and chain from
-// ip6tables filter.  Strictly best-effort; never fails the IPv4 dataplane.
-func (m *Manager) teardownDNS6GuardLocked(ctx context.Context) {
-	if err := ctx.Err(); err != nil {
-		return
+// ip6tables filter. Missing optional chains are normal on a clean boot.
+func (m *Manager) teardownDNS6GuardLocked(ctx context.Context) error {
+	if ok, err := m.probeIPv6(ctx); !ok || err != nil {
+		return err
 	}
-	if !m.backend.HasIPv6(ctx) {
-		return
-	}
-	for _, parent := range []string{"INPUT", "FORWARD"} {
+	for _, parent := range []string{"INPUT", "FORWARD", ChainDNS6Guard} {
 		out, err := m.listFamily(ctx, "ip6tables", "-S", parent)
 		if err != nil {
-			if probeInterrupted(err) {
-				return
+			if missingIPv6Table(err) || (parent == ChainDNS6Guard && !probeInterrupted(err) && strings.Contains(err.Error(), "No chain/target/match")) {
+				return nil
 			}
-			continue
+			return err
 		}
 		for _, line := range splitRules(out) {
 			toks := strings.Fields(line)
-			if len(toks) < 4 || toks[0] != "-A" || toks[1] != parent || jumpTarget(toks) != ChainDNS6Guard {
+			if len(toks) < 3 || toks[0] != "-A" || toks[1] != parent || (parent != ChainDNS6Guard && jumpTarget(toks) != ChainDNS6Guard) {
 				continue
 			}
-			_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", parent}, toks[2:]...)...)
-		}
-	}
-	out, err := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
-	if err != nil {
-		return
-	}
-	for _, line := range splitRules(out) {
-		toks := strings.Fields(line)
-		if len(toks) < 3 || toks[0] != "-A" || toks[1] != ChainDNS6Guard {
-			continue
-		}
-		_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", ChainDNS6Guard}, toks[2:]...)...)
-	}
-	_, _ = m.backend.ExecFamily(ctx, "ip6tables", "-X", ChainDNS6Guard)
-}
-
-func (m *Manager) hasStaleDNS6GuardLocked(ctx context.Context) bool {
-	if !m.backend.HasIPv6(ctx) {
-		return false
-	}
-	for _, parent := range []string{"INPUT", "FORWARD"} {
-		out, err := m.listFamily(ctx, "ip6tables", "-S", parent)
-		if err != nil {
-			return false
-		}
-		for _, line := range splitRules(out) {
-			toks := strings.Fields(line)
-			if len(toks) >= 4 && toks[0] == "-A" && toks[1] == parent && jumpTarget(toks) == ChainDNS6Guard {
-				return true
+			if _, err := m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", parent}, toks[2:]...)...); err != nil {
+				return err
 			}
 		}
 	}
-	if _, err := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard); err == nil {
-		return true
-	}
-	return false
+	_, err := m.backend.ExecFamily(ctx, "ip6tables", "-X", ChainDNS6Guard)
+	return err
 }
 
 // dns6GuardHealthyLocked checks whether ZTEPLUS_DNS6_GUARD matches the desired
@@ -1430,7 +1422,13 @@ func (m *Manager) ensureSecGuardLocked(ctx context.Context) error {
 // ensureSecGuard6 mirrors the v4 guard on ip6tables.  It is best effort: a
 // kernel without IPv6 or ip6tables must not fail the v4 security steward.
 func (m *Manager) ensureSecGuard6(ctx context.Context) {
-	if !m.backend.HasIPv6(ctx) {
+	m.sec6Pending = true
+	available, err := m.probeIPv6(ctx)
+	if err != nil {
+		return
+	}
+	if !available {
+		m.sec6Pending = false
 		return
 	}
 	out, err := m.listFamily(ctx, "ip6tables", "-S", ChainSecGuard)
@@ -1498,6 +1496,7 @@ func (m *Manager) ensureSecGuard6(ctx context.Context) {
 	}
 	jumpsOK := tcpCount == 1 && udpCount == wantUDP && staleCount == 0
 	if bodyOK && jumpsOK {
+		m.sec6Pending = false
 		return
 	}
 	if !bodyOK {
@@ -1505,11 +1504,15 @@ func (m *Manager) ensureSecGuard6(ctx context.Context) {
 		for _, line := range splitRules(out) {
 			toks := strings.Fields(line)
 			if len(toks) >= 3 && toks[0] == "-A" && toks[1] == ChainSecGuard {
-				_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", ChainSecGuard}, toks[2:]...)...)
+				if _, err := m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", ChainSecGuard}, toks[2:]...)...); err != nil {
+					return
+				}
 			}
 		}
 		for _, spec := range want {
-			_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-A", ChainSecGuard}, spec...)...)
+			if _, err := m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-A", ChainSecGuard}, spec...)...); err != nil {
+				return
+			}
 		}
 	}
 	keptTCP, keptUDP := false, false
@@ -1539,20 +1542,29 @@ func (m *Manager) ensureSecGuard6(ctx context.Context) {
 	var postDelete [][]string
 	for _, spec := range toDelete {
 		if isSecGuardTCPJump(spec, tcp) || isSecGuardUDPJump(spec, udp) {
-			_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", "INPUT"}, spec...)...)
+			if _, err := m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", "INPUT"}, spec...)...); err != nil {
+				return
+			}
 		} else {
 			postDelete = append(postDelete, spec)
 		}
 	}
 	if !keptTCP {
-		_, _ = m.backend.ExecFamily(ctx, "ip6tables", "-I", "INPUT", "-p", "tcp", "-m", "multiport", "--dports", tcp, "-j", ChainSecGuard)
+		if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-I", "INPUT", "-p", "tcp", "-m", "multiport", "--dports", tcp, "-j", ChainSecGuard); err != nil {
+			return
+		}
 	}
 	if udp != "" && !keptUDP {
-		_, _ = m.backend.ExecFamily(ctx, "ip6tables", "-I", "INPUT", "-p", "udp", "-m", "multiport", "--dports", udp, "-j", ChainSecGuard)
+		if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-I", "INPUT", "-p", "udp", "-m", "multiport", "--dports", udp, "-j", ChainSecGuard); err != nil {
+			return
+		}
 	}
 	for _, spec := range postDelete {
-		_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", "INPUT"}, spec...)...)
+		if _, err := m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", "INPUT"}, spec...)...); err != nil {
+			return
+		}
 	}
+	m.sec6Pending = false
 }
 
 func specHas(toks []string, name, value string) bool {
@@ -1622,7 +1634,7 @@ func (m *Manager) TeardownAll(ctx context.Context) error {
 }
 
 func (m *Manager) removeSecurityGuardLocked(ctx context.Context, family string) error {
-	listing, err := m.backend.ExecFamily(ctx, family, "-t", "filter", "-S")
+	listing, err := m.listFamily(ctx, family, "-t", "filter", "-S")
 	if family == "ip6tables" && errors.Is(err, exec.ErrNotFound) {
 		return ctx.Err()
 	}
@@ -1675,15 +1687,34 @@ func (m *Manager) Bypass(ctx context.Context) error {
 	return m.applyBaseLocked(ctx, model.ModeBypass, Policy{})
 }
 
+// DNSRedirectsRemoved reports a confirmed read-back after removing both DNS hooks.
+func (m *Manager) DNSRedirectsRemoved() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.dnsDetached
+}
+
 func (m *Manager) teardownCaptureLocked(ctx context.Context) error {
-	var firstErr error
-	if err := m.detachAllPluginRedirectsLocked(ctx); err != nil {
-		if probeInterrupted(err) {
-			return err
-		}
-		firstErr = err
+	// Keep the listener alive until a fresh IPv4 listing confirms detachment.
+	m.dnsDetached = false
+	if err := m.deleteJumpRulesLocked(ctx, "nat", "PREROUTING", ChainDNSRedir); err != nil {
+		return err
 	}
+	out, err := m.listChain(ctx, "nat", "PREROUTING")
+	if err != nil {
+		return err
+	}
+	for _, line := range splitRules(out) {
+		if jumpTarget(strings.Fields(line)) == ChainDNSRedir {
+			return errors.New("dataplane: DNS jump still present")
+		}
+	}
+	m.dnsDetached = true
+	var firstErr error
 	for _, j := range captureJumps {
+		if j.Chain == ChainDNSRedir {
+			continue
+		}
 		if err := m.deleteJumpRulesLocked(ctx, j.Table, j.Parent, j.Chain); probeInterrupted(err) {
 			return err
 		} else if err != nil && firstErr == nil {
@@ -1700,8 +1731,10 @@ func (m *Manager) teardownCaptureLocked(ctx context.Context) error {
 	if err := m.removeReservationLocked(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
-	m.teardownDNS6GuardLocked(ctx)
-	return firstErr
+	if err := m.detachAllPluginRedirectsLocked(ctx); err != nil {
+		return errors.Join(firstErr, err)
+	}
+	return errors.Join(firstErr, m.teardownDNS6GuardLocked(ctx))
 }
 
 // deleteJumpRulesLocked removes only jumps whose target is our chain, by
@@ -1712,7 +1745,7 @@ func (m *Manager) deleteJumpRulesLocked(ctx context.Context, table, parent, chai
 	}
 	out, err := m.listChain(ctx, table, parent)
 	if err != nil {
-		if probeInterrupted(err) {
+		if probeInterrupted(err) || chain == ChainDNSRedir {
 			return err
 		}
 		return nil // parent chain always exists; treat as empty
@@ -1823,7 +1856,7 @@ func firstFilterBarrierIndex(out, parent string) int {
 }
 
 func (m *Manager) ensureHeadJumpLocked(ctx context.Context, table, parent, chain string, spec []string) error {
-	out, err := m.iptCtx(ctx, table, "-S", parent)
+	out, err := m.listChain(ctx, table, parent)
 	if err != nil {
 		return err
 	}
@@ -1863,7 +1896,7 @@ func (m *Manager) ensureHeadJumpLocked(ctx context.Context, table, parent, chain
 }
 
 func (m *Manager) ensureJumpLocked(ctx context.Context, table, parent, chain string, spec []string) error {
-	out, err := m.iptCtx(ctx, table, "-S", parent)
+	out, err := m.listChain(ctx, table, parent)
 	if err != nil {
 		return err
 	}
@@ -1985,7 +2018,9 @@ type CheckResult struct {
 // reservation is still ours.  It verifies the guard body (not just the chain)
 // and both DNS hooks so an empty chain cannot be reported as healthy.
 func (m *Manager) Check(ctx context.Context) CheckResult {
-	m.mu.Lock()
+	if err := m.mu.lockContext(ctx); err != nil {
+		return CheckResult{Issues: []string{err.Error()}}
+	}
 	defer m.mu.Unlock()
 	res := CheckResult{ProtectedPorts: m.stockPorts()}
 	if len(res.ProtectedPorts) == 0 {
@@ -2003,6 +2038,8 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 		res.OK = false
 		res.Issues = append(res.Issues, err.Error())
 		return res
+	} else if m.sec6Pending {
+		res.Issues = append(res.Issues, "IPv6 "+ChainSecGuard+" pending")
 	} else if !healthy {
 		res.Issues = append(res.Issues, "missing or drifted "+ChainSecGuard)
 	} else {
@@ -2066,26 +2103,8 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 			res.OK = false
 			res.Issues = append(res.Issues, err.Error())
 			return res
-		} else if err != nil || !hasChainRules(out, ChainDNSRedir) {
-			res.Issues = append(res.Issues, "empty or missing "+ChainDNSRedir)
-		} else {
-			guards := buildMarkGuardRules(m.policy.DualWANMarks)
-			for _, line := range splitRules(out) {
-				toks := strings.Fields(line)
-				if len(toks) < 3 || toks[0] != "-A" || toks[1] != ChainDNSRedir {
-					continue
-				}
-				if canonicalFilterRule(toks[2:], "") != canonicalFilterRule(guards[0], "") {
-					break
-				}
-				guards = guards[1:]
-				if len(guards) == 0 {
-					break
-				}
-			}
-			if len(guards) > 0 {
-				res.Issues = append(res.Issues, "drifted mark guard "+ChainDNSRedir)
-			}
+		} else if err != nil || !m.dnsRulesHealthy(out) {
+			res.Issues = append(res.Issues, "missing or drifted DNS redirect or mark guard "+ChainDNSRedir)
 		}
 		if fwdOK, err := m.inspectFwdGuardLocked(ctx); probeInterrupted(err) {
 			res.OK = false
@@ -2132,6 +2151,11 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 			}
 		}
 	}
+	if ok, err := m.inspectRedirectsLocked(ctx); err != nil {
+		res.Issues = append(res.Issues, err.Error())
+	} else if !ok {
+		res.Issues = append(res.Issues, "missing or drifted plugin redirect")
+	}
 	res.OK = res.SecGuard && len(res.Issues) == 0
 	if v, err := m.sys.Get("net.ipv4.ip_forward"); err == nil {
 		res.IPForward = strings.TrimSpace(v)
@@ -2147,20 +2171,25 @@ func (m *Manager) inspectDNSJumpsLocked(ctx context.Context) (bool, string, erro
 		}
 		return false, "cannot read nat/PREROUTING", nil
 	}
-	tcp, udp := false, false
+	want := map[string]bool{}
+	for _, proto := range []string{"tcp", "udp"} {
+		want["-i "+m.o.BrIface+" -p "+proto+" --dport 53 -j "+ChainDNSRedir] = true
+	}
 	for _, line := range splitRules(out) {
 		toks := strings.Fields(line)
 		if jumpTarget(toks) != ChainDNSRedir {
 			continue
 		}
-		if specHas(toks, "-p", "udp") {
-			udp = true
+		if len(toks) < 3 || toks[0] != "-A" || toks[1] != "PREROUTING" {
+			return false, "invalid DNS jump", nil
 		}
-		if specHas(toks, "-p", "tcp") {
-			tcp = true
+		rule := canonicalFilterRule(toks[2:], "")
+		if !want[rule] {
+			return false, "invalid DNS jump scope", nil
 		}
+		delete(want, rule)
 	}
-	if !tcp || !udp {
+	if len(want) != 0 {
 		return false, "ZTEPLUS_DNS jump must cover tcp and udp", nil
 	}
 	return true, "", nil
@@ -2171,15 +2200,19 @@ func (m *Manager) checkDNSJumpsLocked(ctx context.Context) (bool, string) {
 	return ok, issue
 }
 
-// hasChainRules reports whether the -S output contains at least one -A rule.
-func hasChainRules(out, chain string) bool {
+func (m *Manager) dnsRulesHealthy(out string) bool {
+	want := buildStandaloneDNSRules(m.o, m.policy)
 	for _, line := range splitRules(out) {
-		toks := strings.Fields(line)
-		if len(toks) >= 3 && toks[0] == "-A" && toks[1] == chain {
-			return true
+		t := strings.Fields(line)
+		if len(t) < 3 || t[0] != "-A" || t[1] != ChainDNSRedir {
+			continue
 		}
+		if len(want) == 0 || canonicalFilterRule(t[2:], "") != canonicalFilterRule(want[0], "") {
+			return false
+		}
+		want = want[1:]
 	}
-	return false
+	return len(want) == 0
 }
 
 // Reconcile is called every 30 s.  It only ever repairs objects zteplus
@@ -2204,6 +2237,8 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		if err := m.ensureSecGuardLocked(ctx); err != nil {
 			retErr = err
 		}
+	} else if m.sec6Pending {
+		m.ensureSecGuard6(ctx)
 	}
 	fwdSynced := false
 	switch {
@@ -2212,7 +2247,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			present, probeErr := m.inspectStandaloneDNSPresentLocked(ctx)
 			if probeInterrupted(probeErr) {
 				retErr = probeErr
-			} else if !present {
+			} else if !present || !m.applied {
 				if err := m.applyLocked(ctx, m.mode, m.policy); err != nil {
 					retErr = err
 				} else {
@@ -2270,13 +2305,23 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 				} else {
 					fwdSynced = true
 				}
-			} else if m.hasStaleDNS6GuardLocked(ctx) {
-				m.teardownDNS6GuardLocked(ctx)
+			} else {
+				// This already lists both parents and the optional chain. Do not
+				// mask a failed inspection as an empty table or rebuild IPv4.
+
+				retErr = m.teardownDNS6GuardLocked(ctx)
+				if retErr != nil {
+					m.lastErr = retErr.Error()
+				}
 			}
 		}
 	}
 	if retErr == nil && !m.aborted {
-		retErr = m.checkRedirectsLocked(ctx)
+		if ok, err := m.inspectRedirectsLocked(ctx); err != nil {
+			retErr = err
+		} else if !ok {
+			retErr = m.refreshRedirectsLocked(ctx, false)
+		}
 	}
 	if retErr == nil && !m.aborted && !fwdSynced {
 		if fwdOK, fwdErr := m.inspectFwdGuardLocked(ctx); probeInterrupted(fwdErr) {
@@ -2301,7 +2346,7 @@ func (m *Manager) inspectStandaloneDNSPresentLocked(ctx context.Context) (bool, 
 	}
 	if out, err := m.listChain(ctx, "nat", ChainDNSRedir); probeInterrupted(err) {
 		return false, err
-	} else if err != nil || !hasChainRules(out, ChainDNSRedir) {
+	} else if err != nil || !m.dnsRulesHealthy(out) {
 		return false, nil
 	}
 	wantedSet := map[string]bool{ChainDNSRedir: true}
@@ -2375,7 +2420,7 @@ func (m *Manager) Snapshot() Snapshot {
 	}
 	secGuard := false
 	if !m.engineFailed {
-		secGuard = m.secGuardInstalled()
+		secGuard = !m.sec6Pending && m.secGuardInstalled()
 	}
 	return Snapshot{
 		Mode:             m.mode,

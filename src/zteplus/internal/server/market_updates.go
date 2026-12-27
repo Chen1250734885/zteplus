@@ -35,13 +35,6 @@ func recordPluginUpdateResult(b marketUpdater, t rpkghost.UpdateTarget, status, 
 	b.PluginUpdateStatus(t, status)
 }
 
-func normalizePluginVersion(v string) string {
-	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "v")
-	v = strings.TrimPrefix(v, "V")
-	return strings.TrimSpace(v)
-}
-
 func sortUpdateTargets(targets []rpkghost.UpdateTarget) []rpkghost.UpdateTarget {
 	out := append([]rpkghost.UpdateTarget(nil), targets...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -73,7 +66,7 @@ func (s *Server) checkUpdates(ctx context.Context) {
 			c := prepareMarketDownloadClient(b.MarketClient())
 			c.Jar = nil
 			check, done := context.WithTimeout(ctx, marketMetaTimeout+marketDownloadMaxTimeout+marketInstallTimeout)
-			status, latest := checkReleaseDetailed(check, c, b, t, true)
+			status, latest := s.checkReleaseDetailed(check, c, b, t, true)
 			done()
 			recordPluginUpdateResult(b, t, status, latest)
 		}
@@ -87,6 +80,7 @@ type pluginUpdateCheckItem struct {
 	CurrentVersion string `json:"current_version,omitempty"`
 	LatestVersion  string `json:"latest_version,omitempty"`
 	Status         string `json:"status"`
+	TimedOut       bool   `json:"timed_out,omitempty"`
 }
 
 type pluginUpdateCheckResp struct {
@@ -146,11 +140,16 @@ func (s *Server) handleRPKGCheckUpdates(w http.ResponseWriter, r *http.Request) 
 					Repo:           target.Repo,
 					CurrentVersion: target.Version,
 					Status:         "failed",
+					TimedOut:       ctx.Err() == context.DeadlineExceeded,
 				}
 				return
 			}
-			status, latest := checkReleaseDetailed(ctx, client, b, target, false)
-			if ctx.Err() == nil {
+			status, latest := s.checkReleaseDetailed(ctx, client, b, target, false)
+			checkErr := ctx.Err()
+			if checkErr != nil {
+				status = "failed"
+				latest = ""
+			} else {
 				recordPluginUpdateResult(b, target, status, latest)
 			}
 			results[idx] = pluginUpdateCheckItem{
@@ -159,6 +158,7 @@ func (s *Server) handleRPKGCheckUpdates(w http.ResponseWriter, r *http.Request) 
 				CurrentVersion: target.Version,
 				LatestVersion:  latest,
 				Status:         status,
+				TimedOut:       checkErr == context.DeadlineExceeded,
 			}
 		}(i, t)
 	}
@@ -185,16 +185,31 @@ func checkRelease(ctx context.Context, c *http.Client, b marketUpdater, t rpkgho
 }
 
 func checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, t rpkghost.UpdateTarget, allowAutoInstall bool) (string, string) {
+	return (&Server{}).checkReleaseDetailed(ctx, c, b, t, allowAutoInstall)
+}
+
+func (s *Server) checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, t rpkghost.UpdateTarget, allowAutoInstall bool) (string, string) {
 	if !validRepo(t.Repo) {
 		return "manual", ""
 	}
 	metaCtx, metaCancel := context.WithTimeout(ctx, marketMetaTimeout)
-	rel, metaErr := fetchMarketRelease(metaCtx, c, t.Repo, nil)
+	mirrorBudget := marketMirrorHeaderTimeout
+	if !allowAutoInstall {
+		// Leave room for direct GitHub fallback across multiple batches of four
+		// while giving domestic broadband enough headroom for cold-miss RTT.
+		mirrorBudget = min(mirrorBudget, 3*time.Second)
+	}
+	rel, metaErr := fetchMarketReleaseWithBudget(metaCtx, c, t.Repo, nil, mirrorBudget)
 	metaCancel()
 	if metaErr != nil || rel.Tag == "" {
 		return "failed", ""
 	}
+	s.marketCache.putRelease(t.Repo, rel)
 	latest := strings.TrimSpace(rel.Tag)
+	order, comparable := rpkghost.ComparePluginVersions(rel.Tag, t.Version)
+	if comparable && order <= 0 {
+		return "current", latest
+	}
 	isUSB := t.StorageLocation == rpkghost.StorageUSB
 	maxPkgCap := int64(rpkg.MaxPackage)
 	if isUSB {
@@ -207,6 +222,10 @@ func checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, 
 		if a.State != "uploaded" || a.ID <= 0 || !strings.HasSuffix(name, ".rpkg") || a.Size <= 0 {
 			continue
 		}
+		arch, _ := classifyMarketAsset(a.Name)
+		if arch != "" && arch != "any" && arch != marketHostArch() {
+			continue
+		}
 		hasAnyRPKG = true
 		if a.ID == t.AssetID {
 			return "current", latest
@@ -216,11 +235,11 @@ func checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, 
 		}
 		rpkgs = append(rpkgs, a)
 	}
-	if curVer := normalizePluginVersion(t.Version); curVer != "" && curVer == normalizePluginVersion(latest) {
-		return "current", latest
-	}
 	if !hasAnyRPKG {
 		return "current", ""
+	}
+	if !comparable {
+		return "available", latest
 	}
 	if len(rpkgs) == 0 {
 		return "manual", latest

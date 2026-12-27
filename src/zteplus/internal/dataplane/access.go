@@ -63,7 +63,10 @@ func (m *Manager) syncAccessLocked(ctx context.Context, want map[string]bool) er
 	}
 	// IPv6 access filtering is best effort: hosts without ip6tables or IPv6
 	// netfilter tables must not break IPv4 pause enforcement.
-	if !m.backend.HasIPv6(ctx) {
+	if available, err := m.probeIPv6(ctx); err != nil {
+		status.v6 = "failed"
+		return ctx.Err()
+	} else if !available {
 		status.v6 = "unavailable"
 		log.Printf("dataplane: ip6tables unavailable, skipped %s v6 sync", accessChain)
 		return nil

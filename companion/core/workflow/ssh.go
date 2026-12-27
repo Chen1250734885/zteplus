@@ -594,10 +594,7 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 				return nil, fmt.Errorf("workflow: 无法备份已存在的 %s，拒绝覆盖", SSH32Dir)
 			}
 		}
-		rollbackPreExisting := func() error {
-			if !res.PreExistingDir {
-				return nil
-			}
+		recoverDeployment := func() error {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer rbCancel()
 			rbTr, rbClose, rbConnErr := acquireRecoveryTransport(rbCtx, write, telnetBootstrapped, req, deps, backup)
@@ -607,6 +604,9 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 			if rbClose != nil {
 				// Keep the recovery connection for the deferred UU restore.
 				rbTransport, closeRecovery = rbTr, rbClose
+			}
+			if !res.PreExistingDir {
+				return cleanupSSH32Staging(rbCtx, rbTr)
 			}
 			if _, _, rbCode, rbErr := rbTr.Run(rbCtx, "if [ -d /tmp/zteplus-ssh32.prev ]; then rm -rf "+SSH32Dir+" && mv /tmp/zteplus-ssh32.prev "+SSH32Dir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
 				return fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", SSH32Dir, rbCode, rbErr)
@@ -620,7 +620,7 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 				write = nil
 				rbTransport = nil
 			}
-			if rbErr := rollbackPreExisting(); rbErr != nil {
+			if rbErr := recoverDeployment(); rbErr != nil {
 				return nil, errors.Join(err, rbErr)
 			}
 			return nil, err
@@ -648,11 +648,8 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 							}
 							startup.qduuChanges = qduuChanges{}
 						}
-						if _, _, rc, cleanErr := write.Run(ctx, fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/dbd/*.tmp %s/dbd/*.b64 %s/*.tmp %s/*.b64",
-							SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir, SSH32AppDir, SSH32AppDir)); cleanErr != nil {
+						if cleanErr := cleanupSSH32Staging(ctx, write); cleanErr != nil {
 							return failWithRollback(fmt.Errorf("重试前清理临时文件失败: %w", cleanErr))
-						} else if rc != 0 {
-							return failWithRollback(fmt.Errorf("重试前清理临时文件失败（rc=%d）", rc))
 						}
 						var remaining []dropbearFile
 						for _, f := range dropbear {
@@ -755,7 +752,7 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 		}
 		if probeErr != nil || verify == nil {
 			diagSuffix := diagnoseSSHVerifyFailure(ctx, write, probeErr, emit)
-			if rbErr := rollbackPreExisting(); rbErr != nil {
+			if rbErr := recoverDeployment(); rbErr != nil {
 				return nil, fmt.Errorf("%w: 新的 SSH 密钥无法登录且恢复原状失败（%w）: %v%s", ErrSSHNotVerified, rbErr, probeErr, diagSuffix)
 			}
 			return nil, fmt.Errorf("%w: 新的 SSH 密钥无法登录，已保留原状: %v%s", ErrSSHNotVerified, probeErr, diagSuffix)
@@ -1696,6 +1693,22 @@ func readDropbearHostKeyFingerprint(ctx context.Context, tr Transport) (string, 
 	return "", fmt.Errorf("no parseable host public key in dropbearkey output")
 }
 
+func cleanupSSH32Staging(ctx context.Context, tr Transport) error {
+	return removeSSH32Staging(ctx, tr, fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/dbd/*.tmp %s/dbd/*.b64 %s/*.tmp %s/*.b64",
+		SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir, SSH32AppDir, SSH32AppDir))
+}
+
+func removeSSH32Staging(ctx context.Context, tr Transport, cmd string) error {
+	_, _, rc, err := tr.Run(ctx, cmd)
+	if err != nil {
+		return fmt.Errorf("清理 SSH 临时文件失败: %w", err)
+	}
+	if rc != 0 {
+		return fmt.Errorf("清理 SSH 临时文件失败（rc=%d）", rc)
+	}
+	return nil
+}
+
 const ssh32HTTPPullMinBytes = 4096
 
 func wantsSSH32HTTPPull(tr Transport) bool {
@@ -1727,8 +1740,7 @@ func trySSH32HTTPPull(ctx context.Context, tr Transport, host, remote string, da
 	}
 	tmp := remote + ".tmp"
 	cleanupTmp := func() error {
-		_, _, _, rmErr := tr.Run(ctx, "rm -f "+shellQuote(tmp))
-		return rmErr
+		return removeSSH32Staging(ctx, tr, "rm -f "+shellQuote(tmp))
 	}
 
 	curlCmd := fmt.Sprintf("curl -sS --connect-timeout %d --max-time %d -o %s %s",
@@ -1743,16 +1755,14 @@ func trySSH32HTTPPull(ctx context.Context, tr Transport, host, remote string, da
 	}
 	if curlCode != 0 {
 		if curlCode == 23 && isRemoteDiskWriteError(curlOut, curlErrOut) {
-			if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
-				return false, rmErr
-			}
+			rmErr := cleanupTmp()
 			if isRemoteNoSpaceError(curlOut, curlErrOut) {
-				return false, fmt.Errorf("%w: 写入远端文件 %s 失败（curl rc=%d%s）", ErrFlashFloor, tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+				return false, errors.Join(fmt.Errorf("%w: 写入远端文件 %s 失败（curl rc=%d%s）", ErrFlashFloor, tmp, curlCode, remoteErrDetail(curlOut, curlErrOut)), rmErr)
 			}
-			return false, fmt.Errorf("workflow: 写入远端文件 %s 失败（curl rc=%d%s）", tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+			return false, errors.Join(fmt.Errorf("workflow: 写入远端文件 %s 失败（curl rc=%d%s）", tmp, curlCode, remoteErrDetail(curlOut, curlErrOut)), rmErr)
 		}
 		disableLiteHTTPPull(ctx)
-		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+		if rmErr := cleanupTmp(); rmErr != nil {
 			return false, rmErr
 		}
 		return false, nil
@@ -1769,7 +1779,7 @@ func trySSH32HTTPPull(ctx context.Context, tr Transport, host, remote string, da
 	fields := strings.Fields(lastNonEmptyLineLite(shaOut))
 	if shaCode != 0 || len(fields) == 0 || !strings.EqualFold(fields[0], wantSHA) {
 		disableLiteHTTPPull(ctx)
-		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+		if rmErr := cleanupTmp(); rmErr != nil {
 			return false, rmErr
 		}
 		return false, nil
@@ -1778,16 +1788,15 @@ func trySSH32HTTPPull(ctx context.Context, tr Transport, host, remote string, da
 	commitCmd := fmt.Sprintf("chmod %04o %s && mv -f %s %s", perm&0o7777, shellQuote(tmp), shellQuote(tmp), shellQuote(remote))
 	commitOut, commitErrOut, commitCode, commitErr := runWithMinTimeout(ctx, tr, commitCmd, liteTelnetWriteTimeout)
 	if commitErr != nil {
+		disableLiteHTTPPull(ctx)
 		return false, commitErr
 	}
 	if commitCode != 0 {
-		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
-			return false, rmErr
-		}
+		rmErr := cleanupTmp()
 		if isRemoteNoSpaceError(commitOut, commitErrOut) {
-			return false, fmt.Errorf("%w: 写入 %s 失败（rc=%d%s）", ErrFlashFloor, remote, commitCode, remoteErrDetail(commitOut, commitErrOut))
+			return false, errors.Join(fmt.Errorf("%w: 写入 %s 失败（rc=%d%s）", ErrFlashFloor, remote, commitCode, remoteErrDetail(commitOut, commitErrOut)), rmErr)
 		}
-		return false, fmt.Errorf("workflow: 提交 %s 失败（rc=%d%s）", remote, commitCode, remoteErrDetail(commitOut, commitErrOut))
+		return false, errors.Join(fmt.Errorf("workflow: 提交 %s 失败（rc=%d%s）", remote, commitCode, remoteErrDetail(commitOut, commitErrOut)), rmErr)
 	}
 	return true, nil
 }

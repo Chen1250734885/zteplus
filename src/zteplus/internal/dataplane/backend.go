@@ -61,9 +61,44 @@ func (b iptablesBackend) VerifyVersion(ctx context.Context) error {
 }
 
 func (b iptablesBackend) HasIPv6(ctx context.Context) bool {
+	ok, _ := b.probeIPv6(ctx)
+	return ok
+}
+
+func (m *Manager) probeIPv6(ctx context.Context) (bool, error) {
+	if b, ok := m.backend.(interface {
+		probeIPv6(context.Context) (bool, error)
+	}); ok {
+		return b.probeIPv6(ctx)
+	}
+	return m.backend.HasIPv6(ctx), ctx.Err()
+}
+
+// A missing optional module is normal on stock firmware. A failed
+// command (including permission and lock errors) is not evidence of absence.
+func missingIPv6Table(err error) bool {
+	if err == nil || probeInterrupted(err) {
+		return false
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "table does not exist") || strings.Contains(msg, "no table") ||
+		strings.Contains(msg, "ip6table_nat missing") || strings.Contains(msg, "ip6table_filter missing")
+}
+
+func (b iptablesBackend) probeIPv6(ctx context.Context) (bool, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
 	defer cancel()
-	return b.verifyFamily(probeCtx, "ip6tables") == nil
+	err := b.verifyFamily(probeCtx, "ip6tables")
+	if probeCtx.Err() != nil {
+		return false, probeCtx.Err()
+	}
+	if missingIPv6Table(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (b iptablesBackend) ExecTable(ctx context.Context, table string, args ...string) (string, error) {

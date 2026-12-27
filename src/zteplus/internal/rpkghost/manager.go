@@ -1165,8 +1165,13 @@ func (m *Manager) install(ctx context.Context, r io.ReaderAt, size int64, pubKey
 	if existing != nil && (existing.startDone != nil || existing.stopping || existing.reloading) {
 		return Item{}, ErrBusy
 	}
-	if auto != nil && (existing == nil || id != auto.ID || !existing.rec.AutoUpdate || existing.rec.MarketRepo != auto.Repo || existing.rec.MarketAssetID != auto.AssetID || !existing.rec.trustedMarket() || existing.rec.Publisher != rep.Publisher || rep.SignatureStatus != rpkg.SigVerified || rep.Manifest.Files == nil) {
+	if auto != nil && (id != auto.ID || !existing.matchesUpdate(*auto) || !existing.rec.AutoUpdate || !existing.rec.trustedMarket() || existing.rec.Publisher != rep.Publisher || rep.SignatureStatus != rpkg.SigVerified || rep.Manifest.Files == nil) {
 		return Item{}, rpkg.ErrInvalidSignature
+	}
+	if auto != nil {
+		if order, ok := ComparePluginVersions(rep.Manifest.Version, existing.rec.Manifest.Version); !ok || order <= 0 {
+			return Item{}, errors.New("自动更新要求安装包版本高于当前版本")
+		}
 	}
 	target := explicitStorage
 	if target == "" {
@@ -1930,6 +1935,10 @@ func (m *Manager) install(ctx context.Context, r io.ReaderAt, size int64, pubKey
 			mp.rec.PreviousSource = packageSource{}
 			_ = m.saveLocked()
 		}
+	}
+	if auto != nil {
+		mp.updateStatus = "updated"
+		mp.latestVersion = ""
 	}
 	m.pruneExecCacheLocked()
 	m.publishLocked()
@@ -4908,6 +4917,7 @@ func (m *Manager) UpdateTargets() []UpdateTarget {
 		}
 		diskBytes, _, _ := m.storageBytesLocked(p.rec)
 		out = append(out, UpdateTarget{
+			ETag:                  p.etag,
 			ID:                    id,
 			Version:               p.rec.Manifest.Version,
 			Repo:                  p.rec.MarketRepo,
@@ -4934,12 +4944,16 @@ func (m *Manager) UpdateStatus(t UpdateTarget, status string) {
 	m.SetUpdateResult(t, status, "")
 }
 
+func (p *managedPlugin) matchesUpdate(t UpdateTarget) bool {
+	return p != nil && p.rec.MarketRepo == t.Repo && p.rec.MarketAssetID == t.AssetID && p.rec.Manifest.Version == t.Version && (t.ETag == "" || p.etag == t.ETag)
+}
+
 // SetUpdateResult records the latest in-RAM marketplace update check status
 // along with the remote release version when an update is available.
 func (m *Manager) SetUpdateResult(t UpdateTarget, status, latestVersion string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.plugins[t.ID]; p != nil {
+	if p := m.plugins[t.ID]; p.matchesUpdate(t) {
 		p.updateStatus = status
 		if status == "available" || status == "manual" {
 			p.latestVersion = strings.TrimSpace(latestVersion)

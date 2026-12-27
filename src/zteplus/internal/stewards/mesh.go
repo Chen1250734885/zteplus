@@ -24,12 +24,13 @@ type MeshProvider func(ctx context.Context) *model.MeshTopology
 // MeshObserver caches EasyMesh sub-router topology at a low cadence so high-frequency
 // /api/v1/status and /api/v1/ha/state polls never fork sendcmd per request.
 type MeshObserver struct {
-	mu        sync.Mutex
-	provider  MeshProvider
-	now       func() time.Time
-	cached    *model.MeshTopology
-	checkedAt time.Time
-	ttl       time.Duration
+	mu         sync.Mutex
+	collecting chan struct{}
+	provider   MeshProvider
+	now        func() time.Time
+	cached     *model.MeshTopology
+	checkedAt  time.Time
+	ttl        time.Duration
 }
 
 // NewMeshObserver builds a read-only cached Mesh topology observer.
@@ -65,14 +66,23 @@ func (o *MeshObserver) Snapshot() *model.MeshTopology {
 		o.mu.Unlock()
 		return snap
 	}
+	if done := o.collecting; done != nil {
+		o.mu.Unlock()
+		<-done
+		o.mu.Lock()
+		snap := cloneMeshTopology(o.cached)
+		o.mu.Unlock()
+		return snap
+	}
+	o.collecting = make(chan struct{})
 	provider := o.provider
 	o.mu.Unlock()
-
 	fresh := provider(context.Background())
-
 	o.mu.Lock()
+	close(o.collecting)
+	o.collecting = nil
 	o.cached = fresh
-	o.checkedAt = now
+	o.checkedAt = o.now()
 	if fresh == nil || len(fresh.Nodes) == 0 {
 		o.ttl = meshDisabledCacheT
 	} else {

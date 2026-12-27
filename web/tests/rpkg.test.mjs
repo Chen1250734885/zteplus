@@ -3978,3 +3978,15 @@ test('hasPluginUpdate detects available/manual market updates and suppresses sam
   assert.ok(pluginsSrc.includes('checkPluginUpdates'), 'PluginsPage should wire on-demand checkPluginUpdates')
   assert.ok(pluginsSrc.includes('rpkg-update-pill'), 'PluginCard should render clickable update pill')
 })
+
+test('market update pill bypasses cached release and summary scopes results to marketplace', () => {
+  const page = readFileSync(new URL('../src/plugins.tsx', import.meta.url), 'utf8')
+  const modal = readFileSync(new URL('../src/plugin-market.tsx', import.meta.url), 'utf8')
+  assert.match(page, /class="rpkg-update-pill"[^>]*=> onOpenDialog\(\{[^}]*forceRefresh: true/)
+  assert.ok(page.includes('forceRefresh={dialog.forceRefresh}'))
+  assert.ok(modal.includes('void fetchRelease(forceRefresh)'))
+  assert.match(modal, /marketRelease\(repo, \{[^}]*\brefresh,/)
+  assert.ok(page.includes('发现 ${res.available} 个插件有新版本'))
+  assert.ok(page.includes('另有 ${res.failed} 个检查失败'))
+  assert.ok(page.includes('已从市场安装的插件均为最新版本'))
+})

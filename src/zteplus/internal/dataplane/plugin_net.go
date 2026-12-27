@@ -43,7 +43,6 @@ type pluginRedirectState struct {
 	ipv6NAT  bool
 	failed   bool
 	removing bool
-	jumps    int
 }
 
 // 198.18.0.0/15 (RFC 2544) is intentionally NOT excluded: local DNS-assisted
@@ -195,7 +194,7 @@ func (m *Manager) installRedirectLocked(ctx context.Context, st *pluginRedirectS
 	// Missing IPv6 NAT is normal on stock firmware.
 	st.ipv6NAT = false
 	if len(st.spec.RedirectCIDRs) == 0 || len(v6CIDRs) > 0 {
-		if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-t", "nat", "-S", "PREROUTING"); err == nil {
+		if _, err := m.listFamily(ctx, "ip6tables", "-t", "nat", "-S", "PREROUTING"); err == nil {
 			st.ipv6NAT = true
 			if err := m.installPluginChainLocked(ctx, "ip6tables", st.chain, st.spec, v6CIDRs); err != nil {
 				if cleanup := m.removePluginChainLocked(ctx, "ip6tables", st.chain); cleanup != nil {
@@ -228,6 +227,9 @@ func (m *Manager) removeRedirectLocked(ctx context.Context, id string) error {
 func (m *Manager) DetachPluginRedirect(ctx context.Context, pluginID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.engineBlockedErrLocked(); err != nil {
+		return err
+	}
 	return m.detachRedirectLocked(ctx, pluginID)
 }
 
@@ -246,6 +248,9 @@ func (m *Manager) detachRedirectLocked(ctx context.Context, id string) error {
 func (m *Manager) DetachAllPluginRedirects(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.engineBlockedErrLocked(); err != nil {
+		return err
+	}
 	for _, st := range m.pluginRedirects {
 		st.removing = true
 	}
@@ -272,6 +277,11 @@ func (m *Manager) installPluginChainLocked(ctx context.Context, tool, chain stri
 	if err := exec("-N", chain); err != nil {
 		return err
 	}
+	return m.pluginRules(tool, chain, spec, cidrs, exec)
+}
+
+// Generate installation and inspection rules from the same policy.
+func (m *Manager) pluginRules(tool, chain string, spec PluginRedirectSpec, cidrs []string, exec func(...string) error) error {
 	excluded := pluginExcludedV4
 	if tool == "ip6tables" {
 		excluded = pluginExcludedV6
@@ -351,17 +361,13 @@ func (m *Manager) installPluginChainLocked(ctx context.Context, tool, chain stri
 		return err
 	}
 	// Hook into PREROUTING on BrIface.
-	st := m.pluginRedirects[spec.PluginID]
-	st.jumps = 0
 	if spec.Scope == "lan" {
-		st.jumps = 1
 		return exec("-A", "PREROUTING", "-i", m.o.BrIface, "-j", chain)
 	}
 	for _, mac := range spec.MACs {
 		if skipMACs[mac] {
 			continue
 		}
-		st.jumps++
 		if err := exec("-A", "PREROUTING", "-i", m.o.BrIface, "-m", "mac", "--mac-source", mac, "-j", chain); err != nil {
 			return err
 		}
@@ -384,7 +390,7 @@ func (m *Manager) removePluginChainLocked(ctx context.Context, tool, chain strin
 	exec := func(args ...string) (string, error) {
 		return m.backend.ExecFamily(ctx, tool, append([]string{"-t", "nat"}, args...)...)
 	}
-	out, err := exec("-S")
+	out, err := m.listFamily(ctx, tool, "-t", "nat", "-S")
 	if err != nil {
 		return err
 	}
@@ -435,7 +441,7 @@ func (m *Manager) detachAllPluginRedirectsLocked(ctx context.Context) error {
 	for _, tool := range []string{"iptables", "ip6tables"} {
 		out, err := m.listFamily(ctx, tool, "-t", "nat", "-S")
 		if err != nil {
-			if tool == "iptables" || probeInterrupted(err) {
+			if tool == "iptables" || !missingIPv6Table(err) {
 				return err
 			}
 			for _, st := range m.pluginRedirects {
@@ -518,15 +524,15 @@ func (m *Manager) refreshRedirectsLocked(ctx context.Context, clean bool) error 
 }
 
 // Check the whole table in one read per family. An all-paused device scope has no jump.
-func (m *Manager) checkRedirectsLocked(ctx context.Context) error {
+func (m *Manager) inspectRedirectsLocked(ctx context.Context) (bool, error) {
 	if len(m.pluginRedirects) == 0 {
-		return nil
+		return true, nil
 	}
 	for _, tool := range []string{"iptables", "ip6tables"} {
 		var out string
 		for _, st := range m.pluginRedirects {
 			if st.removing || st.failed {
-				return m.refreshRedirectsLocked(ctx, false)
+				return false, nil
 			}
 			if tool == "iptables" && !st.ipv4NAT {
 				continue
@@ -538,19 +544,49 @@ func (m *Manager) checkRedirectsLocked(ctx context.Context) error {
 				var err error
 				out, err = m.listFamily(ctx, tool, "-t", "nat", "-S")
 				if err != nil {
-					return err
+					return false, err
 				}
 			}
-			n := 0
-			for _, line := range splitRules(out) {
-				if strings.HasPrefix(line, "-A PREROUTING ") && jumpTarget(strings.Fields(line)) == st.chain {
-					n++
-				}
-			}
-			if !hasChainRules(out, st.chain) || n != st.jumps {
-				return m.refreshRedirectsLocked(ctx, false)
+			if !m.pluginRulesHealthy(out, tool, st) {
+				return false, nil
 			}
 		}
 	}
-	return nil
+	return true, nil
+}
+
+// Legacy -S prints destinations before protocols, omits host masks and
+// may add implicit protocol matches. Preserve rule order within each chain.
+func canonicalPluginRule(t []string) string {
+	for i := 0; i+1 < len(t); i++ {
+		if t[i] != "-d" {
+			continue
+		}
+		dst := t[i+1]
+		if p, err := netip.ParsePrefix(dst); err == nil && p.Bits() == p.Addr().BitLen() {
+			dst = p.Addr().String()
+		}
+		return "-d " + dst + " " + canonicalFilterRule(append(t[:i:i], t[i+2:]...), "")
+	}
+	return canonicalFilterRule(t, "")
+}
+
+func (m *Manager) pluginRulesHealthy(out, tool string, st *pluginRedirectState) bool {
+	have := map[string][]string{}
+	for _, line := range splitRules(out) {
+		t := strings.Fields(line)
+		if len(t) >= 3 && t[0] == "-A" && (t[1] == st.chain || t[1] == "PREROUTING" && jumpTarget(t) == st.chain) {
+			have[t[1]] = append(have[t[1]], canonicalPluginRule(t[2:]))
+		}
+	}
+	cidrs := redirectCIDRsForFamily(st.spec.RedirectCIDRs, tool == "ip6tables")
+	err := m.pluginRules(tool, st.chain, st.spec, cidrs, func(args ...string) error {
+		rules := have[args[1]]
+		if len(rules) == 0 || rules[0] != canonicalPluginRule(args[2:]) {
+			return errors.New("plugin redirect drift")
+		}
+		have[args[1]] = rules[1:]
+		return nil
+	})
+	return err == nil && len(have[st.chain]) == 0 && len(have["PREROUTING"]) == 0
 }
