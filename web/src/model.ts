@@ -78,6 +78,15 @@ export interface Device {
   icon?: string
   vendor?: string
   interface?: string
+  connection_type?: 'wired' | 'wifi'
+  port_label?: string
+  wifi_band?: string
+  mesh_parent?: string
+  mesh_parent_mac?: string
+  is_mesh_node?: boolean
+  mesh_name?: string
+  ipv6?: string
+  uptime_seconds?: number
   role: Role
   adblock_bypass: boolean
   uu_coexist: boolean

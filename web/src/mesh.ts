@@ -1,4 +1,4 @@
-import type { MeshNode, MeshTopology } from './model'
+import type { Device, MeshNode, MeshTopology } from './model'
 
 const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/
 
@@ -63,4 +63,43 @@ export function computeMiniDeviceLimit(
   if (available <= 0) return minRows
   const fitted = Math.floor((available + rowHeight * 0.25) / rowHeight)
   return Math.max(minRows, Math.min(maxRows, fitted))
+}
+
+export type DeviceLinkPick = Pick<
+  Device,
+  'connection_type' | 'port_label' | 'wifi_band' | 'mesh_parent' | 'is_mesh_node' | 'interface' | 'rate_source' | 'signal_dbm' | 'wifi_mode'
+>
+
+export function deviceConnectionType(device: DeviceLinkPick): 'wired' | 'wifi' | '' {
+  if (device.connection_type === 'wired' || device.connection_type === 'wifi') return device.connection_type
+  if (device.rate_source === 'wifi' || (device.signal_dbm ?? 0) < 0 || !!device.wifi_mode || !!device.wifi_band) return 'wifi'
+  if (device.interface?.startsWith('wlan') || /^wl\d+$/.test(device.interface || '')) return 'wifi'
+  if (device.interface?.startsWith('eth')) return 'wired'
+  return ''
+}
+
+export function formatDeviceLinkLabel(device: DeviceLinkPick): string {
+  const conn = deviceConnectionType(device)
+  const port = device.port_label || (device.interface?.startsWith('eth') && !device.mesh_parent ? `LAN${device.interface.slice(3)}` : '')
+  if (device.is_mesh_node) {
+    if (device.mesh_parent) {
+      if (conn === 'wifi') {
+        return device.wifi_band ? `${device.mesh_parent} · 无线 ${device.wifi_band}` : `${device.mesh_parent} · 无线`
+      }
+      return device.port_label ? `${device.mesh_parent} · 有线 ${device.port_label}` : `${device.mesh_parent} · 有线`
+    }
+    if (conn === 'wifi') return device.wifi_band ? `无线回程 ${device.wifi_band}` : '无线回程'
+    return port ? `有线 ${port}` : '有线回程'
+  }
+  if (conn === 'wired') {
+    if (device.mesh_parent) {
+      return device.port_label ? `${device.mesh_parent} · 有线 ${device.port_label}` : `${device.mesh_parent} · 有线`
+    }
+    if (port) return `有线 ${port}`
+    return device.interface ? `有线 ${device.interface}` : '有线'
+  }
+  if (conn === 'wifi') {
+    return device.wifi_band ? `Wi-Fi ${device.wifi_band}` : 'Wi-Fi'
+  }
+  return device.rate_source === 'port' ? `${device.interface} 端口` : device.interface || ''
 }

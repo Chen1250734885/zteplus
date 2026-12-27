@@ -21,20 +21,63 @@ const (
 // MeshProvider fetches stock EasyMesh / 1905 topology snapshots on demand.
 type MeshProvider func(ctx context.Context) *model.MeshTopology
 
-// MeshObserver caches EasyMesh sub-router topology at a low cadence so high-frequency
-// /api/v1/status and /api/v1/ha/state polls never fork sendcmd per request.
+// DeviceLinkMeta holds per-MAC link and EasyMesh attachment facts parsed from
+// stock ZTE LaninfoDev so DeviceRegistry and the UI can distinguish wired LAN
+// ports, sub-router wired attachments, and sub-router Wi-Fi clients accurately.
+type DeviceLinkMeta struct {
+	Active         bool
+	ConnectionType string // "wired" | "wifi"
+	PortLabel      string // e.g. "LAN2"
+	WiFiBand       string // "2.4G" | "5G" | "6G" | "MLO"
+	MeshParent     string // sub-router friendly name when attached to a sub-router
+	MeshParentMAC  string // sub-router MAC when attached to a sub-router
+	IsMeshNode     bool   // true when this MAC is an EasyMesh sub-router itself
+	MeshName       string // friendly sub-router name from P1905DeviceInfo when IsMeshNode
+	SignalDBm      int    // negative dBm for active Wi-Fi clients when reported
+	LinkMbps       float64
+	WiFiMode       string // optional Wi-Fi protocol/mode string when reported
+	IPv6           string // preferred global unicast (or ULA) IPv6 address
+	UptimeSeconds  int64  // real session uptime in seconds for active devices
+}
+
+// MeshSnapshotResult bundles EasyMesh topology and per-client link metadata
+// gathered from a single stock sendcmd pass.
+type MeshSnapshotResult struct {
+	Topology    *model.MeshTopology
+	ClientLinks map[string]DeviceLinkMeta
+}
+
+// MeshDataProvider fetches both EasyMesh topology and per-client link metadata.
+type MeshDataProvider func(ctx context.Context) MeshSnapshotResult
+
+// MeshObserver caches EasyMesh sub-router topology and per-client link metadata
+// at a low cadence so high-frequency /api/v1/status, /api/v1/devices, and
+// /api/v1/ha/state polls never fork sendcmd per request.
 type MeshObserver struct {
-	mu         sync.Mutex
-	collecting chan struct{}
-	provider   MeshProvider
-	now        func() time.Time
-	cached     *model.MeshTopology
-	checkedAt  time.Time
-	ttl        time.Duration
+	mu          sync.Mutex
+	collecting  chan struct{}
+	provider    MeshDataProvider
+	now         func() time.Time
+	cached      *model.MeshTopology
+	clientLinks map[string]DeviceLinkMeta
+	checkedAt   time.Time
+	ttl         time.Duration
 }
 
 // NewMeshObserver builds a read-only cached Mesh topology observer.
 func NewMeshObserver(provider MeshProvider, now func() time.Time) *MeshObserver {
+	var dp MeshDataProvider
+	if provider != nil {
+		dp = func(ctx context.Context) MeshSnapshotResult {
+			return MeshSnapshotResult{Topology: provider(ctx)}
+		}
+	}
+	return NewMeshDataObserver(dp, now)
+}
+
+// NewMeshDataObserver builds a cached observer that refreshes both Mesh topology
+// and LaninfoDev client link metadata from a single provider pass.
+func NewMeshDataObserver(provider MeshDataProvider, now func() time.Time) *MeshObserver {
 	if now == nil {
 		now = time.Now
 	}
@@ -45,16 +88,14 @@ func NewMeshObserver(provider MeshProvider, now func() time.Time) *MeshObserver 
 	}
 }
 
-// Snapshot returns the latest cached EasyMesh topology, refreshing at most once
-// per TTL window. Returns nil when Mesh is disabled or no sub-routers exist.
-func (o *MeshObserver) Snapshot() *model.MeshTopology {
+func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta) {
 	if o == nil {
-		return nil
+		return nil, nil
 	}
 	o.mu.Lock()
 	if o.provider == nil {
 		o.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	now := o.now()
 	ttl := o.ttl
@@ -63,16 +104,18 @@ func (o *MeshObserver) Snapshot() *model.MeshTopology {
 	}
 	if !o.checkedAt.IsZero() && now.Sub(o.checkedAt) < ttl {
 		snap := cloneMeshTopology(o.cached)
+		links := cloneDeviceLinks(o.clientLinks)
 		o.mu.Unlock()
-		return snap
+		return snap, links
 	}
 	if done := o.collecting; done != nil {
 		o.mu.Unlock()
 		<-done
 		o.mu.Lock()
 		snap := cloneMeshTopology(o.cached)
+		links := cloneDeviceLinks(o.clientLinks)
 		o.mu.Unlock()
-		return snap
+		return snap, links
 	}
 	o.collecting = make(chan struct{})
 	provider := o.provider
@@ -81,16 +124,43 @@ func (o *MeshObserver) Snapshot() *model.MeshTopology {
 	o.mu.Lock()
 	close(o.collecting)
 	o.collecting = nil
-	o.cached = fresh
+	o.cached = fresh.Topology
+	o.clientLinks = fresh.ClientLinks
 	o.checkedAt = o.now()
-	if fresh == nil || len(fresh.Nodes) == 0 {
+	if (fresh.Topology == nil || len(fresh.Topology.Nodes) == 0) && len(fresh.ClientLinks) == 0 {
 		o.ttl = meshDisabledCacheT
 	} else {
 		o.ttl = meshCacheTTL
 	}
 	snap := cloneMeshTopology(o.cached)
+	links := cloneDeviceLinks(o.clientLinks)
 	o.mu.Unlock()
+	return snap, links
+}
+
+// Snapshot returns the latest cached EasyMesh topology, refreshing at most once
+// per TTL window. Returns nil when Mesh is disabled or no sub-routers exist.
+func (o *MeshObserver) Snapshot() *model.MeshTopology {
+	snap, _ := o.refresh()
 	return snap
+}
+
+// ClientLinks returns the latest cached per-MAC link metadata parsed from
+// LaninfoDev without triggering extra sendcmd calls inside the TTL window.
+func (o *MeshObserver) ClientLinks() map[string]DeviceLinkMeta {
+	_, links := o.refresh()
+	return links
+}
+
+func cloneDeviceLinks(in map[string]DeviceLinkMeta) map[string]DeviceLinkMeta {
+	if len(in) == 0 {
+		return nil
+	}
+	cp := make(map[string]DeviceLinkMeta, len(in))
+	for k, v := range in {
+		cp[k] = v
+	}
+	return cp
 }
 
 func cloneMeshTopology(in *model.MeshTopology) *model.MeshTopology {
@@ -108,9 +178,19 @@ func cloneMeshTopology(in *model.MeshTopology) *model.MeshTopology {
 // `P1905DeviceInfo`, `LaninfoDev`) with early-exit and zero fork when sendcmd
 // is absent.
 func NewZTEStockMeshProvider() MeshProvider {
+	dp := NewZTEStockMeshDataProvider()
 	return func(ctx context.Context) *model.MeshTopology {
+		return dp(ctx).Topology
+	}
+}
+
+// NewZTEStockMeshDataProvider reads stock ZTE EasyMesh CSP tables and LaninfoDev
+// in a single pass, returning both EasyMesh topology (when enabled with nodes)
+// and per-MAC client link metadata (wired port, Wi-Fi band, sub-router parent).
+func NewZTEStockMeshDataProvider() MeshDataProvider {
+	return func(ctx context.Context) MeshSnapshotResult {
 		if _, err := exec.LookPath("sendcmd"); err != nil {
-			return nil
+			return MeshSnapshotResult{}
 		}
 		readTbl := func(name string, timeout time.Duration) string {
 			cctx, cancel := context.WithTimeout(ctx, timeout)
@@ -121,20 +201,29 @@ func NewZTEStockMeshProvider() MeshProvider {
 			}
 			return string(out)
 		}
-		cfgXML := readTbl("MultiAPCfg", 1500*time.Millisecond)
-		if cfgXML == "" || !strings.Contains(cfgXML, "<Tbl") {
-			return nil
-		}
-		cfg := parseFirstRowFields(cfgXML)
-		if cfg["Enable"] != "1" {
-			return nil
-		}
-		p1905XML := readTbl("P1905DeviceInfo", 1500*time.Millisecond)
-		if p1905XML == "" || !strings.Contains(p1905XML, "<Row") {
-			return nil
-		}
 		lanXML := readTbl("LaninfoDev", 2000*time.Millisecond)
-		return parseMeshTopology(cfgXML, p1905XML, lanXML, time.Now(), newMeshReachProbe(ctx))
+		var topo *model.MeshTopology
+		meshNodeNames := map[string]string{}
+		cfgXML := readTbl("MultiAPCfg", 1500*time.Millisecond)
+		if cfgXML != "" && strings.Contains(cfgXML, "<Tbl") {
+			cfg := parseFirstRowFields(cfgXML)
+			if cfg["Enable"] == "1" {
+				p1905XML := readTbl("P1905DeviceInfo", 1500*time.Millisecond)
+				if p1905XML != "" && strings.Contains(p1905XML, "<Row") {
+					topo = parseMeshTopology(cfgXML, p1905XML, lanXML, time.Now(), newMeshReachProbe(ctx))
+					if topo != nil {
+						for _, n := range topo.Nodes {
+							meshNodeNames[n.MAC] = n.Name
+						}
+					}
+				}
+			}
+		}
+		links := ParseLaninfoDeviceLinks(lanXML, meshNodeNames, time.Now())
+		return MeshSnapshotResult{
+			Topology:    topo,
+			ClientLinks: links,
+		}
 	}
 }
 
@@ -427,4 +516,222 @@ func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe mes
 		Nodes:       nodes,
 		UpdatedAt:   now,
 	}
+}
+
+func parseDirectBand(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "1":
+		return "2.4G"
+	case "2":
+		return "5G"
+	case "3":
+		return "6G"
+	default:
+		return ""
+	}
+}
+
+func inferBandFromSSIDAlias(alias string) string {
+	up := strings.ToUpper(strings.TrimSpace(alias))
+	if !strings.HasPrefix(up, "SSID") || len(up) <= 4 {
+		return ""
+	}
+	n, err := strconv.Atoi(up[4:])
+	if err != nil || n <= 0 {
+		return ""
+	}
+	switch {
+	case n <= 4:
+		return "2.4G"
+	case n <= 8:
+		return "5G"
+	case n <= 12:
+		return "6G"
+	default:
+		return ""
+	}
+}
+
+func normalizePortLabel(alias, iface, port string, allowMainPortFallback bool) string {
+	up := strings.ToUpper(strings.TrimSpace(alias))
+	if strings.HasPrefix(up, "LAN") && len(up) > 3 {
+		if n, err := strconv.Atoi(up[3:]); err == nil && n >= 1 && n <= 16 {
+			return "LAN" + strconv.Itoa(n)
+		}
+	}
+	if !allowMainPortFallback {
+		return ""
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(port)); err == nil && n >= 1 && n <= 16 {
+		return "LAN" + strconv.Itoa(n)
+	}
+	if isLANPort(strings.TrimSpace(iface)) {
+		return "LAN" + strings.TrimSpace(iface)[3:]
+	}
+	return ""
+}
+
+func parseLaninfoRSSI(directRaw, rssiRaw, mloRaw string) int {
+	for _, raw := range []string{directRaw, rssiRaw} {
+		if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v < 0 {
+			return v
+		}
+	}
+	for _, part := range strings.FieldsFunc(mloRaw, func(r rune) bool { return r == ',' || r == ';' || r == '/' || r == ' ' }) {
+		if v, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && v < 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func parseLaninfoIPv6(raw string) string {
+	ula := ""
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' || r == ' ' }) {
+		s := strings.TrimSpace(part)
+		if s == "" || s == "::" {
+			continue
+		}
+		ip := net.ParseIP(s)
+		if ip == nil || ip.To4() != nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+			continue
+		}
+		if ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return ip.String()
+		}
+		if ula == "" && ip.IsPrivate() {
+			ula = ip.String()
+		}
+	}
+	return ula
+}
+
+func parseLaninfoWiFiMode(modeRaw, protoRaw string) string {
+	for _, raw := range []string{modeRaw, protoRaw} {
+		s := strings.TrimSpace(raw)
+		if s == "" || s == "0" || strings.EqualFold(s, "null") {
+			continue
+		}
+		return s
+	}
+	return ""
+}
+
+// ParseLaninfoDeviceLinks extracts per-MAC connection type ("wired"/"wifi"),
+// physical LAN port labels, Wi-Fi band, signal/link rate, IPv6, uptime, and
+// EasyMesh sub-router attachment from stock ZTE LaninfoDev XML.
+func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now time.Time) map[string]DeviceLinkMeta {
+	if lanXML == "" || !strings.Contains(lanXML, "<Row") {
+		return nil
+	}
+	rows := parseAllRowsFields(lanXML)
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make(map[string]DeviceLinkMeta, len(rows))
+	for _, row := range rows {
+		mac := normalizeMeshMAC(row["MACAddress"])
+		if mac == "" {
+			continue
+		}
+		active := strings.TrimSpace(row["Active"]) == "1"
+		// Prefer active rows over dormant historical entries for the same MAC.
+		if prev, exists := out[mac]; exists && prev.Active && !active {
+			continue
+		}
+
+		devMeshType := strings.TrimSpace(row["DevMeshType"])
+		prole := strings.TrimSpace(row["ParentRunningRole"])
+		pmac := normalizeMeshMAC(row["ParentDeviceMac"])
+		pname := strings.TrimSpace(row["ParentDeviceName"])
+		iface := strings.TrimSpace(row["Interface"])
+		ifAlias := strings.TrimSpace(row["IFAliasName"])
+		itype := strings.TrimSpace(row["InterfaceType"])
+
+		nodeFriendly, knownNode := meshNodeNames[mac]
+		isMeshNode := devMeshType == "2" || knownNode
+		meshName := ""
+		if isMeshNode {
+			meshName = strings.TrimSpace(nodeFriendly)
+		}
+
+		parentIsSubRouter := false
+		meshParent := ""
+		meshParentMAC := ""
+		if !isMeshNode {
+			if pmac != "" {
+				if friendly, ok := meshNodeNames[pmac]; ok {
+					parentIsSubRouter = true
+					meshParent = friendly
+					meshParentMAC = pmac
+				}
+			}
+			if !parentIsSubRouter && (devMeshType == "3" || prole == "0") {
+				parentIsSubRouter = true
+				meshParent = pname
+				meshParentMAC = pmac
+			}
+		} else if pmac != "" {
+			if friendly, ok := meshNodeNames[pmac]; ok {
+				meshParent = friendly
+				meshParentMAC = pmac
+			}
+		}
+
+		wifiBand := ""
+		if strings.TrimSpace(row["MLOEnable"]) == "1" || strings.Contains(strings.ToUpper(row["Mloband"]), "MLO") {
+			wifiBand = "MLO"
+		}
+		if wifiBand == "" {
+			wifiBand = normalizeMeshBand(row["Band"])
+		}
+		if wifiBand == "" {
+			wifiBand = parseDirectBand(row["DirectBand"])
+		}
+		if wifiBand == "" {
+			wifiBand = inferBandFromSSIDAlias(ifAlias)
+		}
+
+		rssi := parseLaninfoRSSI(row["DirectRssi"], row["Rssi"], row["Mlorssi"])
+		isSSIDAlias := strings.HasPrefix(strings.ToUpper(ifAlias), "SSID")
+		isWiFi := wifiBand != "" || rssi < 0 || itype == "2" || itype == "3" || isWirelessDeviceIface(iface) || isSSIDAlias
+
+		connType := ""
+		portLabel := ""
+		if isWiFi {
+			connType = "wifi"
+		} else if itype == "1" || isLANPort(iface) || strings.HasPrefix(strings.ToUpper(ifAlias), "LAN") || strings.TrimSpace(row["Port"]) != "" && strings.TrimSpace(row["Port"]) != "0" {
+			connType = "wired"
+			// For sub-router wired clients, row["Interface"] and row["Port"] reflect the
+			// main router's backhaul port rather than the sub-router's LAN port; only
+			// trust an explicit LAN* IFAliasName on sub-router clients.
+			portLabel = normalizePortLabel(ifAlias, iface, row["Port"], !parentIsSubRouter)
+		}
+
+		meta := DeviceLinkMeta{
+			Active:         active,
+			ConnectionType: connType,
+			PortLabel:      portLabel,
+			WiFiBand:       wifiBand,
+			MeshParent:     meshParent,
+			MeshParentMAC:  meshParentMAC,
+			IsMeshNode:     isMeshNode,
+			MeshName:       meshName,
+			IPv6:           parseLaninfoIPv6(row["IPV6Addr"]),
+		}
+		if active {
+			// Only LinkTime (Unix epoch ms) yields a trustworthy session uptime;
+			// OnlineTime/OnlineTimes use firmware-specific bases and are ignored.
+			meta.UptimeSeconds = parseMeshUptimeSeconds(row["LinkTime"], now)
+			if mbps := parseNegotiatedMbps(row["DownNegorate"], row["UpNegorate"]); mbps > 0 {
+				meta.LinkMbps = float64(mbps)
+			}
+			if connType == "wifi" {
+				meta.SignalDBm = rssi
+				meta.WiFiMode = parseLaninfoWiFiMode(row["WifiMode"], row["WifiProtocol"])
+			}
+		}
+		out[mac] = meta
+	}
+	return out
 }

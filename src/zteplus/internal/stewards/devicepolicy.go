@@ -485,6 +485,58 @@ func (r *DeviceRegistry) SetTraffic(devices []model.Device) {
 	}
 }
 
+// ApplyDeviceLinkMeta enriches a device slice in-place with stock LaninfoDev /
+// EasyMesh link topology metadata and sensible local-interface fallbacks.
+func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta) {
+	for i := range devices {
+		d := &devices[i]
+		if d.Internal {
+			continue
+		}
+		if meta, ok := links[d.MAC]; ok {
+			if meta.ConnectionType != "" {
+				d.ConnectionType = meta.ConnectionType
+			}
+			d.PortLabel = meta.PortLabel
+			d.WiFiBand = meta.WiFiBand
+			d.MeshParent = meta.MeshParent
+			d.MeshParentMAC = meta.MeshParentMAC
+			d.IsMeshNode = meta.IsMeshNode
+			d.MeshName = meta.MeshName
+			if meta.IPv6 != "" {
+				d.IPv6 = meta.IPv6
+			}
+			if d.Online {
+				if meta.UptimeSeconds > 0 {
+					d.UptimeSeconds = meta.UptimeSeconds
+				}
+				if d.LinkMbps == 0 && meta.LinkMbps > 0 {
+					d.LinkMbps = meta.LinkMbps
+				}
+				if meta.ConnectionType == "wifi" {
+					if d.Signal == 0 && meta.SignalDBm < 0 {
+						d.Signal = meta.SignalDBm
+					}
+					if d.WiFiMode == "" && meta.WiFiMode != "" {
+						d.WiFiMode = meta.WiFiMode
+					}
+				}
+			}
+		}
+		if d.ConnectionType == "" {
+			switch {
+			case isWirelessDeviceIface(d.Interface) || d.RateSource == "wifi" || d.Signal < 0 || d.WiFiMode != "":
+				d.ConnectionType = "wifi"
+			case isLANPort(d.Interface):
+				d.ConnectionType = "wired"
+				if d.PortLabel == "" {
+					d.PortLabel = "LAN" + d.Interface[3:]
+				}
+			}
+		}
+	}
+}
+
 // Summary returns headline counters.
 func (r *DeviceRegistry) Summary() model.DeviceSummary {
 	r.mu.Lock()
