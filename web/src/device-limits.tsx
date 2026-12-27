@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp } from 'lucide-preact'
 import { useRemote } from './api'
+import { t } from './i18n'
 import { PluginFrame } from './rpkg-frame'
 import {
   collectDeviceActions,
@@ -37,15 +38,17 @@ export function DeviceMetrics({ device, name, down, up, qos, open }: {
   const rateLabel = (enabled: boolean) => qos.error ? '待核对' : !enabled ? '未启用' : rule?.tcp_limit_state === 'waiting' ? '待确认' : '上限'
   const blocked = rule?.tcp_limit_state === 'limited'
   const failed = rule?.tcp_limit_state === 'unavailable'
+  const estimated = device.online && !device.rate_source
+  const estTitle = estimated ? t.estimateRateTitle : undefined
   const content = (
     <>
-      <span>
+      <span title={!qos.plugin ? estTitle : undefined}>
         <span><ArrowDown class="blue" />{down}</span>
         {!!rule?.down_limit_mbps && (
           <small>{rateLabel(!!active && qos.state?.mode === 'both')} {rule.down_limit_mbps} Mbps</small>
         )}
       </span>
-      <span>
+      <span title={!qos.plugin ? estTitle : undefined}>
         <span><ArrowUp class="upload" />{up}</span>
         {!!rule?.up_limit_mbps && <small>{rateLabel(!!active && qos.state?.mode !== 'tcp_only')} {rule.up_limit_mbps} Mbps</small>}
       </span>
@@ -65,7 +68,7 @@ export function DeviceMetrics({ device, name, down, up, qos, open }: {
   }
   const label = `设置「${name}」的限速与连接`
   return (
-    <button type="button" class="device-metrics" title={label}
+    <button type="button" class="device-metrics" title={estimated ? `${label}（${t.estimateRateTitle}）` : label}
       aria-label={`${label}，下载 ${down}，上传 ${up}，连接数 ${device.online ? device.conn_count : '未知'}`}
       onClick={(e) => { e.stopPropagation(); open() }}>
       {content}

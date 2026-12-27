@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -80,6 +81,7 @@ type Monitor struct {
 	cpuPct             float64
 	conntrack          int
 	fallbackPerIP      map[string]int
+	fallbackWANPerIP   map[string]int
 
 	pcdn       PCDNConfig
 	pcdnActive bool
@@ -481,31 +483,35 @@ func (m *Monitor) readConntrackLocked() {
 		if count, err := strconv.Atoi(string(bytes.TrimSpace(b))); err == nil && count >= 0 {
 			m.conntrack = count
 			m.fallbackPerIP = nil
+			m.fallbackWANPerIP = nil
 			return
 		}
 	}
 	// Older firmware may expose only the table. Retain this scan for the
 	// device update on the same tick.
-	m.conntrack, m.fallbackPerIP = m.readConntrackTable()
+	ct := m.readConntrackTable()
+	m.conntrack = ct.total
+	m.fallbackPerIP = ct.perIP
+	m.fallbackWANPerIP = ct.wanPerIP
 }
 
-func (m *Monitor) readConntrackTable() (int, map[string]int) {
+func (m *Monitor) readConntrackTable() conntrackStats {
 	const path = "/proc/net/nf_conntrack"
 	if r, ok := m.r.(interface {
 		Open(string) (io.ReadCloser, error)
 	}); ok {
 		f, err := r.Open(path)
 		if err != nil {
-			return 0, nil
+			return conntrackStats{}
 		}
 		defer f.Close()
-		return scanConntrack(f)
+		return scanConntrackStats(f)
 	}
 	b, err := m.r.ReadFile(path)
 	if err != nil {
-		return 0, nil
+		return conntrackStats{}
 	}
-	return ParseConntrack(b)
+	return scanConntrackStats(bytes.NewReader(b))
 }
 
 func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCounters) (model.WANStatus, *model.Event) {
@@ -613,31 +619,35 @@ func (m *Monitor) FFE() map[string]string {
 	return out
 }
 
-// EstimateDevices apportions WAN throughput by conntrack connection share.
-// This is explicitly an estimate (the kernel exposes no per-MAC byte counter
-// without a forbidden -m comment / per-device accounting chain).
+// EstimateDevices apportions WAN throughput by replied, WAN-bound conntrack
+// connection share. This is explicitly an estimate (the kernel exposes no
+// per-MAC byte counter without a forbidden -m comment / per-device accounting
+// chain).
 func (m *Monitor) EstimateDevices(devices []model.Device) []model.Device {
 	m.mu.Lock()
 	perIP := m.fallbackPerIP
+	wanPerIP := m.fallbackWANPerIP
 	up := m.lastStatus.TxBps
 	down := m.lastStatus.RxBps
 	dailyRx := m.lastStatus.DailyRxBytes
 	dailyTx := m.lastStatus.DailyTxBytes
 	m.mu.Unlock()
 	if perIP == nil && len(devices) > 0 {
-		_, perIP = m.readConntrackTable()
+		ct := m.readConntrackTable()
+		perIP = ct.perIP
+		wanPerIP = ct.wanPerIP
 	}
-	total := 0
-	for _, n := range perIP {
-		total += n
+	totalWAN := 0
+	for _, n := range wanPerIP {
+		totalWAN += n
 	}
 	out := make([]model.Device, 0, len(devices))
 	for _, d := range devices {
 		d.ConnCount = perIP[d.IP]
 		d.RxBpsEst, d.TxBpsEst = 0, 0
 		d.RxBytesEst, d.TxBytesEst = 0, 0
-		if total > 0 && d.ConnCount > 0 {
-			share := float64(d.ConnCount) / float64(total)
+		if wanConns := wanPerIP[d.IP]; totalWAN > 0 && wanConns > 0 {
+			share := float64(wanConns) / float64(totalWAN)
 			d.RxBpsEst = int64(float64(down) * share)
 			d.TxBpsEst = int64(float64(up) * share)
 			d.RxBytesEst = uint64(float64(dailyRx) * share)
@@ -721,14 +731,160 @@ func ParseCPUStat(b []byte) (cpuTimes, bool) {
 	return cpuTimes{}, false
 }
 
-// ParseConntrack counts entries and connections by original source address.
+// ParseConntrack counts deduplicated live entries and connections by original
+// source address.
 func ParseConntrack(b []byte) (int, map[string]int) {
-	return scanConntrack(bytes.NewReader(b))
+	ct := scanConntrackStats(bytes.NewReader(b))
+	return ct.total, ct.perIP
 }
 
-func scanConntrack(r io.Reader) (int, map[string]int) {
-	// Scanner reuses its buffer. Only allocate a stable key for a new source.
+type conntrackStats struct {
+	total    int
+	perIP    map[string]int
+	wanPerIP map[string]int
+}
+
+// ctTuple4Key and ctTuple6Key are pointer-free value keys so Go's GC never
+// scans the deduplication map buckets and IPv4 tables stay compact on 256M
+// routers.
+type ctTuple4Key struct {
+	src   [4]byte
+	dst   [4]byte
+	sport uint16
+	dport uint16
+	proto uint8
+	hasD  bool
+}
+
+type ctTuple6Key struct {
+	src   [16]byte
+	dst   [16]byte
+	sport uint16
+	dport uint16
+	proto uint8
+	hasD  bool
+}
+
+func isAllDigits(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseUint16Bytes(b []byte) (uint16, bool) {
+	if len(b) == 0 || len(b) > 5 {
+		return 0, false
+	}
+	var n uint32
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + uint32(c-'0')
+		if n > 65535 {
+			return 0, false
+		}
+	}
+	return uint16(n), true
+}
+
+func parseConntrackProto(b []byte) uint8 {
+	if n, ok := parseUint16Bytes(b); ok && n <= 255 {
+		return uint8(n)
+	}
+	switch string(b) {
+	case "tcp":
+		return 6
+	case "udp":
+		return 17
+	case "icmp":
+		return 1
+	case "icmpv6":
+		return 58
+	case "gre":
+		return 47
+	case "esp":
+		return 50
+	case "sctp":
+		return 132
+	case "udplite":
+		return 136
+	default:
+		return 0
+	}
+}
+
+func parseAddrBytes(b []byte) (netip.Addr, bool) {
+	if len(b) == 0 {
+		return netip.Addr{}, false
+	}
+	if bytes.IndexByte(b, ':') < 0 {
+		var oct [4]byte
+		part := 0
+		val := 0
+		digits := 0
+		for _, c := range b {
+			if c == '.' {
+				if digits == 0 || part >= 3 {
+					return netip.Addr{}, false
+				}
+				oct[part] = byte(val)
+				part++
+				val = 0
+				digits = 0
+				continue
+			}
+			if c < '0' || c > '9' {
+				return netip.Addr{}, false
+			}
+			if digits > 0 && val == 0 {
+				return netip.Addr{}, false
+			}
+			val = val*10 + int(c-'0')
+			if val > 255 {
+				return netip.Addr{}, false
+			}
+			digits++
+		}
+		if part != 3 || digits == 0 {
+			return netip.Addr{}, false
+		}
+		oct[3] = byte(val)
+		return netip.AddrFrom4(oct), true
+	}
+	addr, err := netip.ParseAddr(string(b))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}
+
+func isWANConntrackDst(dst netip.Addr) bool {
+	if !dst.IsValid() {
+		return false
+	}
+	dst = dst.Unmap()
+	if !dst.IsGlobalUnicast() || dst.IsPrivate() {
+		return false
+	}
+	if dst.Is4() && dst.As4()[0] == 0 {
+		return false
+	}
+	return true
+}
+
+func scanConntrackStats(r io.Reader) conntrackStats {
+	// Scanner reuses its buffer. Only allocate a stable key once per unique source.
 	sources := make(map[string]*int, 32)
+	wanSources := make(map[string]*int, 32)
+	seen4 := make(map[ctTuple4Key]struct{}, 256)
+	var seen6 map[ctTuple6Key]struct{}
 	count := 0
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
@@ -736,25 +892,171 @@ func scanConntrack(r io.Reader) (int, map[string]int) {
 		if len(line) == 0 {
 			continue
 		}
-		count++
+
+		var hdr [6][]byte
+		hdrLen := 0
+		var srcRaw, dstRaw []byte
+		var sport, dport uint16
+		var icmpType, icmpCode uint8
+		var icmpID uint16
+		hasICMP := false
+		inOrigTuple := false
+		doneOrigTuple := false
+		unreplied := false
+
 		for f := range bytes.FieldsSeq(line) {
-			if ip, ok := bytes.CutPrefix(f, []byte("src=")); ok {
-				counter := sources[string(ip)]
-				if counter == nil {
-					counter = new(int)
-					sources[string(ip)] = counter
+			if !inOrigTuple && !doneOrigTuple {
+				if v, ok := bytes.CutPrefix(f, []byte("src=")); ok {
+					srcRaw = v
+					inOrigTuple = true
+					continue
 				}
-				*counter++
-				break
+				if hdrLen < len(hdr) {
+					hdr[hdrLen] = f
+					hdrLen++
+				}
+				continue
 			}
+			if bytes.Equal(f, []byte("[UNREPLIED]")) {
+				unreplied = true
+				continue
+			}
+			if inOrigTuple {
+				if bytes.HasPrefix(f, []byte("src=")) {
+					inOrigTuple = false
+					doneOrigTuple = true
+					continue
+				}
+				if v, ok := bytes.CutPrefix(f, []byte("dst=")); ok && len(dstRaw) == 0 {
+					dstRaw = v
+				} else if v, ok := bytes.CutPrefix(f, []byte("sport=")); ok {
+					sport, _ = parseUint16Bytes(v)
+				} else if v, ok := bytes.CutPrefix(f, []byte("dport=")); ok {
+					dport, _ = parseUint16Bytes(v)
+				} else if v, ok := bytes.CutPrefix(f, []byte("type=")); ok {
+					if n, ok := parseUint16Bytes(v); ok && n <= 255 {
+						icmpType = uint8(n)
+						hasICMP = true
+					}
+				} else if v, ok := bytes.CutPrefix(f, []byte("code=")); ok {
+					if n, ok := parseUint16Bytes(v); ok && n <= 255 {
+						icmpCode = uint8(n)
+						hasICMP = true
+					}
+				} else if v, ok := bytes.CutPrefix(f, []byte("id=")); ok {
+					icmpID, _ = parseUint16Bytes(v)
+					hasICMP = true
+				}
+			}
+		}
+
+		if len(srcRaw) == 0 {
+			continue
+		}
+
+		var proto uint8
+		var timeoutRaw, stateRaw []byte
+		if hdrLen >= 5 && (bytes.Equal(hdr[0], []byte("ipv4")) || bytes.Equal(hdr[0], []byte("ipv6"))) && isAllDigits(hdr[1]) && isAllDigits(hdr[4]) {
+			proto = parseConntrackProto(hdr[3])
+			if proto == 0 {
+				proto = parseConntrackProto(hdr[2])
+			}
+			timeoutRaw = hdr[4]
+			if hdrLen >= 6 {
+				stateRaw = hdr[5]
+			}
+		} else if hdrLen >= 3 && isAllDigits(hdr[1]) && isAllDigits(hdr[2]) {
+			proto = parseConntrackProto(hdr[1])
+			if proto == 0 {
+				proto = parseConntrackProto(hdr[0])
+			}
+			timeoutRaw = hdr[2]
+			if hdrLen >= 4 {
+				stateRaw = hdr[3]
+			}
+		} else if hdrLen > 0 {
+			proto = parseConntrackProto(hdr[hdrLen-1])
+		}
+
+		// Skip expiring (timeout=0) and closed/teardown TCP states: Linux 5.4
+		// seq_file traversal can emit the same timeout=0 entry 20-45 times.
+		if bytes.Equal(timeoutRaw, []byte("0")) ||
+			bytes.Equal(stateRaw, []byte("CLOSE")) ||
+			bytes.Equal(stateRaw, []byte("TIME_WAIT")) {
+			continue
+		}
+
+		srcAddr, srcOK := parseAddrBytes(srcRaw)
+		dstAddr, dstOK := parseAddrBytes(dstRaw)
+		if srcOK {
+			sp, dp := sport, dport
+			if hasICMP && sport == 0 && dport == 0 {
+				sp = icmpID
+				dp = uint16(icmpType)<<8 | uint16(icmpCode)
+			}
+			if srcAddr.Is4() && (!dstOK || dstAddr.Is4()) {
+				key := ctTuple4Key{
+					src:   srcAddr.As4(),
+					sport: sp,
+					dport: dp,
+					proto: proto,
+					hasD:  dstOK,
+				}
+				if dstOK {
+					key.dst = dstAddr.As4()
+				}
+				if _, dup := seen4[key]; dup {
+					continue
+				}
+				seen4[key] = struct{}{}
+			} else {
+				if seen6 == nil {
+					seen6 = make(map[ctTuple6Key]struct{}, 64)
+				}
+				key := ctTuple6Key{
+					src:   srcAddr.As16(),
+					sport: sp,
+					dport: dp,
+					proto: proto,
+					hasD:  dstOK,
+				}
+				if dstOK {
+					key.dst = dstAddr.As16()
+				}
+				if _, dup := seen6[key]; dup {
+					continue
+				}
+				seen6[key] = struct{}{}
+			}
+		}
+
+		count++
+		counter := sources[string(srcRaw)]
+		if counter == nil {
+			counter = new(int)
+			sources[string(srcRaw)] = counter
+		}
+		*counter++
+
+		if !unreplied && dstOK && isWANConntrackDst(dstAddr) {
+			w := wanSources[string(srcRaw)]
+			if w == nil {
+				w = new(int)
+				wanSources[string(srcRaw)] = w
+			}
+			*w++
 		}
 	}
 	if sc.Err() != nil {
-		return 0, nil
+		return conntrackStats{}
 	}
 	perIP := make(map[string]int, len(sources))
 	for ip, counter := range sources {
 		perIP[ip] = *counter
 	}
-	return count, perIP
+	wanPerIP := make(map[string]int, len(wanSources))
+	for ip, counter := range wanSources {
+		wanPerIP[ip] = *counter
+	}
+	return conntrackStats{total: count, perIP: perIP, wanPerIP: wanPerIP}
 }

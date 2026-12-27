@@ -444,6 +444,96 @@ func TestConntrackScansOnDemandAndFallsBack(t *testing.T) {
 	}
 }
 
+func TestConntrackDedupSkipsExpiringAndExcludesNonWANFromEstimates(t *testing.T) {
+	var sb strings.Builder
+	// 1) Issue #46 regression: 29 repeated timeout=0 CLOSE rows for an idle IoT device
+	for i := 0; i < 29; i++ {
+		sb.WriteString("ipv4 2 tcp 6 0 CLOSE src=192.168.5.71 dst=1.1.1.1 sport=61357 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=61357 [ASSURED] mark=0 use=3\n")
+	}
+	// 2) 34 repeated timeout=0 CLOSE rows to the router LAN gateway
+	for i := 0; i < 34; i++ {
+		sb.WriteString("ipv4 2 tcp 6 0 CLOSE src=192.168.5.51 dst=192.168.5.1 sport=59752 dport=23011 src=192.168.5.1 dst=192.168.5.51 sport=23011 dport=59752 [ASSURED] mark=0 use=3\n")
+	}
+	// 3) TIME_WAIT and UDP timeout=0 rows must also be ignored
+	sb.WriteString("ipv4 2 tcp 6 119 TIME_WAIT src=192.168.5.71 dst=8.8.8.8 sport=50001 dport=443 src=8.8.8.8 dst=203.0.113.5 sport=443 dport=50001 [ASSURED] mark=0 use=2\n")
+	sb.WriteString("ipv4 2 udp 17 0 src=192.168.5.71 dst=8.8.8.8 sport=50002 dport=53 src=8.8.8.8 dst=203.0.113.5 sport=53 dport=50002 mark=0 use=2\n")
+	// 4) Live duplicate 5-tuple emitted twice by seq_file -> counted once
+	sb.WriteString("ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.71 dst=1.1.1.1 sport=61358 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=61358 [ASSURED] mark=0 use=2\n")
+	sb.WriteString("ipv4 2 tcp 6 299 ESTABLISHED src=192.168.5.71 dst=1.1.1.1 sport=61358 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=61358 [ASSURED] mark=0 use=2\n")
+	// 5) Reused 5-tuple where timeout=0 precedes a fresh live entry -> live entry still counted
+	sb.WriteString("ipv4 2 tcp 6 0 CLOSE src=192.168.5.10 dst=1.1.1.1 sport=40001 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=40001 [ASSURED]\n")
+	sb.WriteString("ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.10 dst=1.1.1.1 sport=40001 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=40001 [ASSURED]\n")
+	// 6) NAS with 3 distinct live WAN connections (+ 1 more above = 4 WAN conns)
+	sb.WriteString("ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.10 dst=1.1.1.1 sport=40002 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=40002 [ASSURED]\n")
+	sb.WriteString("ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.10 dst=203.0.113.9 sport=40003 dport=443 src=203.0.113.9 dst=203.0.113.5 sport=443 dport=40003 [ASSURED]\n")
+	sb.WriteString("ipv4 2 udp 17 28 src=192.168.5.10 dst=8.8.8.8 sport=40004 dport=53 src=8.8.8.8 dst=203.0.113.5 sport=53 dport=40004\n")
+	// 7) Pure LAN / multicast / broadcast / UNREPLIED speaker entries -> ConnCount kept (deduped), WAN estimate strictly 0
+	sb.WriteString("ipv4 2 udp 17 28 src=192.168.5.50 dst=239.255.255.250 sport=5353 dport=1900 [UNREPLIED] src=239.255.255.250 dst=192.168.5.50 sport=1900 dport=5353\n")
+	sb.WriteString("ipv4 2 udp 17 28 src=192.168.5.50 dst=192.168.5.255 sport=5354 dport=1900 [UNREPLIED] src=192.168.5.255 dst=192.168.5.50 sport=1900 dport=5354\n")
+	sb.WriteString("ipv4 2 udp 17 28 src=192.168.5.50 dst=255.255.255.255 sport=5355 dport=67 [UNREPLIED] src=255.255.255.255 dst=192.168.5.50 sport=67 dport=5355\n")
+	sb.WriteString("ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.50 dst=192.168.5.1 sport=51000 dport=9099 src=192.168.5.1 dst=192.168.5.50 sport=9099 dport=51000 [ASSURED]\n")
+	sb.WriteString("ipv4 2 udp 17 28 src=192.168.5.50 dst=1.1.1.1 sport=51001 dport=443 [UNREPLIED] src=1.1.1.1 dst=203.0.113.5 sport=443 dport=51001\n")
+	// 8) Distinct ICMP pings with different IDs are not collapsed together
+	sb.WriteString("ipv4 2 icmp 1 29 src=192.168.5.71 dst=1.1.1.1 type=8 code=0 id=101 src=1.1.1.1 dst=203.0.113.5 type=0 code=0 id=101\n")
+	sb.WriteString("ipv4 2 icmp 1 29 src=192.168.5.71 dst=1.1.1.1 type=8 code=0 id=102 src=1.1.1.1 dst=203.0.113.5 type=0 code=0 id=102\n")
+	// 9) IPv6 LAN/ULA/link-local/multicast excluded from WAN; global IPv6 included
+	sb.WriteString("ipv6 10 udp 17 28 src=2001:db8::99 dst=ff02::fb sport=5353 dport=5353 [UNREPLIED]\n")
+	sb.WriteString("ipv6 10 tcp 6 300 ESTABLISHED src=2001:db8::99 dst=fd00::1 sport=50000 dport=443 [ASSURED]\n")
+	sb.WriteString("ipv6 10 tcp 6 300 ESTABLISHED src=2001:db8::99 dst=2606:4700::1111 sport=50001 dport=443 [ASSURED]\n")
+
+	ct := sb.String()
+	total, per := ParseConntrack([]byte(ct))
+	// 192.168.5.71: 1 TCP + 2 ICMP = 3
+	// 192.168.5.51: 0 (all 34 were timeout=0 CLOSE)
+	// 192.168.5.10: 4 (3 TCP + 1 UDP)
+	// 192.168.5.50: 5 (LAN/multicast/broadcast/unreplied)
+	// 2001:db8::99: 3 (1 multicast + 1 ULA + 1 global)
+	if total != 15 || per["192.168.5.71"] != 3 || per["192.168.5.51"] != 0 || per["192.168.5.10"] != 4 || per["192.168.5.50"] != 5 || per["2001:db8::99"] != 3 {
+		t.Fatalf("total=%d per=%v", total, per)
+	}
+
+	now := time.Date(2026, 12, 28, 0, 10, 0, 0, time.UTC)
+	proc := &fakeProc{files: map[string]string{
+		"/proc/net/route":        "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":          netdevLine(0, 0),
+		"/proc/meminfo":          "",
+		"/proc/stat":             "",
+		"/proc/net/nf_conntrack": ct,
+	}}
+	m := NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+	m.Tick()
+	m.mu.Lock()
+	m.lastStatus.RxBps = 8000
+	m.lastStatus.TxBps = 8000
+	m.lastStatus.DailyRxBytes = 80000
+	m.lastStatus.DailyTxBytes = 80000
+	m.mu.Unlock()
+
+	devs := []model.Device{
+		{MAC: "02:00:00:00:00:01", IP: "192.168.5.10"}, // 4 WAN conns -> 4/8 = 4000 bps
+		{MAC: "02:00:00:00:00:02", IP: "192.168.5.50"}, // 0 WAN conns -> 0 bps despite 5 LAN/unreplied rows
+		{MAC: "02:00:00:00:00:03", IP: "192.168.5.51"}, // 0 conns (all timeout=0) -> 0 bps
+		{MAC: "02:00:00:00:00:04", IP: "192.168.5.71"}, // 3 WAN conns -> 3/8 = 3000 bps
+		{MAC: "02:00:00:00:00:05", IP: "2001:db8::99"}, // 1 WAN conn -> 1/8 = 1000 bps
+	}
+	est := m.EstimateDevices(devs)
+	if est[0].ConnCount != 4 || est[0].RxBpsEst != 4000 || est[0].TxBpsEst != 4000 || est[0].TxBytesEst != 40000 {
+		t.Fatalf("NAS estimate = %+v", est[0])
+	}
+	if est[1].ConnCount != 5 || est[1].RxBpsEst != 0 || est[1].TxBpsEst != 0 || est[1].RxBytesEst != 0 || est[1].TxBytesEst != 0 {
+		t.Fatalf("LAN/multicast/unreplied speaker must receive zero WAN share: %+v", est[1])
+	}
+	if est[2].ConnCount != 0 || est[2].TxBpsEst != 0 {
+		t.Fatalf("timeout=0 gateway client must have zero conns/estimate: %+v", est[2])
+	}
+	if est[3].ConnCount != 3 || est[3].TxBpsEst != 3000 || est[3].TxBytesEst != 30000 {
+		t.Fatalf("IoT client estimate = %+v", est[3])
+	}
+	if est[4].ConnCount != 3 || est[4].TxBpsEst != 1000 || est[4].TxBytesEst != 10000 {
+		t.Fatalf("IPv6 client estimate = %+v", est[4])
+	}
+}
+
 // ---- notify ----
 
 func TestNotifyWebhookDedupAndPreferences(t *testing.T) {

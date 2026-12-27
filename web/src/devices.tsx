@@ -407,7 +407,7 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
               : device.rate_source === 'port'
                 ? '有线端口实时计数'
                 : device.online
-                  ? t.estimate
+                  ? '按公网连接占比估算（非实测）'
                   : '—',
           ])
           detailRows.push([t.lastSeen, time(device.last_seen)])
@@ -772,7 +772,14 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
                     <DeviceMetrics device={device} name={deviceName(device)} down={down} up={up}
                       qos={qos} open={() => setLimitDevice(device)} />
                   ) : (
-                    <><span><ArrowDown class="blue" />{down}</span><span><ArrowUp class="upload" />{up}</span></>
+                    <>
+                      <span title={device.online && !device.rate_source ? t.estimateRateTitle : undefined}>
+                        <ArrowDown class="blue" />{down}
+                      </span>
+                      <span title={device.online && !device.rate_source ? t.estimateRateTitle : undefined}>
+                        <ArrowUp class="upload" />{up}
+                      </span>
+                    </>
                   )}
                   <ChevronRight class="muted" />
                 </div>
