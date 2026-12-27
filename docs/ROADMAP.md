@@ -65,10 +65,13 @@
 
 ### 4.1 前期离线核查结论（已留档，未来直接沿用）
 
+> 完整 596 结构体 DWARF 偏移清单、4 大 ABI 家族划分、4 个候选模块逐项评估与四重安全护栏设计已归档至 [`docs/design/KMOD-EXPERIMENT-RESEARCH.md`](design/KMOD-EXPERIMENT-RESEARCH.md)。
+
 - 已归档全系机型均未强制拦截未签名内核模块：
-  - **7 款主力机型**（巡天 BE5100、巡天 BE5100 Pro+、问天 BE6800 Pro+、问天 BE7200 Pro+、问天 BE7200 Max、星云 MAX、巡天 AX3000 Pro+）共用同一套 `5.4.196` 内核与完全一致的 `vermagic`（`5.4.196 SMP mod_unload aarch64`，未启用 `MODULE_SIG` 与 `MODVERSIONS`）；
-  - 巡天 BE3600 Pro（`6.1.33`）亦未开启 `MODULE_SIG_FORCE`。
+  - **主力 `5.4.196` 家族**（巡天 BE5100、巡天 BE5100 Pro+、问天 BE6800 Pro+、问天 BE7200 Pro+、问天 BE7200 Max、星云 MAX、巡天 AX3000 Pro+）共用 `vermagic=5.4.196 SMP mod_unload aarch64`（GCC `5.3.1`，未启用 `MODULE_SIG` / `MODVERSIONS`），且原厂 `kmodule/lib/modules/lan_test.ko` 完整保留未裁剪 DWARF 调试符号，但因中兴魔改（`sk_buff` 328 B / `SR7410 7B4` 320 B、`sock` +72 B、`net_device` 新增字段）及 `CONFIG_KEYS` / `CONFIG_XFRM_STATISTICS` / `task_struct` 差异细分为 **4 个不可混用的 ABI 家族**；
+  - 巡天 BE3600 Pro（`6.1.33`）亦未开启 `MODULE_SIG_FORCE`，但 `lan_test.ko` 已 strip，Phase 1 暂不投入。
 - 全系原厂内核均已裁剪 `CONFIG_SWAP`，因此**明确不规划 `zram` / swap 扩展**；同时**明确不规划利用 `.ko` 动态切分未分配 MTD 闪存**。
+- 目标模块优先级已明确：`hello_zteplus.ko` + `sch_fq.ko` 冒烟 → **`wireguard.ko`**（内核前提与 NEON 100% 内置，最高 ROI）→ **`ip_set.ko` + `xt_set.ko`**（原厂 `iptables`/`ip6tables` 已内置 `libxt_set`/`libxt_SET`）→ 按需实验 `xt_TPROXY.ko`/`xt_socket.ko` 与 `tcp_bbr.ko`（详见专项调研文档）。
 
 ### 4.2 未来正式启动时的 4 步硬门槛
 
