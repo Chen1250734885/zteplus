@@ -54,9 +54,10 @@ func (m *LinkMeter) isLANPort(name string) bool {
 
 type linkReading struct {
 	netCounters
-	iface    string
-	at       time.Time
-	hardware bool
+	iface      string
+	at         time.Time
+	hardware   bool
+	cacheStart time.Time
 }
 
 // LinkMeter is owned by the monitoring goroutine. Invalidate the baseline on
@@ -111,6 +112,7 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			continue
 		}
 		var nc netCounters
+		var cacheStart time.Time
 		hardware := false
 		source := "wifi"
 		if st := wifiStats[d.Interface][d.MAC]; st != nil {
@@ -121,7 +123,9 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			nc = st.netCounters
 		} else if m.isLANPort(d.Interface) && ports[d.Interface] == 1 {
 			source = "port"
-			if m.Switch != nil {
+			if p, ok := m.Switch.cached(d.Interface, now); ok {
+				cacheStart, nc, hardware = p.since, p.sum, true
+			} else if m.Switch != nil {
 				nc, hardware = m.Switch.read(d.Interface)
 			}
 			if !hardware {
@@ -138,10 +142,10 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 		} else {
 			continue
 		}
-		next[d.MAC] = linkReading{nc, d.Interface, now, hardware}
+		next[d.MAC] = linkReading{nc, d.Interface, now, hardware, cacheStart}
 		prev := m.previous[d.MAC]
 		dt := now.Sub(prev.at).Seconds()
-		if prev.iface != d.Interface || prev.hardware != hardware || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
+		if prev.iface != d.Interface || prev.hardware != hardware || prev.cacheStart != cacheStart || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
 			continue
 		}
 		// AP TX is a client download. These counters also include local transfers.

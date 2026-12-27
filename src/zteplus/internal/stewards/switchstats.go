@@ -12,12 +12,13 @@ import (
 type portReader func(port byte) (netCounters, bool)
 
 // SwitchStats reads the physical port counters, including hardware-forwarded
-// packets. The WAN and device samplers share this immutable mapping.
+// packets. The WAN and device samplers share the mapping and stock cache.
 type SwitchStats struct {
 	cmd    CommandRunner
 	wan    string
 	lan    uint16 // One bit per physical LAN port.
 	direct portReader
+	cache  *portCache
 }
 
 // NewZTESwitchStats requires a usable stock counter, not a particular model.
@@ -26,7 +27,14 @@ func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
 	if hw.BoardType == "SR7100" || cmd == nil {
 		return nil
 	}
-	return probeSwitch(hw.Ports, cmd, nativeSwitchReader())
+	s := probeSwitch(hw.Ports, cmd, nativeSwitchReader())
+	if s != nil {
+		c := new(portCache)
+		if c.poll(OSProcReader{}, time.Now()) {
+			s.cache = c
+		}
+	}
+	return s
 }
 
 func probeSwitch(ports []hwprofile.EthPort, cmd CommandRunner, direct portReader) *SwitchStats {

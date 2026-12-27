@@ -62,6 +62,7 @@ type Monitor struct {
 	lastAt       time.Time
 	haveLast     bool
 	lastHardware bool // Switch and netdev counters have independent baselines.
+	cache        wanCache
 
 	samples *util.Ring[model.TrafficSample]
 	buckets *util.Ring[model.TrafficBucket]
@@ -148,6 +149,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 		deltas       map[string]model.WANBucketBytes
 		total, delta netCounters
 		hardware     bool
+		cache        wanCache
 	)
 	// Only active interfaces share a baseline. The single-WAN path reuses
 	// its one-entry map and emits no per-link fields.
@@ -168,16 +170,20 @@ func (m *Monitor) Tick() model.TrafficSample {
 		s := m.Switch
 		if _, present := nets[iface]; s != nil && present && m.pinnedIface == "" && !meta.Enabled &&
 			(iface == "ppp0" || iface == "nbif0" || iface == s.wan) {
-			m.mu.Unlock()
-			port, ok := s.read(s.wan)
-			m.mu.Lock()
-			if ok {
-				nets[iface], hardware = port, true
+			if port, w, ok := m.sampleSwitchLocked(iface, m.now()); ok {
+				nets[iface], hardware, cache = port, true, w
 			}
 		}
 	}
 	now := m.now()
-	m.rollDayLocked(now)
+	samePort := hardware && m.lastHardware && m.wanIface == slots[0].Iface
+	if !samePort && m.cache.pending != (netCounters{}) {
+		// The old port is no longer measurable. Preserve its last estimate.
+		m.addBytesLocked(m.cache.pending.Rx, m.cache.pending.Tx, nil, m.lastAt)
+	}
+	if multi {
+		m.rollDayLocked(now)
+	}
 	if multi && m.dailyWANBytes == nil {
 		m.dailyWANBytes = map[string]model.WANBucketBytes{}
 	}
@@ -198,8 +204,26 @@ func (m *Monitor) Tick() model.TrafficSample {
 			if nc.Tx >= prev.Tx {
 				txD = nc.Tx - prev.Tx
 			}
-			rxB = int64(float64(rxD) * 8 / dt)
-			txB = int64(float64(txD) * 8 / dt)
+			rx, tx, seconds := rxD, txD, dt
+			if samePort && cache.continuous(m.cache) {
+				rx = cache.live.sum.Rx - m.cache.live.sum.Rx
+				tx = cache.live.sum.Tx - m.cache.live.sum.Tx
+			} else if samePort && !m.cache.checked.IsZero() {
+				// A missed cache report can force an early hardware read.
+				seconds = now.Sub(m.cache.checked).Seconds()
+			}
+			if seconds > 0 {
+				rxB = int64(float64(rx) * 8 / seconds)
+				txB = int64(float64(tx) * 8 / seconds)
+			}
+			// A hardware reset prevents reconciliation for that direction.
+			// Keep observed bytes without turning the reset into a live spike.
+			if samePort && nc.Rx < prev.Rx {
+				rxD = max(m.cache.pending.Rx, cache.live.sum.Rx-cache.live.base.Rx)
+			}
+			if samePort && nc.Tx < prev.Tx {
+				txD = max(m.cache.pending.Tx, cache.live.sum.Tx-cache.live.base.Tx)
+			}
 		}
 		delta.Rx += rxD
 		delta.Tx += txD
@@ -231,6 +255,19 @@ func (m *Monitor) Tick() model.TrafficSample {
 			DailyRxBytes: daily.RxBytes, DailyTxBytes: daily.TxBytes,
 		})
 	}
+	if samePort && !m.cache.live.since.IsZero() && !util.MinuteFloor(now).Equal(m.curMinute) {
+		// Settle the interval in the minute it belongs to, before the day
+		// or bucket rolls over. Do not put 30 s of traffic in the new minute.
+		m.addBytesLocked(delta.Rx, delta.Tx, nil, m.lastAt)
+		m.curSeconds += dt
+		delta, dt = netCounters{}, 0
+	}
+	if !multi {
+		m.rollDayLocked(now)
+	}
+	m.cache = cache
+	total.Rx += cache.pending.Rx
+	total.Tx += cache.pending.Tx
 	m.lastNet, m.wanIface = next, primary
 	m.lastAt, m.haveLast, m.lastHardware = now, true, hardware
 	m.addBytesLocked(delta.Rx, delta.Tx, deltas, now)
@@ -298,7 +335,7 @@ func (m *Monitor) addBytesLocked(rx, tx uint64, wanDelta map[string]model.WANBuc
 }
 
 func (m *Monitor) currentBucket() model.TrafficBucket {
-	b := model.TrafficBucket{Time: m.curMinute, RxBytes: m.curRx, TxBytes: m.curTx, SampledSeconds: m.curSeconds}
+	b := model.TrafficBucket{Time: m.curMinute, RxBytes: m.curRx + m.cache.pending.Rx, TxBytes: m.curTx + m.cache.pending.Tx, SampledSeconds: m.curSeconds}
 	if len(m.curWANBytes) > 0 {
 		b.WANs = make(map[string]model.WANBucketBytes, len(m.curWANBytes))
 		for id, wb := range m.curWANBytes {
@@ -312,8 +349,14 @@ func (m *Monitor) currentBucket() model.TrafficBucket {
 func (m *Monitor) Flush() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.curMinute.IsZero() && (m.curRx > 0 || m.curTx > 0) {
+	if !m.curMinute.IsZero() && (m.curRx > 0 || m.curTx > 0 || m.cache.pending != (netCounters{})) {
 		m.buckets.Add(m.currentBucket())
+		if m.cache.pending != (netCounters{}) {
+			m.dailyRx += m.cache.pending.Rx
+			m.dailyTx += m.cache.pending.Tx
+			m.cache = wanCache{}
+			m.haveLast = false
+		}
 		m.curSeconds = 0
 		m.curRx, m.curTx = 0, 0
 		m.curWANBytes = nil
@@ -487,7 +530,7 @@ func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCount
 	return model.WANStatus{
 		Iface: m.wanIface, RxBps: rxBps, TxBps: txBps,
 		RxBytesTotal: nc.Rx, TxBytesTotal: nc.Tx,
-		DailyRxBytes: m.dailyRx, DailyTxBytes: m.dailyTx,
+		DailyRxBytes: m.dailyRx + m.cache.pending.Rx, DailyTxBytes: m.dailyTx + m.cache.pending.Tx,
 		Ratio: ratio, PCDNAlert: m.pcdnActive,
 		PCDNWindowMin: m.pcdn.WindowMinutes, PCDNThreshold: m.pcdn.RatioThreshold,
 		PCDNMinUploadM: m.pcdn.MinUploadMiB, Conntrack: m.conntrack, UpdatedAt: now,
