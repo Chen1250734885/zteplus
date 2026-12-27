@@ -3,12 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,6 +43,7 @@ func (b *updateStub) PluginAutoInstall(_ context.Context, _ rpkghost.UpdateTarge
 }
 
 func TestCheckRelease(t *testing.T) {
+	disableMarketAPIMirror(t)
 	b := new(updateStub)
 	downloads := 0
 	release := `{"tag_name":"v3","assets":[{"state":"uploaded","name":"demo-arm64.rpkg","id":15,"size":4096},{"state":"uploaded","name":"demo-lite.rpkg","id":16,"size":4096}]}`
@@ -110,6 +114,7 @@ func (b *storageUpdateStub) PluginAutoInstall(_ context.Context, _ rpkghost.Upda
 }
 
 func TestCheckReleaseMachineAware(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
@@ -209,7 +214,7 @@ func TestCheckReleaseMachineAware(t *testing.T) {
 }
 
 func TestCheckReleaseRangeResume(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketRetryBackoff = 5 * time.Millisecond
 	marketIdleStallTimeout = 200 * time.Millisecond
 
@@ -273,7 +278,7 @@ func (b *installBudgetStub) PluginAutoInstall(ctx context.Context, _ rpkghost.Up
 }
 
 func TestCheckReleaseSeparateInstallBudget(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketMetaTimeout = 100 * time.Millisecond
 	marketDownloadMaxTimeout = 80 * time.Millisecond
 	marketInstallTimeout = 400 * time.Millisecond
@@ -349,7 +354,7 @@ func TestCheckReleaseSeparateInstallBudget(t *testing.T) {
 }
 
 func TestCheckReleaseUsesMirrorsWithDigest(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -435,6 +440,7 @@ func (b *usbUpdateStub) PluginAutoInstall(_ context.Context, _ rpkghost.UpdateTa
 }
 
 func TestCheckReleaseUSBAware(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
@@ -624,6 +630,7 @@ func (b *confinedRootUpdateStub) ActiveUSBStageDir() (string, error) {
 }
 
 func TestCheckReleasePrefersOpenUSBStageRootWithoutFallback(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
@@ -678,6 +685,7 @@ func TestCheckReleasePrefersOpenUSBStageRootWithoutFallback(t *testing.T) {
 }
 
 func TestCheckReleaseUSBDoesNotCreditLiveSlotDiskBytes(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
@@ -726,5 +734,123 @@ func TestSortUpdateTargetsRuntimeFirst(t *testing.T) {
 	// Original slice must remain unchanged.
 	if in[0].ID != "alpha-service" {
 		t.Fatalf("sortUpdateTargets mutated input slice: %+v", in)
+	}
+}
+
+type checkUpdatesStub struct {
+	Backend
+	client     *http.Client
+	targets    []rpkghost.UpdateTarget
+	mu         sync.Mutex
+	results    map[string][2]string
+	autoCalled atomic.Int32
+}
+
+func (b *checkUpdatesStub) MarketClient() *http.Client                   { return b.client }
+func (b *checkUpdatesStub) TryPackageWork() (func(), bool)               { return func() {}, true }
+func (b *checkUpdatesStub) PluginUpdateTargets() []rpkghost.UpdateTarget { return b.targets }
+func (b *checkUpdatesStub) PluginUpdateStatus(t rpkghost.UpdateTarget, status string) {
+	b.PluginUpdateResult(t, status, "")
+}
+func (b *checkUpdatesStub) PluginUpdateResult(t rpkghost.UpdateTarget, status, latest string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.results == nil {
+		b.results = map[string][2]string{}
+	}
+	b.results[t.ID] = [2]string{status, latest}
+}
+func (b *checkUpdatesStub) PluginAutoInstall(context.Context, rpkghost.UpdateTarget, int64, io.ReaderAt, int64) error {
+	b.autoCalled.Add(1)
+	return nil
+}
+
+func TestHandleRPKGCheckUpdatesReadOnlyAndSingleFlight(t *testing.T) {
+	disableMarketAPIMirror(t)
+
+	gate := make(chan struct{})
+	firstStarted := make(chan struct{})
+	var releaseGateOnce sync.Once
+	var gateActive atomic.Bool
+	gateActive.Store(true)
+
+	client := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/repos/MiohalationM/zteplus-plugin-ddns/releases/latest":
+			if gateActive.CompareAndSwap(true, false) {
+				close(firstStarted)
+				<-gate
+			}
+			body := `{"tag_name":"v1.2.0","assets":[{"state":"uploaded","name":"ddns-arm64.rpkg","id":99,"size":4096}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		case "/repos/MiohalationM/zteplus-plugin-same/releases/latest":
+			// Different asset ID (e.g. locally imported) but exact same version v1.0.0 -> must report current, not available.
+			body := `{"tag_name":"v1.0.0","assets":[{"state":"uploaded","name":"same-arm64.rpkg","id":88,"size":4096}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		case "/repos/MiohalationM/zteplus-plugin-norpkg/releases/latest":
+			// Release without any .rpkg asset yet -> must not trigger false update alert.
+			body := `{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"checksums.txt","id":77,"size":64}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		case "/repos/MiohalationM/zteplus-plugin-fail/releases/latest":
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("err")), Request: req}, nil
+		default:
+			t.Fatalf("unexpected request during read-only check: %s", req.URL.String())
+			return nil, nil
+		}
+	})}
+
+	be := &checkUpdatesStub{
+		client: client,
+		targets: []rpkghost.UpdateTarget{
+			{ID: "ddns", Version: "1.1.0", Repo: "MiohalationM/zteplus-plugin-ddns", AssetID: 10, Auto: true, Verified: true},
+			{ID: "same", Version: "1.0.0", Repo: "MiohalationM/zteplus-plugin-same", AssetID: 1, Auto: false, Verified: true},
+			{ID: "norpkg", Version: "1.0.0", Repo: "MiohalationM/zteplus-plugin-norpkg", AssetID: 1, Auto: false, Verified: true},
+			{ID: "fail", Version: "1.0.0", Repo: "MiohalationM/zteplus-plugin-fail", AssetID: 1, Auto: false, Verified: true},
+		},
+	}
+	s := &Server{be: be}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		s.handleRPKGCheckUpdates(w, httptest.NewRequest(http.MethodPost, "/api/v1/rpkg/check-updates", nil))
+		done <- w
+	}()
+
+	<-firstStarted
+	// Concurrent second check must be rejected with 409 Conflict (single-flight).
+	w2 := httptest.NewRecorder()
+	s.handleRPKGCheckUpdates(w2, httptest.NewRequest(http.MethodPost, "/api/v1/rpkg/check-updates", nil))
+	if w2.Code != http.StatusConflict {
+		releaseGateOnce.Do(func() { close(gate) })
+		t.Fatalf("concurrent check-updates code=%d want 409", w2.Code)
+	}
+	releaseGateOnce.Do(func() { close(gate) })
+
+	w1 := <-done
+	if w1.Code != http.StatusOK {
+		t.Fatalf("check-updates failed: %d %s", w1.Code, w1.Body.String())
+	}
+	var resp pluginUpdateCheckResp
+	if err := json.Unmarshal(w1.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Checked != 4 || resp.Available != 1 || resp.Failed != 1 || len(resp.Items) != 4 {
+		t.Fatalf("unexpected summary: %+v", resp)
+	}
+	if be.autoCalled.Load() != 0 {
+		t.Fatalf("on-demand check-updates must be read-only and never auto-install (calls=%d)", be.autoCalled.Load())
+	}
+	if got := be.results["ddns"]; got != [2]string{"available", "v1.2.0"} {
+		t.Fatalf("ddns recorded=%v want [available v1.2.0]", got)
+	}
+	if got := be.results["same"]; got != [2]string{"current", "v1.0.0"} {
+		t.Fatalf("same-version recorded=%v want [current v1.0.0]", got)
+	}
+	if got := be.results["norpkg"]; got != [2]string{"current", ""} {
+		t.Fatalf("no-rpkg release recorded=%v want [current ]", got)
+	}
+	if got := be.results["fail"]; got != [2]string{"failed", ""} {
+		t.Fatalf("failed recorded=%v want [failed ]", got)
 	}
 }

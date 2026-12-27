@@ -50,6 +50,7 @@ func makeMarketDemoRPKG(t *testing.T) ([]byte, string) {
 }
 
 func TestMarketOffline(t *testing.T) {
+	disableMarketAPIMirror(t)
 	for _, name := range []string{"user/..", "user/.", "other/path/a", "user/@host", "https://example.test", "foo/bar?x", "foo/bar#x"} {
 		if validRepo(name) {
 			t.Fatal(name)
@@ -237,6 +238,7 @@ func (b *marketGateStubBackend) TryPackageWork() (func(), bool) {
 }
 
 func TestMarketDownloadGateAndFailClosedTmpfs(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 
@@ -333,6 +335,7 @@ func TestMarketDownloadGateAndFailClosedTmpfs(t *testing.T) {
 }
 
 func TestMarketSortAndEnrichedMetadata(t *testing.T) {
+	disableMarketAPIMirror(t)
 	var seen []string
 	longBody := strings.Repeat("更新", 700) // 1400 runes -> must truncate to <= 1200 runes
 	transport := marketTransport(func(req *http.Request) (*http.Response, error) {
@@ -689,6 +692,7 @@ func TestSelectMarketPackage(t *testing.T) {
 }
 
 func TestHandleMarketAutoDispatchReclaimable(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	const free34 = 34 * MiB / 10
 	transport := marketTransport(func(req *http.Request) (*http.Response, error) {
@@ -855,6 +859,7 @@ func TestSelectMarketPackageSharedRuntime(t *testing.T) {
 }
 
 func TestMarketHostInfoPopulatesInstalledRuntimes(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	transport := marketTransport(func(req *http.Request) (*http.Response, error) {
 		body := fmt.Sprintf(`{"tag_name":"v2.1","assets":[
@@ -947,6 +952,7 @@ func TestMarketHostInfoPopulatesInstalledRuntimes(t *testing.T) {
 }
 
 func TestMarketRuntimeOutdated409(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1062,6 +1068,7 @@ func (f *failAfterReadCloser) Read(p []byte) (int, error) {
 func (f *failAfterReadCloser) Close() error { return nil }
 
 func TestMarketErrorClassificationAndSanitizedLogging(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1205,6 +1212,7 @@ func (g *gatedReadCloser) Read(p []byte) (int, error) {
 func (g *gatedReadCloser) Close() error { return nil }
 
 func TestMarketProgressTrackingNonBlocking(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1292,6 +1300,7 @@ func saveMarketKnobs(t *testing.T) {
 	origRetries := marketMaxResumeAttempts
 	origBackoff := marketRetryBackoff
 	origOfficialCDN := marketOfficialCDNBase
+	origAPIMirror := marketAPIMirrorBase
 	origMirrors := marketMirrorPrefixes
 	origMirrorHdr := marketMirrorHeaderTimeout
 	origMirrorIdle := marketMirrorIdleTimeout
@@ -1306,6 +1315,7 @@ func saveMarketKnobs(t *testing.T) {
 		marketMaxResumeAttempts = origRetries
 		marketRetryBackoff = origBackoff
 		marketOfficialCDNBase = origOfficialCDN
+		marketAPIMirrorBase = origAPIMirror
 		marketMirrorPrefixes = origMirrors
 		marketMirrorHeaderTimeout = origMirrorHdr
 		marketMirrorIdleTimeout = origMirrorIdle
@@ -1313,8 +1323,14 @@ func saveMarketKnobs(t *testing.T) {
 	})
 }
 
-func TestMarketSupersedingAndCache(t *testing.T) {
+func disableMarketAPIMirror(t *testing.T) {
+	t.Helper()
 	saveMarketKnobs(t)
+	marketAPIMirrorBase = ""
+}
+
+func TestMarketSupersedingAndCache(t *testing.T) {
+	disableMarketAPIMirror(t)
 	marketCacheTTL = 200 * time.Millisecond
 
 	search1Entered := make(chan struct{})
@@ -1481,6 +1497,7 @@ func TestMarketSupersedingAndCache(t *testing.T) {
 }
 
 func TestMarketReadConcurrentWithDownload(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1598,7 +1615,7 @@ func (s *stallReadCloser) Close() error {
 }
 
 func TestMarketSlowSteadyDownloadAndIdleStall(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1711,7 +1728,7 @@ func TestMarketSlowSteadyDownloadAndIdleStall(t *testing.T) {
 }
 
 func TestMarketRangeIfRangeResume(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -1969,6 +1986,7 @@ func TestMarketRangeIfRangeResume(t *testing.T) {
 }
 
 func TestMarketCancelEndpointAndClientDisconnect(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -2167,7 +2185,7 @@ func withSession(req *http.Request, id string) *http.Request {
 }
 
 func TestMarketOpIDValidationAndCancelBoundary(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -2411,7 +2429,7 @@ func TestMarketOpIDValidationAndCancelBoundary(t *testing.T) {
 }
 
 func TestMarketStrictETagAndAcceptEncoding(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -2542,6 +2560,7 @@ func TestMarketStrictETagAndAcceptEncoding(t *testing.T) {
 }
 
 func TestMarketReadSlotPerSessionAndCap(t *testing.T) {
+	disableMarketAPIMirror(t)
 	// 1. Session B does NOT cancel Session A, while Session A's second request supersedes A's first.
 	a1Entered := make(chan struct{})
 	bEntered := make(chan struct{})
@@ -2807,7 +2826,7 @@ func (s *stubConfigurableMarketTransport) ConfigureMarketTransport(
 }
 
 func TestMarketIncludeRepoTopics(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketCacheTTL = 5 * time.Second
 
 	var repoCalls atomic.Int32
@@ -2967,7 +2986,7 @@ func TestMarketReleaseZeroTotalDownloadsAndIdleWatchSingleClose(t *testing.T) {
 }
 
 func TestMarketEarlyCancelTombstoneAndTerminalDone(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -3108,7 +3127,7 @@ func TestMarketEarlyCancelTombstoneAndTerminalDone(t *testing.T) {
 }
 
 func TestMarketSharedReadCapMixedSearchAndRelease(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketCacheTTL = 0
 
 	entered := make(chan string, 4)
@@ -3203,6 +3222,7 @@ func TestMarketSharedReadCapMixedSearchAndRelease(t *testing.T) {
 }
 
 func TestMarketSessionScopedProgress(t *testing.T) {
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -3302,7 +3322,7 @@ func (e *expireAtEndReadCloser) Read(p []byte) (int, error) {
 func (e *expireAtEndReadCloser) Close() error { return nil }
 
 func TestMarketCeilingExpiryAtFinalReadAndBeforeInstall(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -3368,7 +3388,7 @@ func TestMarketCeilingExpiryAtFinalReadAndBeforeInstall(t *testing.T) {
 }
 
 func TestMarketStrictOWSAndContentRange(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -3447,7 +3467,7 @@ func TestMarketStrictOWSAndContentRange(t *testing.T) {
 }
 
 func TestMarketRepoTopicsKnownDistinction(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketCacheTTL = 5 * time.Second
 
 	var repoCalls atomic.Int32
@@ -3552,7 +3572,7 @@ func (w *writeHookResponseWriter) Write(p []byte) (int, error) {
 }
 
 func TestMarketTerminalFinalizedBeforeHTTPWrite(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -3716,7 +3736,7 @@ func TestMarketAssetMetadataParsingAndMirrorHelpers(t *testing.T) {
 }
 
 func TestMarketDownloadWithMirrorsFallbackAndSHA256(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	marketRetryBackoff = 5 * time.Millisecond
 	marketMirrorHeaderTimeout = 200 * time.Millisecond
 	marketMirrorIdleTimeout = 300 * time.Millisecond
@@ -3854,7 +3874,7 @@ func TestMarketDownloadWithMirrorsFallbackAndSHA256(t *testing.T) {
 }
 
 func TestMarketPubKeyMirrorCacheAndParallel(t *testing.T) {
-	saveMarketKnobs(t)
+	disableMarketAPIMirror(t)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
 	tmpFreeSpace = func(string) (int64, error) { return 64 << 20, nil }
@@ -4116,6 +4136,7 @@ func (b *marketUSBAndBoxStubBackend) RPKGInstallWithOptions(_ context.Context, r
 }
 
 func TestMarketUSBStorageAndBuiltinApplets(t *testing.T) {
+	disableMarketAPIMirror(t)
 	const MiB = int64(1 << 20)
 	origFree := tmpFreeSpace
 	t.Cleanup(func() { tmpFreeSpace = origFree })
@@ -4658,6 +4679,171 @@ func TestMarketOfficialPluginCDNFirstAndFallback(t *testing.T) {
 		}
 		if gotURL != mirror1+commPkg {
 			t.Fatalf("community repo hit %q, want %q", gotURL, mirror1+commPkg)
+		}
+	})
+}
+
+func TestMarketAPIMirrorFirstAndFallback(t *testing.T) {
+	if marketAPIMirrorBase != "https://dl.zteplus.org/market-api" {
+		t.Fatalf("default marketAPIMirrorBase = %q, want https://dl.zteplus.org/market-api", marketAPIMirrorBase)
+	}
+	saveMarketKnobs(t)
+
+	// 1. Allowlist validation: only search, repo meta, and latest release map to mirror.
+	for _, okPath := range []string{
+		"/search/repositories?per_page=24&q=topic%3Azteplus-plugin",
+		"/repos/MiohalationM/zteplus-plugin-ddns",
+		"/repos/MiohalationM/zteplus-plugin-ddns/releases/latest",
+	} {
+		got, ok := marketAPIMirrorURL(okPath)
+		if !ok || got != "https://dl.zteplus.org/market-api"+okPath {
+			t.Fatalf("marketAPIMirrorURL(%q) = (%q,%v)", okPath, got, ok)
+		}
+	}
+	for _, badPath := range []string{
+		"/repos/MiohalationM/zteplus-plugin-ddns/releases/assets/123",
+		"/repos/MiohalationM/zteplus-plugin-ddns/contents/README.md",
+		"/repos/a/../b",
+		"/users/octocat",
+		"/repos/MiohalationM/zteplus-plugin-ddns?foo=1",
+	} {
+		if got, ok := marketAPIMirrorURL(badPath); ok {
+			t.Fatalf("marketAPIMirrorURL(%q) unexpectedly allowed: %q", badPath, got)
+		}
+	}
+
+	// 2. Mirror hit serves search, repo meta, and release directly without touching api.github.com.
+	t.Run("mirror_hit_skips_direct_github", func(t *testing.T) {
+		var hosts []string
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			hosts = append(hosts, req.URL.Host+req.URL.Path)
+			if req.URL.Host != "dl.zteplus.org" {
+				t.Fatalf("expected mirror hit first, got %s", req.URL.String())
+			}
+			switch req.URL.Path {
+			case "/market-api/search/repositories":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"full_name":"MiohalationM/zteplus-plugin-ddns","description":"DDNS","stargazers_count":9,"topics":["zteplus-plugin"]}]}`)), Request: req}, nil
+			case "/market-api/repos/MiohalationM/zteplus-plugin-ddns":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"full_name":"MiohalationM/zteplus-plugin-ddns","stargazers_count":9,"topics":["zteplus-plugin"]}`)), Request: req}, nil
+			case "/market-api/repos/MiohalationM/zteplus-plugin-ddns/releases/latest":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.2.0","assets":[]}`)), Request: req}, nil
+			default:
+				t.Fatalf("unexpected mirror path: %s", req.URL.Path)
+				return nil, nil
+			}
+		})}
+		repos, err := fetchMarketRepos(t.Context(), c, marketQuery{Sort: "stars"}, nil)
+		if err != nil || len(repos) != 1 || repos[0].Name != "MiohalationM/zteplus-plugin-ddns" {
+			t.Fatalf("fetchMarketRepos via mirror failed: repos=%+v err=%v", repos, err)
+		}
+		meta, ok := fetchMarketRepoMeta(t.Context(), c, "MiohalationM/zteplus-plugin-ddns")
+		if !ok || !meta.TopicsKnown || meta.Stars != 9 {
+			t.Fatalf("fetchMarketRepoMeta via mirror failed: meta=%+v ok=%v", meta, ok)
+		}
+		rel, err := fetchMarketRelease(t.Context(), c, "MiohalationM/zteplus-plugin-ddns", nil)
+		if err != nil || rel.Tag != "v1.2.0" {
+			t.Fatalf("fetchMarketRelease via mirror failed: rel=%+v err=%v", rel, err)
+		}
+		if len(hosts) != 3 {
+			t.Fatalf("expected exactly 3 mirror calls, got %v", hosts)
+		}
+	})
+
+	// 3. Mirror 404/502/redirect/error-json/schema-missing/timeout all fall back to api.github.com.
+	fallbackCases := []struct {
+		name string
+		resp func(*http.Request) (*http.Response, error)
+	}{
+		{
+			name: "http_404_before_worker_deploy",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"error":"not_found"}`)), Request: req}, nil
+			},
+		},
+		{
+			name: "http_502",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader(`{"error":"upstream_unavailable"}`)), Request: req}, nil
+			},
+		},
+		{
+			name: "redirect_rejected",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://evil.invalid/api"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			},
+		},
+		{
+			name: "http_200_error_wrapper",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"error":"upstream_unavailable"}`)), Request: req}, nil
+			},
+		},
+		{
+			name: "http_200_captive_portal_html",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`<html>login</html>`)), Request: req}, nil
+			},
+		},
+		{
+			name: "http_200_missing_items_key",
+			resp: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: req}, nil
+			},
+		},
+		{
+			name: "mirror_timeout_falls_back_within_parent_budget",
+			resp: func(req *http.Request) (*http.Response, error) {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			},
+		},
+	}
+	for _, tc := range fallbackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			saveMarketKnobs(t)
+			marketMirrorHeaderTimeout = 40 * time.Millisecond
+			var seen []string
+			c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+				seen = append(seen, req.URL.Host)
+				if req.URL.Host == "dl.zteplus.org" {
+					return tc.resp(req)
+				}
+				if req.URL.Host == "api.github.com" {
+					return &http.Response{
+						StatusCode: 200,
+						Body:       io.NopCloser(strings.NewReader(`{"items":[{"full_name":"someone/demo","description":"ok"}]}`)),
+						Request:    req,
+					}, nil
+				}
+				t.Fatalf("unexpected host %s", req.URL.Host)
+				return nil, nil
+			})}
+			repos, err := fetchMarketRepos(t.Context(), c, marketQuery{}, nil)
+			if err != nil || len(repos) != 1 || repos[0].Name != "someone/demo" {
+				t.Fatalf("fallback failed: repos=%+v err=%v", repos, err)
+			}
+			if strings.Join(seen, ",") != "dl.zteplus.org,api.github.com" {
+				t.Fatalf("seen hosts = %v, want [dl.zteplus.org api.github.com]", seen)
+			}
+		})
+	}
+
+	// 4. Parent cancellation aborts immediately without falling back to api.github.com.
+	t.Run("parent_cancel_skips_fallback", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var directHits atomic.Int32
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" {
+				directHits.Add(1)
+			}
+			cancel()
+			return nil, context.Canceled
+		})}
+		if _, err := fetchMarketRepos(ctx, c, marketQuery{}, nil); err == nil {
+			t.Fatal("expected error on parent cancel")
+		}
+		if directHits.Load() != 0 {
+			t.Fatalf("parent cancel must not fall back to api.github.com (hits=%d)", directHits.Load())
 		}
 	})
 }

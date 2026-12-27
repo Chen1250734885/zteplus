@@ -251,6 +251,7 @@ type Item struct {
 	MarketRepo        string            `json:"market_repo,omitempty"`
 	AutoUpdate        bool              `json:"auto_update,omitempty"`
 	UpdateStatus      string            `json:"update_status,omitempty"`
+	LatestVersion     string            `json:"latest_version,omitempty"`
 	DiskBytes         int64             `json:"disk_bytes,omitempty"`
 	PrevBytes         int64             `json:"prev_bytes,omitempty"`
 	InternalPrevBytes int64             `json:"internal_prev_bytes,omitempty"`
@@ -326,6 +327,7 @@ type MCPStatus struct {
 // UpdateTarget identifies a marketplace-installed plugin eligible for update checks.
 type UpdateTarget struct {
 	ID                    string
+	Version               string
 	Repo                  string
 	AssetID               int64
 	Auto                  bool

@@ -1,9 +1,14 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -257,6 +262,191 @@ func TestWaitForPostRebootFlashReady(t *testing.T) {
 		got, err := waitForPostRebootFlashReady(context.Background(), first, Request{}, deps, nil)
 		if err != nil || got != second || dials != 1 || !first.closed {
 			t.Fatalf("expected closed first + reconnect to second: got=%v dials=%d firstClosed=%v err=%v", got, dials, first.closed, err)
+		}
+	})
+}
+
+type sshPullTestTransport struct {
+	*fakeShell
+	wantPull    bool
+	onRun       func(cmd string, minTimeout time.Duration) (string, string, int, error)
+	uploadCalls []string
+	curlCalls   int
+	maxCurlTO   time.Duration
+}
+
+func (s *sshPullTestTransport) WantsHTTPPull() bool { return s.wantPull }
+
+func (s *sshPullTestTransport) Run(ctx context.Context, cmd string) (string, string, int, error) {
+	return s.RunWithTimeout(ctx, cmd, 0)
+}
+
+func (s *sshPullTestTransport) RunWithTimeout(ctx context.Context, cmd string, minTimeout time.Duration) (string, string, int, error) {
+	if strings.HasPrefix(cmd, "curl ") {
+		s.curlCalls++
+		if minTimeout > s.maxCurlTO {
+			s.maxCurlTO = minTimeout
+		}
+	}
+	if s.onRun != nil {
+		if out, errOut, code, err := s.onRun(cmd, minTimeout); out != "" || errOut != "" || code != 0 || err != nil {
+			return out, errOut, code, err
+		}
+	}
+	return s.fakeShell.Run(ctx, cmd)
+}
+
+func (s *sshPullTestTransport) UploadBytes(ctx context.Context, remote string, data []byte, perm uint32) error {
+	s.uploadCalls = append(s.uploadCalls, remote)
+	return s.fakeShell.UploadBytes(ctx, remote, data, perm)
+}
+
+func TestUploadSSH32TreeHTTPPullFastPathAndFallback(t *testing.T) {
+	largeDropbear := bytes.Repeat([]byte("ELF-DROPBEAR-BIN"), 512) // 8192 B >= 4096 B
+	largeLib := bytes.Repeat([]byte("ELF-LIBC-SHARED!"), 512)      // 8192 B >= 4096 B
+	smallStart := []byte("#!/bin/sh\nexit 0\n")
+	wantDropbearSHA := func(b []byte) string {
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}(largeDropbear)
+	authLine := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test@local"
+
+	t.Run("fast_path_pulls_dropbear_and_verifies_sha256", func(t *testing.T) {
+		origHook := liteEphemeralServerHook
+		liteEphemeralServerHook = makeLoopbackHTTPPullHook(t)
+		defer func() { liteEphemeralServerHook = origHook }()
+
+		tr := &sshPullTestTransport{fakeShell: newFakeShell(), wantPull: true}
+		var pulledBody []byte
+		var committed bool
+		tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+			switch {
+			case strings.HasPrefix(cmd, "curl "):
+				idx := strings.LastIndex(cmd, "'http://")
+				if idx < 0 {
+					return "", "bad url", 2, nil
+				}
+				rawURL := strings.TrimSuffix(cmd[idx+1:], "'")
+				resp, err := http.Get(rawURL)
+				if err != nil {
+					return "", err.Error(), 7, nil
+				}
+				defer resp.Body.Close()
+				pulledBody, err = io.ReadAll(resp.Body)
+				if err != nil {
+					return "", err.Error(), 18, nil
+				}
+				return "", "", 0, nil
+			case strings.Contains(cmd, "sha256sum"):
+				sum := sha256.Sum256(pulledBody)
+				return hex.EncodeToString(sum[:]) + "  /Plugin/ssh32/dropbear.tmp\n", "", 0, nil
+			case strings.Contains(cmd, "chmod 0755") && strings.Contains(cmd, "mv -f"):
+				committed = true
+				return "", "", 0, nil
+			}
+			return "", "", 0, nil
+		}
+
+		ctx := withLiteHTTPPullState(context.Background())
+		uploaded := map[string]bool{}
+		files := []dropbearFile{
+			{Name: "dropbear", Data: largeDropbear},
+			{Name: "start.sh", Data: smallStart},
+		}
+		if err := uploadSSH32TreeTracked(ctx, tr, "192.168.5.1", files, authLine, true, uploaded); err != nil {
+			t.Fatalf("uploadSSH32TreeTracked failed: %v", err)
+		}
+		if tr.curlCalls != 1 || tr.maxCurlTO < liteTelnetCurlTimeout {
+			t.Fatalf("expected 1 curl pull with timeout >= %v, got calls=%d to=%v", liteTelnetCurlTimeout, tr.curlCalls, tr.maxCurlTO)
+		}
+		if !committed || hex.EncodeToString(func() []byte { s := sha256.Sum256(pulledBody); return s[:] }()) != wantDropbearSHA {
+			t.Fatalf("dropbear pull was not verified and committed cleanly (committed=%v len=%d)", committed, len(pulledBody))
+		}
+		for _, path := range tr.uploadCalls {
+			if path == SSH32Dir+"/dropbear" {
+				t.Fatalf("dropbear should have used HTTP pull fast path, not UploadBytes: %v", tr.uploadCalls)
+			}
+		}
+		if !uploaded["dropbear"] || !uploaded["start.sh"] {
+			t.Fatalf("expected uploaded tracking populated: %v", uploaded)
+		}
+	})
+
+	t.Run("curl_blocked_falls_back_to_upload_bytes_and_disables_batch_pull", func(t *testing.T) {
+		origHook := liteEphemeralServerHook
+		liteEphemeralServerHook = makeLoopbackHTTPPullHook(t)
+		defer func() { liteEphemeralServerHook = origHook }()
+
+		tr := &sshPullTestTransport{fakeShell: newFakeShell(), wantPull: true}
+		tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+			if strings.HasPrefix(cmd, "curl ") {
+				return "", "Connection timed out", 28, nil
+			}
+			return "", "", 0, nil
+		}
+
+		ctx := withLiteHTTPPullState(context.Background())
+		files := []dropbearFile{
+			{Name: "dropbear", Data: largeDropbear},
+			{Name: "libc.so", Data: largeLib},
+		}
+		if err := uploadSSH32TreeTracked(ctx, tr, "192.168.5.1", files, authLine, true, nil); err != nil {
+			t.Fatalf("expected seamless fallback to UploadBytes, got: %v", err)
+		}
+		if tr.curlCalls != 1 {
+			t.Fatalf("curl should only be attempted once before disabling batch HTTP pull, got %d", tr.curlCalls)
+		}
+		if !liteHTTPPullDisabled(ctx) {
+			t.Fatal("expected HTTP pull disabled for rest of batch after curl timeout")
+		}
+		if !bytes.Equal(tr.fakeShell.files[SSH32Dir+"/dropbear"], largeDropbear) || !bytes.Equal(tr.fakeShell.files[SSH32Dir+"/libc.so"], largeLib) {
+			t.Fatal("expected both files uploaded via UploadBytes fallback")
+		}
+	})
+
+	t.Run("curl_rc23_enospc_fails_fast_without_fallback", func(t *testing.T) {
+		origHook := liteEphemeralServerHook
+		liteEphemeralServerHook = makeLoopbackHTTPPullHook(t)
+		defer func() { liteEphemeralServerHook = origHook }()
+
+		tr := &sshPullTestTransport{fakeShell: newFakeShell(), wantPull: true}
+		tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+			if strings.HasPrefix(cmd, "curl ") {
+				return "", "curl: (23) Failed writing body: No space left on device", 23, nil
+			}
+			return "", "", 0, nil
+		}
+
+		ctx := withLiteHTTPPullState(context.Background())
+		err := uploadSSH32TreeTracked(ctx, tr, "192.168.5.1", []dropbearFile{{Name: "dropbear", Data: largeDropbear}}, authLine, true, nil)
+		if !errors.Is(err, ErrFlashFloor) {
+			t.Fatalf("expected ErrFlashFloor on curl rc=23 ENOSPC, got %v", err)
+		}
+		if len(tr.uploadCalls) != 0 {
+			t.Fatalf("must not fall back to UploadBytes on disk-full curl rc=23: %v", tr.uploadCalls)
+		}
+	})
+
+	t.Run("retryable_telnet_timeout_propagates", func(t *testing.T) {
+		origHook := liteEphemeralServerHook
+		liteEphemeralServerHook = makeLoopbackHTTPPullHook(t)
+		defer func() { liteEphemeralServerHook = origHook }()
+
+		tr := &sshPullTestTransport{fakeShell: newFakeShell(), wantPull: true}
+		tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+			if strings.HasPrefix(cmd, "curl ") {
+				return "", "", 1, fmt.Errorf("%w after 15s", telnet.ErrTimeout)
+			}
+			return "", "", 0, nil
+		}
+
+		ctx := withLiteHTTPPullState(context.Background())
+		err := uploadSSH32TreeTracked(ctx, tr, "192.168.5.1", []dropbearFile{{Name: "dropbear", Data: largeDropbear}}, authLine, true, nil)
+		if !errors.Is(err, telnet.ErrTimeout) || !isRetryableTelnetError(err) {
+			t.Fatalf("expected retryable telnet timeout, got %v", err)
+		}
+		if !liteHTTPPullDisabled(ctx) {
+			t.Fatal("expected HTTP pull disabled after Telnet timeout during curl")
 		}
 	})
 }

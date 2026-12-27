@@ -194,3 +194,22 @@ export function marketProgress(opts?: { signal?: AbortSignal }): Promise<MarketP
     opts?.signal ? { timeoutMs: 4000, signal: opts.signal } : { timeoutMs: 4000 },
   )
 }
+
+export type PluginUpdateCheckItem = {
+  id: string
+  repo: string
+  current_version?: string
+  latest_version?: string
+  status: string
+}
+
+export type PluginUpdateCheckResult = {
+  checked: number
+  available: number
+  failed: number
+  items: PluginUpdateCheckItem[]
+}
+
+export function checkPluginUpdates(): Promise<PluginUpdateCheckResult> {
+  return api<PluginUpdateCheckResult>('/rpkg/check-updates', 'POST', {}, { timeoutMs: 30_000 })
+}

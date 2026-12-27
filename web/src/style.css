@@ -2830,6 +2830,25 @@ details.card.adv-maint[open] {
   text-underline-offset: 2px;
 }
 .rpkg-meta-btn:hover { color: var(--primary); }
+.rpkg-update-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, transparent);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rpkg-update-pill:hover {
+  border-color: var(--amber);
+  filter: brightness(0.97);
+}
 
 /* Dual-WAN speed controls & per-WAN strip */
 .wan2 { color: #10b981; }

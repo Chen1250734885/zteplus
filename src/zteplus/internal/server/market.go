@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -532,6 +533,7 @@ var (
 	marketMaxResumeAttempts   = 3
 	marketRetryBackoff        = 1 * time.Second
 	marketOfficialCDNBase     = "https://dl.zteplus.org"
+	marketAPIMirrorBase       = "https://dl.zteplus.org/market-api"
 	marketMirrorPrefixes      = []string{"https://edgeone.gh-proxy.org/", "https://gh-proxy.org/", "https://gh-proxy.com/"}
 	marketMirrorHeaderTimeout = 10 * time.Second
 	marketMirrorIdleTimeout   = 20 * time.Second
@@ -1571,7 +1573,129 @@ func marketJSON(ctx context.Context, c *http.Client, path string, out any) error
 	return marketJSONObserved(ctx, c, path, out, nil)
 }
 
+func marketAPIMirrorURL(path string) (string, bool) {
+	rawBase := strings.TrimSpace(marketAPIMirrorBase)
+	if rawBase == "" {
+		return "", false
+	}
+	u, err := url.Parse(rawBase)
+	if err != nil || u.Opaque != "" || u.Scheme != "https" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		strings.Contains(u.Path, "..") {
+		return "", false
+	}
+	if strings.HasPrefix(path, "/search/repositories?") {
+		if strings.ContainsAny(path, "\r\n\\#") {
+			return "", false
+		}
+		return strings.TrimRight(rawBase, "/") + path, true
+	}
+	if strings.HasPrefix(path, "/repos/") {
+		if strings.ContainsAny(path, "?#\r\n\\") {
+			return "", false
+		}
+		rest := strings.TrimPrefix(path, "/repos/")
+		parts := strings.Split(rest, "/")
+		switch len(parts) {
+		case 2:
+			if !validRepo(parts[0] + "/" + parts[1]) {
+				return "", false
+			}
+			return strings.TrimRight(rawBase, "/") + path, true
+		case 4:
+			if parts[2] != "releases" || parts[3] != "latest" || !validRepo(parts[0]+"/"+parts[1]) {
+				return "", false
+			}
+			return strings.TrimRight(rawBase, "/") + path, true
+		}
+	}
+	return "", false
+}
+
+func validMarketMirrorJSON(path string, data []byte) bool {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+		return false
+	}
+	if rawErr, hasErr := obj["error"]; hasErr {
+		trimmed := strings.TrimSpace(string(rawErr))
+		if trimmed != "" && trimmed != "null" && trimmed != `""` && trimmed != "false" {
+			return false
+		}
+	}
+	switch {
+	case strings.HasPrefix(path, "/search/repositories?"):
+		rawItems, ok := obj["items"]
+		return ok && strings.HasPrefix(strings.TrimSpace(string(rawItems)), "[")
+	case strings.HasPrefix(path, "/repos/") && strings.HasSuffix(path, "/releases/latest"):
+		var tag string
+		return json.Unmarshal(obj["tag_name"], &tag) == nil && strings.TrimSpace(tag) != ""
+	case strings.HasPrefix(path, "/repos/"):
+		var fullName string
+		return json.Unmarshal(obj["full_name"], &fullName) == nil && strings.TrimSpace(fullName) != ""
+	default:
+		return false
+	}
+}
+
+func marketJSONViaMirror(ctx context.Context, c *http.Client, mirrorURL, path string, out any) error {
+	mCtx := ctx
+	var cancel context.CancelFunc
+	if marketMirrorHeaderTimeout > 0 {
+		mCtx, cancel = context.WithTimeout(ctx, marketMirrorHeaderTimeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(mCtx, http.MethodGet, mirrorURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "ZTEPlus-Plugins")
+
+	mc := *c
+	mc.Timeout = 0
+	mc.CheckRedirect = func(*http.Request, []*http.Request) error { return marketErr }
+	resp, err := mc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mirror http %d", resp.StatusCode)
+	}
+	const limit = 512 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) == 0 || len(data) > limit {
+		return marketErr
+	}
+	if !validMarketMirrorJSON(path, data) {
+		return marketErr
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		if v := reflect.ValueOf(out); v.Kind() == reflect.Pointer && !v.IsNil() {
+			v.Elem().SetZero()
+		}
+		return marketErr
+	}
+	return nil
+}
+
 func marketJSONObserved(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver) error {
+	if mirrorURL, ok := marketAPIMirrorURL(path); ok {
+		err := marketJSONViaMirror(ctx, c, mirrorURL, path, out)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			obs.recordCause(err)
+			if isMarketTimeoutErr(ctx, err) {
+				return errors.New("连接 GitHub 超时，请检查联网或从本地导入")
+			}
+			return marketErr
+		}
+		// Any non-200, timeout, redirect, network, or malformed-JSON mirror error
+		// transparently falls back to direct api.github.com.
+	}
 	resp, err := marketGetObserved(ctx, c, path, false, obs)
 	if err != nil {
 		return err

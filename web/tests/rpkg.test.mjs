@@ -7,12 +7,12 @@ import {
   allSchemaFields, canInstallMarketPackage, canSwitchToLightVariant, CATEGORY_OWNED_PLUGINS,
   classifyMarketRepo, describeMarketProgress,
   describeUploadProgress, devicePluginBadges, formatCpuAffinity, formatDynamicPorts, formatHookLabel,
-  formatPackageOptionLabel, formatTransferBytes, hasNetworkHook, isOfficialMarketRepo,
+  formatPackageOptionLabel, formatTransferBytes, hasNetworkHook, hasPluginUpdate, isOfficialMarketRepo,
   isSpaceShortageError,
   MARKET_CATEGORIES, marketCategoryLabel, marketHardwareTags, marketHotScore,
   marketPackageHint, marketReleasePageUrl, marketVariantLabel, MAX_INTERNAL_PACKAGE_BYTES,
   MAX_USB_PACKAGE_BYTES, menuPlacements,
-  mergeMarketProgress, mergeReleaseStats, newMarketOpId,
+  mergeMarketProgress, mergeReleaseStats, newMarketOpId, normalizePluginVersion,
   OFFICIAL_RUNTIME_ID, OFFICIAL_RUNTIME_REPO,
   parseMarketRepoInput, parseRuntimeOutdatedError, pickRecommendedPackage, recommendedStorageTarget,
   reconcileAmbiguousInstallError, resolveSmartInstallPlan, resolveUSBShareInfo,
@@ -1932,6 +1932,7 @@ async function loadPluginsHarness() {
         contents: `
           export const applyBackupPluginRecipe = (...args) => globalThis.__pluginsApi.applyBackupPluginRecipe?.(...args)
           export const bindUSBVolume = (...args) => globalThis.__pluginsApi.bindUSBVolume?.(...args)
+          export const checkPluginUpdates = (...args) => globalThis.__pluginsApi.checkPluginUpdates?.(...args)
           export const clearBackupPluginRecipes = (...args) => globalThis.__pluginsApi.clearBackupPluginRecipes?.(...args)
           export const configurePlugin = (...args) => globalThis.__pluginsApi.configurePlugin?.(...args)
           export const deletePluginIcon = (...args) => globalThis.__pluginsApi.deletePluginIcon?.(...args)
@@ -3515,7 +3516,7 @@ test('H7: ImportModal preserves install_only choice when retrying after space cl
           }))
           build.onLoad({ filter: /^\.\/rpkg-api$/, namespace: 'stub' }, () => ({
             contents: `
-              export const applyBackupPluginRecipe = () => {}, bindUSBVolume = () => {}, clearBackupPluginRecipes = () => {}, configurePlugin = () => {}, deletePluginIcon = () => {}, ejectUSBVolume = () => {}, fetchPluginConfig = () => {}, fetchPluginLogs = () => {}, runCustomAction = () => {}, unbindUSBVolume = () => {}, uploadPluginIcon = () => {}
+              export const applyBackupPluginRecipe = () => {}, bindUSBVolume = () => {}, checkPluginUpdates = () => {}, clearBackupPluginRecipes = () => {}, configurePlugin = () => {}, deletePluginIcon = () => {}, ejectUSBVolume = () => {}, fetchPluginConfig = () => {}, fetchPluginLogs = () => {}, runCustomAction = () => {}, unbindUSBVolume = () => {}, uploadPluginIcon = () => {}
               export const inspectPackage = (...args) => globalThis.__h7Api.inspectPackage(...args)
               export const installPackage = (...args) => globalThis.__h7Api.installPackage(...args)
               export const pluginControl = (...args) => globalThis.__h7Api.pluginControl(...args)
@@ -3919,4 +3920,61 @@ test('USB log PUT survives a failed refresh and blocks stale sibling writes unti
     runner.unmount()
     ;[globalThis.__pmHarness, globalThis.__pluginsApi, globalThis.fetch, globalThis.window] = before
   }
+})
+
+test('hasPluginUpdate detects available/manual market updates and suppresses same-version or non-market items', () => {
+  assert.equal(normalizePluginVersion(' v1.2.3 '), '1.2.3')
+  assert.equal(normalizePluginVersion('V2.0.0'), '2.0.0')
+  assert.equal(
+    hasPluginUpdate({
+      market_repo: 'MiohalationM/zteplus-plugin-ddns',
+      update_status: 'available',
+      latest_version: 'v1.3.0',
+      manifest: { version: '1.2.0' },
+    }),
+    true,
+  )
+  assert.equal(
+    hasPluginUpdate({
+      market_repo: 'MiohalationM/zteplus-plugin-ddns',
+      update_status: 'manual',
+      latest_version: 'v1.3.0',
+      manifest: { version: '1.2.0' },
+    }),
+    true,
+  )
+  // Same version after stripping leading "v" must NOT falsely show update badge.
+  assert.equal(
+    hasPluginUpdate({
+      market_repo: 'MiohalationM/zteplus-plugin-ddns',
+      update_status: 'available',
+      latest_version: 'v1.2.0',
+      manifest: { version: '1.2.0' },
+    }),
+    false,
+  )
+  // Current, failed, updated, empty, or local (no market_repo) plugins must NOT show update badge.
+  for (const status of ['current', 'failed', 'updated', '', undefined]) {
+    assert.equal(
+      hasPluginUpdate({
+        market_repo: 'MiohalationM/zteplus-plugin-ddns',
+        update_status: status,
+        latest_version: 'v1.3.0',
+        manifest: { version: '1.2.0' },
+      }),
+      false,
+    )
+  }
+  assert.equal(
+    hasPluginUpdate({
+      update_status: 'available',
+      latest_version: 'v1.3.0',
+      manifest: { version: '1.2.0' },
+    }),
+    false,
+  )
+
+  const pluginsSrc = readFileSync(new URL('../src/plugins.tsx', import.meta.url), 'utf8')
+  assert.ok(pluginsSrc.includes('checkPluginUpdates'), 'PluginsPage should wire on-demand checkPluginUpdates')
+  assert.ok(pluginsSrc.includes('rpkg-update-pill'), 'PluginCard should render clickable update pill')
 })

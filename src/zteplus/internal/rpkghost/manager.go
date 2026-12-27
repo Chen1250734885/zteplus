@@ -123,6 +123,7 @@ type managedPlugin struct {
 	healthProbing   bool
 	runtimeSummary  *RuntimeSummary
 	updateStatus    string
+	latestVersion   string
 	etag            string
 	notifyToken     string
 }
@@ -1075,6 +1076,7 @@ func (m *Manager) itemLocked(p *managedPlugin) Item {
 		MarketRepo:        rec.MarketRepo,
 		AutoUpdate:        rec.AutoUpdate,
 		UpdateStatus:      p.updateStatus,
+		LatestVersion:     p.latestVersion,
 		DiskBytes:         diskBytes,
 		PrevBytes:         prevBytes,
 		InternalPrevBytes: internalPrevBytes,
@@ -3508,6 +3510,7 @@ func (m *Manager) rollbackLocked(ctx context.Context, p *managedPlugin, clearAut
 	}
 	staged := *p
 	staged.rec, staged.schema, staged.values, staged.etag, staged.usbQuarantined, staged.entryXZDigest = &rec, prevSchema, vals, newNonce(), false, ""
+	staged.updateStatus, staged.latestVersion = "", ""
 	if err = m.switchVersionLocked(&staged, "", "", true, false); err != nil {
 		return err
 	}
@@ -4906,6 +4909,7 @@ func (m *Manager) UpdateTargets() []UpdateTarget {
 		diskBytes, _, _ := m.storageBytesLocked(p.rec)
 		out = append(out, UpdateTarget{
 			ID:                    id,
+			Version:               p.rec.Manifest.Version,
 			Repo:                  p.rec.MarketRepo,
 			AssetID:               p.rec.MarketAssetID,
 			Auto:                  p.rec.AutoUpdate && p.rec.trustedMarket(),
@@ -4927,10 +4931,21 @@ func (m *Manager) UpdateTargets() []UpdateTarget {
 
 // UpdateStatus records the latest in-RAM marketplace update check status.
 func (m *Manager) UpdateStatus(t UpdateTarget, status string) {
+	m.SetUpdateResult(t, status, "")
+}
+
+// SetUpdateResult records the latest in-RAM marketplace update check status
+// along with the remote release version when an update is available.
+func (m *Manager) SetUpdateResult(t UpdateTarget, status, latestVersion string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p := m.plugins[t.ID]; p != nil {
 		p.updateStatus = status
+		if status == "available" || status == "manual" {
+			p.latestVersion = strings.TrimSpace(latestVersion)
+		} else {
+			p.latestVersion = ""
+		}
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -624,11 +626,11 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 			return nil, err
 		}
 
-		Emit(emit, StepUpload, TotalSteps, "正在上传 dropbear 运行时", "首次通过 Telnet 传输约需 15-30 秒", LevelInfo, 45)
+		Emit(emit, StepUpload, TotalSteps, "正在上传 dropbear 运行时", "优先通过局域网拉取，受限时自动回退 Telnet 传输", LevelInfo, 45)
 		deployCtx := withLiteHTTPPullState(ctx)
 		uploadedFiles := map[string]bool{}
 		deploySSH32 := func() error {
-			if err := uploadSSH32TreeTracked(deployCtx, write, dropbear, authorizedLine, opts.ReplaceAllKeys, uploadedFiles); err != nil {
+			if err := uploadSSH32TreeTracked(deployCtx, write, req.HostOrDefault(), dropbear, authorizedLine, opts.ReplaceAllKeys, uploadedFiles); err != nil {
 				return err
 			}
 			return startup.deploy(deployCtx, write, req.HostOrDefault())
@@ -1694,12 +1696,108 @@ func readDropbearHostKeyFingerprint(ctx context.Context, tr Transport) (string, 
 	return "", fmt.Errorf("no parseable host public key in dropbearkey output")
 }
 
-// uploadSSH32Tree deploys the dynamic Dropbear runtime.
-func uploadSSH32Tree(ctx context.Context, tr Transport, files []dropbearFile, authorizedLine string, replaceAllKeys bool) error {
-	return uploadSSH32TreeTracked(ctx, tr, files, authorizedLine, replaceAllKeys, nil)
+const ssh32HTTPPullMinBytes = 4096
+
+func wantsSSH32HTTPPull(tr Transport) bool {
+	if _, isTelnet := tr.(*telnet.Client); isTelnet {
+		return true
+	}
+	if p, ok := tr.(interface{ WantsHTTPPull() bool }); ok {
+		return p.WantsHTTPPull()
+	}
+	return false
 }
 
-func uploadSSH32TreeTracked(ctx context.Context, tr Transport, files []dropbearFile, authorizedLine string, replaceAllKeys bool, uploadedFiles map[string]bool) error {
+// trySSH32HTTPPull attempts a fast one-shot LAN HTTP pull via curl for large
+// Dropbear runtime binaries over Telnet (cutting mobile upload from 30-120s
+// down to <1s). Returns (true, nil) only after SHA-256 verification, chmod,
+// and atomic rename succeed; returns (false, nil) on non-fatal pull/verify
+// unavailability so the caller falls back transparently to tr.UploadBytes.
+func trySSH32HTTPPull(ctx context.Context, tr Transport, host, remote string, data []byte, perm uint32) (bool, error) {
+	if len(data) < ssh32HTTPPullMinBytes || !wantsSSH32HTTPPull(tr) || liteHTTPPullDisabled(ctx) {
+		return false, nil
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || liteEphemeralServerHook == nil {
+		return false, nil
+	}
+	url, closeFn, srvErr := liteEphemeralServerHook(host, data)
+	if srvErr != nil || url == "" {
+		return false, nil
+	}
+	tmp := remote + ".tmp"
+	cleanupTmp := func() error {
+		_, _, _, rmErr := tr.Run(ctx, "rm -f "+shellQuote(tmp))
+		return rmErr
+	}
+
+	curlCmd := fmt.Sprintf("curl -sS --connect-timeout %d --max-time %d -o %s %s",
+		liteCurlConnectSeconds, liteCurlMaxSeconds, shellQuote(tmp), shellQuote(url))
+	curlOut, curlErrOut, curlCode, curlErr := runWithMinTimeout(ctx, tr, curlCmd, liteTelnetCurlTimeout)
+	if closeFn != nil {
+		closeFn()
+	}
+	if curlErr != nil {
+		disableLiteHTTPPull(ctx)
+		return false, curlErr
+	}
+	if curlCode != 0 {
+		if curlCode == 23 && isRemoteDiskWriteError(curlOut, curlErrOut) {
+			if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+				return false, rmErr
+			}
+			if isRemoteNoSpaceError(curlOut, curlErrOut) {
+				return false, fmt.Errorf("%w: 写入远端文件 %s 失败（curl rc=%d%s）", ErrFlashFloor, tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+			}
+			return false, fmt.Errorf("workflow: 写入远端文件 %s 失败（curl rc=%d%s）", tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+		}
+		disableLiteHTTPPull(ctx)
+		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+			return false, rmErr
+		}
+		return false, nil
+	}
+
+	sum := sha256.Sum256(data)
+	wantSHA := hex.EncodeToString(sum[:])
+	shaCmd := fmt.Sprintf("(%s sha256sum %s 2>/dev/null || sha256sum %s 2>/dev/null)", BusyBox, shellQuote(tmp), shellQuote(tmp))
+	shaOut, _, shaCode, shaErr := runWithMinTimeout(ctx, tr, shaCmd, liteTelnetWriteTimeout)
+	if shaErr != nil {
+		disableLiteHTTPPull(ctx)
+		return false, shaErr
+	}
+	fields := strings.Fields(lastNonEmptyLineLite(shaOut))
+	if shaCode != 0 || len(fields) == 0 || !strings.EqualFold(fields[0], wantSHA) {
+		disableLiteHTTPPull(ctx)
+		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+			return false, rmErr
+		}
+		return false, nil
+	}
+
+	commitCmd := fmt.Sprintf("chmod %04o %s && mv -f %s %s", perm&0o7777, shellQuote(tmp), shellQuote(tmp), shellQuote(remote))
+	commitOut, commitErrOut, commitCode, commitErr := runWithMinTimeout(ctx, tr, commitCmd, liteTelnetWriteTimeout)
+	if commitErr != nil {
+		return false, commitErr
+	}
+	if commitCode != 0 {
+		if rmErr := cleanupTmp(); isRetryableTelnetError(rmErr) {
+			return false, rmErr
+		}
+		if isRemoteNoSpaceError(commitOut, commitErrOut) {
+			return false, fmt.Errorf("%w: 写入 %s 失败（rc=%d%s）", ErrFlashFloor, remote, commitCode, remoteErrDetail(commitOut, commitErrOut))
+		}
+		return false, fmt.Errorf("workflow: 提交 %s 失败（rc=%d%s）", remote, commitCode, remoteErrDetail(commitOut, commitErrOut))
+	}
+	return true, nil
+}
+
+// uploadSSH32Tree deploys the dynamic Dropbear runtime.
+func uploadSSH32Tree(ctx context.Context, tr Transport, files []dropbearFile, authorizedLine string, replaceAllKeys bool) error {
+	return uploadSSH32TreeTracked(ctx, tr, "", files, authorizedLine, replaceAllKeys, nil)
+}
+
+func uploadSSH32TreeTracked(ctx context.Context, tr Transport, host string, files []dropbearFile, authorizedLine string, replaceAllKeys bool, uploadedFiles map[string]bool) error {
 	authPath := SSH32Dir + "/dbd/authorized_keys"
 	var authData []byte
 	if replaceAllKeys {
@@ -1730,8 +1828,14 @@ func uploadSSH32TreeTracked(ctx context.Context, tr Transport, files []dropbearF
 			perm = 0o755
 		}
 		remote := SSH32Dir + "/" + f.Name
-		if err := tr.UploadBytes(ctx, remote, f.Data, perm); err != nil {
-			return fmt.Errorf("workflow: 上传 %s 失败: %w", remote, err)
+		pulled, pullErr := trySSH32HTTPPull(ctx, tr, host, remote, f.Data, perm)
+		if pullErr != nil {
+			return fmt.Errorf("workflow: 上传 %s 失败: %w", remote, pullErr)
+		}
+		if !pulled {
+			if err := tr.UploadBytes(ctx, remote, f.Data, perm); err != nil {
+				return fmt.Errorf("workflow: 上传 %s 失败: %w", remote, err)
+			}
 		}
 		if uploadedFiles != nil {
 			uploadedFiles[f.Name] = true

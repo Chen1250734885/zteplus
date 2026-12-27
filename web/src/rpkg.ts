@@ -199,6 +199,7 @@ export type PluginItem = {
   market_repo?: string
   auto_update?: boolean
   update_status?: string
+  latest_version?: string
   rollback_available: boolean
   previous_version?: string
   installed_at?: string
@@ -237,6 +238,21 @@ export type ConfigPatch = {
   mcp_enabled?: boolean
   auto_update?: boolean
   restart?: boolean
+}
+
+export function normalizePluginVersion(v?: string): string {
+  return (v ?? '').trim().replace(/^v/i, '')
+}
+
+export function hasPluginUpdate(
+  item: Pick<PluginItem, 'update_status' | 'latest_version' | 'market_repo' | 'manifest'>,
+): boolean {
+  if (!item.market_repo) return false
+  if (item.update_status !== 'available' && item.update_status !== 'manual') return false
+  const cur = normalizePluginVersion(item.manifest?.version)
+  const lat = normalizePluginVersion(item.latest_version)
+  if (cur && lat && cur === lat) return false
+  return true
 }
 
 export function sigLabel(status: string): string {

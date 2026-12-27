@@ -8,14 +8,14 @@ import type { Device, HardwareProfile, USBInfo } from './model'
 import { Marketplace, ReleaseModal } from './plugin-market'
 import {
   allSchemaFields, canSwitchToLightVariant, describeUploadProgress, formatCpuAffinity, formatDynamicPorts,
-  hasNetworkHook, isSpaceShortageError, mergeReleaseStats, OFFICIAL_RUNTIME_ID, parseRuntimeOutdatedError,
+  hasNetworkHook, hasPluginUpdate, isSpaceShortageError, mergeReleaseStats, OFFICIAL_RUNTIME_ID, parseRuntimeOutdatedError,
   recommendedStorageTarget, resolveUSBShareInfo, sigLabel,
   type ActionResult, type BackupPluginRecipe, type MarketRelease, type MarketReleaseStat, type NetworkScope,
   type PluginInventory, type PluginItem, type RpkgReport, type RuntimeOutdatedInfo, type StorageTarget,
   type UIField, type USBStorageStatus,
 } from './rpkg'
 import {
-  applyBackupPluginRecipe, bindUSBVolume, clearBackupPluginRecipes, configurePlugin, deletePluginIcon,
+  applyBackupPluginRecipe, bindUSBVolume, checkPluginUpdates, clearBackupPluginRecipes, configurePlugin, deletePluginIcon,
   ejectUSBVolume, fetchPluginConfig, fetchPluginLogs, inspectPackage, installPackage,
   pluginControl, runCustomAction, unbindUSBVolume, uploadPluginIcon, type UploadProgress,
 } from './rpkg-api'
@@ -1258,6 +1258,12 @@ export function PluginCard({
     })
   }
 
+  const updateAvailable = hasPluginUpdate(item)
+  const latestTag = item.latest_version?.trim()
+  const updateLabel = latestTag
+    ? `有更新 ${/^v/i.test(latestTag) ? latestTag : `v${latestTag}`}`
+    : '有新版本'
+
   return (
     <section class={`card rpkg rpkg-card ${menuOpen ? 'menu-open' : ''}`}>
       <div class="rpkg-card-head">
@@ -1266,6 +1272,16 @@ export function PluginCard({
           <div class="rpkg-title-row">
             <h2 class="rpkg-title">{m.name}</h2>
             <span class="rpkg-ver">v{m.version}</span>
+            {updateAvailable && item.market_repo && (
+              <button
+                type="button"
+                class="rpkg-update-pill"
+                title={latestTag ? `发现新版本 ${latestTag}，点击查看更新` : '发现新版本，点击查看更新'}
+                onClick={() => onOpenDialog({ kind: 'market-release', repo: item.market_repo! })}
+              >
+                {updateLabel}
+              </button>
+            )}
           </div>
         </div>
         <Badge tone={stateTone}>{stateLabel}</Badge>
@@ -1789,6 +1805,7 @@ export default function PluginsPage() {
   const sysInfo = useRemote<{ hardware?: HardwareProfile }>('/system/info', 0)
   const uiAction = useAction()
   const recipeAction = useAction()
+  const checkUpdateAction = useAction()
   const [recipeBusyId, setRecipeBusyId] = useState('')
   const refreshAll = async () => {
     await Promise.all([source.reload(), reloadConsole(), usbSource.reload(), recipesSource.reload()])
@@ -1812,8 +1829,26 @@ export default function PluginsPage() {
   const pageDragDepth = useRef(0)
   const inv = source.data
   const items = inv?.items ?? []
+  const updatableCount = items.filter(hasPluginUpdate).length
+  const hasMarketPlugins = items.some((i) => !!i.market_repo)
   const boxItem = items.find((i) => i.id === OFFICIAL_RUNTIME_ID)
   const hasBoxInstalled = !!boxItem
+
+  function handleCheckUpdates() {
+    void checkUpdateAction.run(async () => {
+      const res = await checkPluginUpdates()
+      await source.reload()
+      if (res.available > 0) {
+        notify(`发现 ${res.available} 个插件有新版本`)
+      } else if (res.failed > 0 && res.failed >= res.checked) {
+        notify('检查插件更新失败，请检查联网后重试', 'warn')
+      } else if (res.failed > 0) {
+        notify(`已检查 ${res.checked - res.failed} 个插件（${res.failed} 个失败），暂无新版本`, 'warn')
+      } else {
+        notify('所有已安装插件均为最新版本')
+      }
+    })
+  }
 
   function handlePluginRemoved(removed: PluginItem) {
     if (removed.id === OFFICIAL_RUNTIME_ID) {
@@ -1996,6 +2031,7 @@ export default function PluginsPage() {
             onClick={() => setView('installed')}
           >
             {inv ? `已安装 (${items.length})` : '已安装'}
+            {updatableCount > 0 && <Badge tone="amber">{updatableCount} 可更新</Badge>}
           </button>
           <button
             type="button"
@@ -2007,6 +2043,15 @@ export default function PluginsPage() {
         </div>
 
         <div class="rpkg-topbar-actions">
+          {view === 'installed' && hasMarketPlugins && (
+            <Button
+              icon={<RefreshCw />}
+              busy={checkUpdateAction.busy}
+              onClick={handleCheckUpdates}
+            >
+              检查更新
+            </Button>
+          )}
           {showUSBButton && (
             <Button icon={<HardDrive />} onClick={() => setDialog({ kind: 'usb' })}>
               USB 存储
@@ -2028,6 +2073,9 @@ export default function PluginsPage() {
       )}
       {view === 'installed' && !!inv?.quarantined && (
         <div class="hint amber rpkg-slim-hint"><small>已自动隔离 {inv.quarantined} 条异常记录。</small></div>
+      )}
+      {view === 'installed' && checkUpdateAction.error && (
+        <Failure error={checkUpdateAction.error} />
       )}
 
       {view === 'installed' ? (
