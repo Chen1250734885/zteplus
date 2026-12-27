@@ -18,42 +18,51 @@ const (
 
 // Stock firmware publishes bits transferred during its last refresh, even
 // though the fields are named *_bps. Each port refreshes independently.
+type portSample struct {
+	sum, base netCounters
+	epoch     uint64 // first poll of this uninterrupted series, zero when invalid
+}
+
+func (p portSample) estimate() netCounters {
+	return netCounters{Rx: p.sum.Rx - p.base.Rx, Tx: p.sum.Tx - p.base.Tx}
+}
+
 type portWindow struct {
-	last, sum      netCounters
-	since, changed time.Time
-	base           netCounters
-	anchor         time.Time
-	stuckZero      bool
+	portSample
+	last               netCounters
+	changed, skipUntil time.Duration
+	stuckZero          bool
 }
 
 type portCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	ports [9]portWindow
+	mu     sync.Mutex
+	origin time.Time // one monotonic reference for all ports
+	at     time.Duration
+	seq    uint64
+	ports  [9]portWindow
 }
 
 // In between hardware reads, pending is an estimate for display only.
 // The next pair of actual counters replaces it, never adding it twice.
 type wanCache struct {
-	live    portWindow
+	live    portSample
 	checked time.Time
 	pending netCounters
 }
 
-func (w wanCache) continuous(prev wanCache) bool {
-	return !w.live.since.IsZero() && w.live.since == prev.live.since
+func (w *wanCache) continuous(prev *wanCache) bool {
+	return w.live.epoch != 0 && w.live.epoch == prev.live.epoch
 }
 
 func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, wanCache, bool) {
 	s := m.Switch
 	p, _ := s.cached(s.wan, now)
 	w := wanCache{live: p}
-	prev := m.cache
+	prev := &m.cache
 	continuous := m.lastHardware && m.wanIface == iface && w.continuous(prev)
 	if continuous && now.Truncate(switchCheck).Equal(prev.checked.Truncate(switchCheck)) {
 		w.checked = prev.checked
-		w.pending.Rx = p.sum.Rx - p.base.Rx
-		w.pending.Tx = p.sum.Tx - p.base.Tx
+		w.pending = p.estimate()
 		return m.lastNet[iface], w, true
 	}
 	m.mu.Unlock()
@@ -66,8 +75,9 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 		// Close this interval with the observed bytes. Differencing the
 		// next hardware read against this estimate reconciles the gap.
 		actual = m.lastNet[iface]
-		actual.Rx += p.sum.Rx - p.base.Rx
-		actual.Tx += p.sum.Tx - p.base.Tx
+		observed := p.estimate()
+		actual.Rx += observed.Rx
+		actual.Tx += observed.Tx
 	}
 	w.checked = m.now()
 	if c := s.cache; c != nil {
@@ -77,14 +87,14 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 			// An idle port can legitimately repeat zero forever. Only
 			// distrust it when a whole unchanged interval contradicts
 			// actual traffic, and only until the next firmware update.
-			if continuous && p.last == (netCounters{}) && !p.changed.After(prev.checked) &&
-				wan.changed == p.changed && actual != m.lastNet[iface] {
+			if continuous && wan.epoch == p.epoch && wan.last == (netCounters{}) &&
+				wan.changed <= prev.checked.Sub(c.origin) && actual != m.lastNet[iface] {
 				wan.stuckZero = true
-				w.live = portWindow{}
+				w.live = portSample{}
 			}
-			wan.base, wan.anchor = wan.sum, w.checked
-		} else if wan.since == p.since {
-			wan.base, wan.anchor = p.sum, time.Time{}
+			wan.base, wan.skipUntil = wan.sum, w.checked.Sub(c.origin)+4*portPoll
+		} else if wan.epoch == p.epoch {
+			wan.base, wan.skipUntil = p.sum, 0
 		}
 		c.mu.Unlock()
 	}
@@ -92,56 +102,53 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 }
 
 func parsePortSpeed(line []byte) (byte, netCounters, bool) {
-	const (
-		havePort = 1 << iota
-		haveRX
-		haveTX
-	)
-	var port byte
-	var flags byte
-	var n netCounters
-	for field := range bytes.FieldsSeq(line) {
-		if flags == 0 {
-			idx, ok := ethIndex(string(field))
-			if !ok {
-				break
-			}
-			port, flags = idx, havePort
+	// The firmware can reorder the two counters and append max_* fields.
+	line = bytes.TrimSpace(line)
+	if len(line) < 5 || (line[4] != ' ' && line[4] != '\t') {
+		return 0, netCounters{}, false
+	}
+	port, ok := ethIndex(string(line[:4]))
+	if !ok {
+		return 0, netCounters{}, false
+	}
+	var rx, tx []byte
+	for field := range bytes.FieldsSeq(line[4:]) {
+		const keyLen = len("rx_bps:")
+		if len(field) < keyLen {
 			continue
 		}
-		k, v, ok := bytes.Cut(field, []byte(":"))
-		if !ok || (string(k) != "rx_bps" && string(k) != "tx_bps") {
-			continue
-		}
-		bits, err := strconv.ParseUint(string(v), 10, 63)
-		if err != nil || bits%8 != 0 {
-			return 0, netCounters{}, false
-		}
-		if string(k) == "rx_bps" {
-			if flags&haveRX != 0 {
+		switch string(field[:keyLen]) {
+		case "rx_bps:":
+			if rx != nil {
 				return 0, netCounters{}, false
 			}
-			n.Rx = bits / 8
-			flags |= haveRX
-		} else {
-			if flags&haveTX != 0 {
+			rx = field[keyLen:]
+		case "tx_bps:":
+			if tx != nil {
 				return 0, netCounters{}, false
 			}
-			n.Tx = bits / 8
-			flags |= haveTX
+			tx = field[keyLen:]
 		}
 	}
-	return port, n, flags == havePort|haveRX|haveTX
+	rxBits, errRx := strconv.ParseUint(string(rx), 10, 63)
+	txBits, errTx := strconv.ParseUint(string(tx), 10, 63)
+	return port, netCounters{Rx: rxBits / 8, Tx: txBits / 8}, errRx == nil && errTx == nil && rxBits%8 == 0 && txBits%8 == 0
 }
 
 func (c *portCache) poll(r ProcReader, now time.Time) bool {
 	raw, err := r.ReadFile(portSpeedPath)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil || now.Before(c.at) || now.Sub(c.at) > 3*portPoll {
+	if c.seq == 0 {
+		c.origin = now
+	}
+	stamp := now.Sub(c.origin)
+	if err != nil || stamp < c.at || stamp-c.at > 3*portPoll {
+		c.origin, stamp = now, 0
 		c.ports = [9]portWindow{}
 	}
-	c.at = now
+	c.at = stamp
+	c.seq++
 	var seen uint16
 	if err == nil {
 		for line := range bytes.Lines(raw) {
@@ -155,25 +162,25 @@ func (c *portCache) poll(r ProcReader, now time.Time) bool {
 			}
 			seen |= 1 << n
 			p := &c.ports[n]
-			if p.since.IsZero() || (p.last != delta && p.stalled(now)) {
-				// The first snapshot may predate the start of observation.
-				*p = portWindow{since: now}
-			} else if p.last == delta {
+			if p.epoch != 0 && p.last == delta {
 				continue
+			}
+			if p.epoch == 0 || p.stalled(stamp) {
+				// The first snapshot may predate the start of observation.
+				*p = portWindow{}
+				p.epoch = c.seq
 			} else {
 				p.sum.Rx += delta.Rx
 				p.sum.Tx += delta.Tx
 				// The first interval can overlap the hardware anchor. Use
 				// it for live rates only. After a long idle the interval
 				// starts entirely after the anchor.
-				if !p.anchor.IsZero() {
-					if now.Sub(p.anchor) < 4*portPoll {
-						p.base = p.sum
-					}
-					p.anchor = time.Time{}
+				if stamp < p.skipUntil {
+					p.base = p.sum
+					p.skipUntil = 0
 				}
 			}
-			p.last, p.changed = delta, now
+			p.last, p.changed = delta, stamp
 		}
 	}
 	for i := range c.ports {
@@ -184,35 +191,36 @@ func (c *portCache) poll(r ProcReader, now time.Time) bool {
 	return seen != 0
 }
 
-func (p portWindow) stalled(now time.Time) bool {
-	return p.stuckZero || p.last != (netCounters{}) && now.Sub(p.changed) >= 4*portPoll
+func (p *portWindow) stalled(stamp time.Duration) bool {
+	return p.stuckZero || p.last != (netCounters{}) && stamp-p.changed >= 4*portPoll
 }
 
-func (s *SwitchStats) cached(iface string, now time.Time) (portWindow, bool) {
+func (s *SwitchStats) cached(iface string, now time.Time) (portSample, bool) {
 	if s == nil || s.cache == nil {
-		return portWindow{}, false
+		return portSample{}, false
 	}
 	n, ok := ethIndex(iface)
 	if !ok {
-		return portWindow{}, false
+		return portSample{}, false
 	}
 	c := s.cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p := c.ports[n]
+	p := &c.ports[n]
+	stamp := now.Sub(c.origin)
 	// Repeated zero is normal on an idle link. A frozen non-zero report
 	// must not keep displaying traffic after the firmware stops updating.
-	if p.since.IsZero() || now.Sub(c.at) > 3*portPoll || p.stalled(now) {
-		return portWindow{}, false
+	if p.epoch == 0 || stamp-c.at > 3*portPoll || p.stalled(stamp) {
+		return portSample{}, false
 	}
-	return p, true
+	return p.portSample, true
 }
 
 // The driver uses single_open. Rewinding the same descriptor refreshes all
 // ports without allocating a new file and byte slice every half second.
 type portFile struct {
 	f   *os.File
-	buf [2048]byte // Nine ethN rows, including peak fields.
+	buf [9 * 128]byte // Each port has four uint64 fields including the peaks.
 }
 
 func (r *portFile) close() {

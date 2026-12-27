@@ -81,6 +81,9 @@ func TestPortSpeedParser(t *testing.T) {
 		"eth2 rx_bps:-8 tx_bps:8",
 		"eth3 rx_bps:8 tx_bps:18446744073709551616",
 		"eth3 rx_bps:8 rx_bps:16 tx_bps:24",
+		"eth0 rx_bps:8 tx_bps: tx_bps:24",
+		"eth2 rx_bps:32 tx_bps:16 tx_bps:24",
+		"eth0 rx_bps:16 max_tx_bps:40",
 		"eth9 rx_bps:0 tx_bps:0",
 		"eth3.1 rx_bps:0 tx_bps:0",
 	} {
@@ -91,6 +94,28 @@ func TestPortSpeedParser(t *testing.T) {
 	n, got, ok := parsePortSpeed([]byte("  eth4\tmax_tx_bps:111 tx_bps:0 rx_bps:10000000000  max_rx_bps:1\n"))
 	if !ok || n != 4 || got.Rx != 1250000000 || got.Tx != 0 {
 		t.Fatalf("10G row: %d %+v %v", n, got, ok)
+	}
+}
+
+func TestPortSpeedWindowRestart(t *testing.T) {
+	p := newPortFixture(time.Unix(180, 0))
+	s := p.mon.Switch
+	first, ok := s.cached("eth0", p.at)
+	if !ok {
+		t.Fatal("missing initial snapshot")
+	}
+	for _, shift := range []time.Duration{-time.Minute, 4 * portPoll} {
+		p.poll(shift, speedRows(900, 100))
+		fresh, ok := s.cached("eth0", p.at)
+		if !ok || fresh.epoch == first.epoch || fresh.sum != (netCounters{}) {
+			t.Fatalf("stale baseline after %v: %+v", shift, fresh)
+		}
+		p.poll(portPoll, speedRows(250, 30))
+		next, ok := s.cached("eth0", p.at)
+		if !ok || next.epoch != fresh.epoch || next.estimate() != (netCounters{Rx: 250, Tx: 30}) {
+			t.Fatalf("new interval lost after %v: %+v", shift, next)
+		}
+		first = next
 	}
 }
 
@@ -411,6 +436,13 @@ func TestPortFileReads(t *testing.T) {
 		t.Fatal("missing file accepted")
 	}
 	a, b := speedRows(101, 5), speedRows(26, 2)
+	// Even the widest stock output fits in the reusable buffer.
+	var widest string
+	for i := 0; i < 9; i++ {
+		widest += fmt.Sprintf("eth%d rx_bps:18446744073709551615 tx_bps:18446744073709551615 max_rx_bps:18446744073709551615 max_tx_bps:18446744073709551615\n", i)
+	}
+	write(widest)
+	check(widest)
 	write(a)
 	check(a)
 	first := r.f

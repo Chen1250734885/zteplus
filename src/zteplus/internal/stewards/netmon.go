@@ -205,7 +205,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 				txD = nc.Tx - prev.Tx
 			}
 			rx, tx, seconds := rxD, txD, dt
-			if samePort && cache.continuous(m.cache) {
+			if samePort && cache.continuous(&m.cache) {
 				rx = cache.live.sum.Rx - m.cache.live.sum.Rx
 				tx = cache.live.sum.Tx - m.cache.live.sum.Tx
 			} else if samePort && !m.cache.checked.IsZero() {
@@ -255,7 +255,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 			DailyRxBytes: daily.RxBytes, DailyTxBytes: daily.TxBytes,
 		})
 	}
-	if samePort && !m.cache.live.since.IsZero() && !util.MinuteFloor(now).Equal(m.curMinute) {
+	if samePort && m.cache.live.epoch != 0 && !util.MinuteFloor(now).Equal(m.curMinute) {
 		// Settle the interval in the minute it belongs to, before the day
 		// or bucket rolls over. Do not put 30 s of traffic in the new minute.
 		m.addBytesLocked(delta.Rx, delta.Tx, nil, m.lastAt)
