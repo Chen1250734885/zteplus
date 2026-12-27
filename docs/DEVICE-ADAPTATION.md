@@ -9,6 +9,8 @@
 > **实战范本**：可以参考 [问天 BE7200 Pro+ 适配案例](devices/CASE-STUDY-SR7410.md)、[问天 BE7200 Max 的共用容器识别](devices/SR7420.md) 和[真机硬件档案](devices/README.md)。
 >
 > **没有开发经验？** 也可以直接提交 [新机型适配申请 Issue](../.github/ISSUE_TEMPLATE/device_adaptation.yml)，填上型号、固件版本和是否方便协助测试即可。
+>
+> **测试须知**：本项目按 GPL-3.0「按现状（AS IS）」提供。未适配机型尚未经过完整真机验证，实机测试前请先完成原厂 `config.bin` 冷备并记录宽带与 Wi-Fi 信息，相关操作风险由机主自行承担。
 
 ---
 
