@@ -124,7 +124,7 @@ func NewZTEStockMeshProvider() MeshProvider {
 			return nil
 		}
 		lanXML := readTbl("LaninfoDev", 2000*time.Millisecond)
-		return ParseMeshTopology(cfgXML, p1905XML, lanXML, time.Now())
+		return parseMeshTopology(cfgXML, p1905XML, lanXML, time.Now(), newMeshReachProbe(ctx))
 	}
 }
 
@@ -222,6 +222,12 @@ func parseMeshUptimeSeconds(linkTimeRaw string, now time.Time) int64 {
 // XML dumps into a sanitized MeshTopology with per-node online status, backhaul
 // link info, management IP, uptime, and attached client counts.
 func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.MeshTopology {
+	return parseMeshTopology(cfgXML, p1905XML, lanXML, now, nil)
+}
+
+// parseMeshTopology treats a node as online when either stock table marks it
+// active, and asks probe (when set) about the nodes neither table vouches for.
+func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe meshReachProbe) *model.MeshTopology {
 	cfg := parseFirstRowFields(cfgXML)
 	if cfg["Enable"] != "1" {
 		return nil
@@ -300,6 +306,8 @@ func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.Me
 			// connect time rather than elapsed duration; derive real uptime from
 			// LinkTime (Unix epoch ms) relative to now.
 			if active {
+				// P1905DeviceInfo.Active can stay 0 while the node is connected.
+				node.Online = true
 				if upSec := parseMeshUptimeSeconds(row["LinkTime"], now); upSec > 0 {
 					node.UptimeSeconds = upSec
 				}
@@ -319,8 +327,6 @@ func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.Me
 			if pname := strings.TrimSpace(row["ParentDeviceName"]); pname != "" {
 				node.ParentName = pname
 			}
-			// If LaninfoDev explicitly marks the node active while P1905 was stale,
-			// trust P1905 Active when set, otherwise keep active truth consistent.
 			continue
 		}
 
@@ -337,6 +343,23 @@ func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.Me
 		}
 		if strings.TrimSpace(row["ParentRunningRole"]) == "1" {
 			mainClients++
+		}
+	}
+
+	if probe != nil {
+		var unconfirmed []string
+		for _, mac := range order {
+			if !nodesByMAC[mac].Online {
+				unconfirmed = append(unconfirmed, mac)
+			}
+		}
+		if len(unconfirmed) > 0 {
+			for mac, ip := range probe(unconfirmed) {
+				if node, ok := nodesByMAC[mac]; ok {
+					node.Online = true
+					node.IP = ip
+				}
+			}
 		}
 	}
 
