@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,6 +197,15 @@ type installPreflightState struct {
 	hasExistingConfig bool
 	hasExistingAds    bool
 	preserveConfig    bool
+	lanUplink         bool
+}
+
+func (pf *installPreflightState) lanUplinkWarning() string {
+	const risk = "IPv4 默认出口为 br0，可能处于 AP/桥接模式。冷启动后面板可能无法访问。更新旧 SSH 启动脚本需另选「重新固化 SSH」。"
+	if pf.preserveConfig {
+		return risk + "本次保留已有配置，请检查本机 DNS 接管是否与主路由冲突。"
+	}
+	return risk + "新配置默认关闭广告过滤，避免干扰主路由 DNS。"
 }
 
 type stagedInstallArtifacts struct {
@@ -405,6 +415,10 @@ func runInstallPreflight(
 	}
 	if pf.preserveConfig {
 		Emit(emit, StepPreflight, TotalSteps, "检测到已有配置，按保留模式修复（原密码、订阅、DNS 与 HA 令牌保持不变）", ConfigPath, LevelInfo, 36)
+	}
+	if !profile.UsesQDUUAutostart() && detectLANUplink(ctx, tr) {
+		pf.lanUplink = true
+		Emit(emit, StepPreflight, TotalSteps, "请核对 AP/桥接模式", pf.lanUplinkWarning(), LevelWarn, 36)
 	}
 
 	// 5) Read /Plugin free space and resolve manifest / local artifacts.
@@ -722,6 +736,9 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 	res.FreeBefore = pf.freeBefore
 	res.BudgetBytes = pf.budgetBytes
 	res.ConfigPreserved = pf.preserveConfig
+	if pf.lanUplink {
+		res.Warnings = append(res.Warnings, pf.lanUplinkWarning())
+	}
 	if pf.profile.UsesQDUUAutostart() {
 		if isBridge, detail := probeQDUUBridgeMode(ctx, tr); isBridge {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("检测到当前处于 AP/桥接/Slave 模式（%s）：原厂 uuplugind 在该模式下会跳过开机自启，冷重启后 SSH 与 ZTEPlus 不会自动拉起，建议切回路由模式", detail))
@@ -935,7 +952,7 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 			return nil, err
 		}
 		res.HAToken = haToken
-		configJSON, err := buildConfigJSONWithLAN(opts, bindAddr, lanCIDR, apiSecret, haToken, pf.firmware, pf.profile.Model)
+		configJSON, err := buildConfigJSONWithLAN(opts, bindAddr, lanCIDR, apiSecret, haToken, pf.firmware, pf.profile.Model, pf.lanUplink)
 		if err != nil {
 			return nil, err
 		}
@@ -1606,6 +1623,45 @@ func parseBr0IPv4Candidates(ipOut, ifconfigOut string) []lanIPv4Candidate {
 	return out
 }
 
+// detectLANUplink only changes fresh DNS defaults when the active IPv4
+// default routes in the main table all use a gateway on br0. A bridge name
+// or an IPTV bridge alone tells us nothing about the management uplink.
+func detectLANUplink(ctx context.Context, tr Transport) bool {
+	out, _, code, err := tr.Run(ctx, "cat /proc/net/route 2>/dev/null")
+	if err != nil || code != 0 {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] == "Iface" {
+			continue
+		}
+		if len(f) < 8 || len(f[1]) != 8 || len(f[7]) != 8 {
+			return false
+		}
+		const up, viaGateway, reject = 0x1, 0x2, 0x200
+		dst, dstErr := strconv.ParseUint(f[1], 16, 32)
+		mask, maskErr := strconv.ParseUint(f[7], 16, 32)
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if dstErr != nil || maskErr != nil || err != nil {
+			return false
+		}
+		if dst != 0 || mask != 0 || flags&up == 0 || flags&reject != 0 {
+			continue
+		}
+		if f[0] != "br0" || flags&viaGateway == 0 || len(f[2]) != 8 {
+			return false
+		}
+		gateway, err := strconv.ParseUint(f[2], 16, 32)
+		if err != nil || gateway == 0 || gateway == 0xffffffff {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // detectLANBridgeCIDR reads the real LAN bridge (br0) IPv4 address and prefix
 // length from the router instead of assuming /24 or falling back silently to
 // 192.168.5.0/24 on hostname installs.
@@ -1724,10 +1780,10 @@ func buildConfigJSON(opts InstallOptions, host, apiSecret, haToken, firmware, mo
 	if !ok {
 		return nil, fmt.Errorf("workflow: 目标地址 %q 不是 IPv4，且未提供从 br0 探测到的 LAN 网段", host)
 	}
-	return buildConfigJSONWithLAN(opts, bindAddr, lanCIDR, apiSecret, haToken, firmware, modelName)
+	return buildConfigJSONWithLAN(opts, bindAddr, lanCIDR, apiSecret, haToken, firmware, modelName, false)
 }
 
-func buildConfigJSONWithLAN(opts InstallOptions, bindAddr, lanCIDR, _, haToken, firmware, modelName string) ([]byte, error) {
+func buildConfigJSONWithLAN(opts InstallOptions, bindAddr, lanCIDR, _, haToken, firmware, modelName string, lanUplink bool) ([]byte, error) {
 	cfg := map[string]any{
 		"schema_version": 1,
 		"listen":         fmt.Sprintf("0.0.0.0:%d", ConsolePort),
@@ -1747,7 +1803,7 @@ func buildConfigJSONWithLAN(opts InstallOptions, bindAddr, lanCIDR, _, haToken, 
 			"bind_address": bindAddr,
 		},
 		"adblock": map[string]any{
-			"enabled":       true,
+			"enabled":       !lanUplink,
 			"block_mode":    "nxdomain",
 			"pause_minutes": 5,
 			"lists":         []string{RulesDir + "/ads.txt"},
