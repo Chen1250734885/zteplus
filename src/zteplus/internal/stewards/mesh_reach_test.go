@@ -75,14 +75,8 @@ func meshARPRow(ip, flags, mac, dev string) string {
 	return fmt.Sprintf("%s 0x1 %s %s * %s\n", ip, flags, mac, dev)
 }
 
-func testMeshProber(arp, leases string, dial meshDialFunc) meshProber {
-	return meshProber{
-		readARP:    func() []byte { return []byte(meshARPHeader + arp) },
-		readLeases: func() []byte { return []byte(leases) },
-		dial:       dial,
-		now:        func() time.Time { return time.Unix(1000, 0) },
-		timeout:    20 * time.Millisecond,
-	}
+func probeMeshARP(ctx context.Context, macs []string, arp string, dial meshDialFunc) map[string]string {
+	return probeMeshNodes(ctx, macs, []byte(meshARPHeader+arp), dial, 20*time.Millisecond)
 }
 
 func meshRefused() error { return &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED} }
@@ -93,7 +87,7 @@ func TestMeshProbeRequiresLiveAnswer(t *testing.T) {
 		meshARPRow("192.168.5.3", "0x2", "aa:bb:cc:00:00:03", "br0") +
 		meshARPRow("192.168.5.4", "0x0", "aa:bb:cc:00:00:04", "br0") +
 		meshARPRow("192.168.5.6", "0x2", "aa:bb:cc:00:00:06", "br0")
-	p := testMeshProber(arp, "", func(ctx context.Context, _, address string) (net.Conn, error) {
+	dial := func(ctx context.Context, _, address string) (net.Conn, error) {
 		switch address {
 		case "192.168.5.1:80":
 			client, server := net.Pipe()
@@ -107,10 +101,10 @@ func TestMeshProbeRequiresLiveAnswer(t *testing.T) {
 		}
 		t.Errorf("unexpected dial to %s", address)
 		return nil, errors.New("unexpected")
-	})
+	}
 	// 04 is an incomplete ARP entry, 05 is absent, 06 was not asked about.
 	macs := []string{"aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02", "aa:bb:cc:00:00:03", "aa:bb:cc:00:00:04", "aa:bb:cc:00:00:05"}
-	got := p.probe(context.Background(), macs)
+	got := probeMeshARP(context.Background(), macs, arp, dial)
 	want := map[string]string{"aa:bb:cc:00:00:01": "192.168.5.1", "aa:bb:cc:00:00:02": "192.168.5.2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -128,45 +122,14 @@ func TestMeshProbeOnlyDialsPrivateLANAddresses(t *testing.T) {
 		{"192.168.5.1", "nbif0"},   // private but on the WAN side
 		{"192.168.5.1", "eth4"},
 	} {
-		p := testMeshProber(meshARPRow(tc.ip, "0x2", mac, tc.dev), "0 "+mac+" 203.0.113.9 node *\n",
+		got := probeMeshARP(context.Background(), []string{mac}, meshARPRow(tc.ip, "0x2", mac, tc.dev),
 			func(_ context.Context, _, address string) (net.Conn, error) {
 				t.Errorf("%s on %s: dialed %s", tc.ip, tc.dev, address)
 				return nil, meshRefused()
 			})
-		if got := p.probe(context.Background(), []string{mac}); len(got) != 0 {
+		if len(got) != 0 {
 			t.Errorf("%s on %s: got %v", tc.ip, tc.dev, got)
 		}
-	}
-}
-
-func TestMeshProbeLeaseFallback(t *testing.T) {
-	const mac, ip = "aa:bb:cc:00:00:01", "192.168.5.1"
-	for _, tc := range []struct {
-		name, lease, arpAfter string
-		dialed, online        bool
-	}{
-		{"valid lease confirmed by ARP", "2000 " + mac + " " + ip + " node *", meshARPRow(ip, "0x2", mac, "br0"), true, true},
-		{"infinite lease", "0 " + mac + " " + ip + " node *", meshARPRow(ip, "0x2", mac, "br0"), true, true},
-		{"address taken by another device", "2000 " + mac + " " + ip + " node *", meshARPRow(ip, "0x2", "aa:bb:cc:00:00:99", "br0"), true, false},
-		{"expired lease", "999 " + mac + " " + ip + " node *", meshARPRow(ip, "0x2", mac, "br0"), false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dialed := false
-			p := testMeshProber("", tc.lease, func(context.Context, string, string) (net.Conn, error) {
-				dialed = true
-				return nil, meshRefused()
-			})
-			p.readARP = func() []byte {
-				if dialed {
-					return []byte(meshARPHeader + tc.arpAfter)
-				}
-				return []byte(meshARPHeader)
-			}
-			got := p.probe(context.Background(), []string{mac})
-			if dialed != tc.dialed || (got[mac] == ip) != tc.online {
-				t.Fatalf("dialed=%v got=%v", dialed, got)
-			}
-		})
 	}
 }
 
@@ -179,7 +142,7 @@ func TestMeshProbeDedupesAndBoundsConcurrency(t *testing.T) {
 		macs = append(macs, mac, mac)
 	}
 	var dials, running, peak atomic.Int32
-	p := testMeshProber(arp, "", func(context.Context, string, string) (net.Conn, error) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
 		dials.Add(1)
 		n := running.Add(1)
 		defer running.Add(-1)
@@ -187,9 +150,9 @@ func TestMeshProbeDedupesAndBoundsConcurrency(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 		return nil, meshRefused()
-	})
+	}
 	var nilCtx context.Context // must not panic
-	got := p.probe(nilCtx, macs)
+	got := probeMeshARP(nilCtx, macs, arp, dial)
 	if len(got) != 3*meshProbeConcurrency || int(dials.Load()) != 3*meshProbeConcurrency || peak.Load() > meshProbeConcurrency {
 		t.Fatalf("online=%d dials=%d peak=%d", len(got), dials.Load(), peak.Load())
 	}

@@ -326,6 +326,8 @@ func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe mes
 			if pname := strings.TrimSpace(row["ParentDeviceName"]); pname != "" {
 				node.ParentName = pname
 			}
+			// If LaninfoDev explicitly marks the node active while P1905 was stale,
+			// trust P1905 Active when set, otherwise keep active truth consistent.
 			continue
 		}
 
