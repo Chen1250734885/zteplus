@@ -30,6 +30,7 @@ import { api, useRemote } from './api'
 import { DeviceLimitsDialog, DeviceMetrics, DevicePluginActionDialog, useDeviceQoS } from './device-limits'
 import { hasLimits, rateRule, type DevicePluginAction } from './deviceLimits'
 import { accessResult, isDNSCaptureActive, type Device, type Role } from './model'
+import { deviceConnectionType, formatDeviceLinkLabel, formatMeshSpeed } from './mesh'
 import { devicePluginBadges, formatHookLabel } from './rpkg'
 import { t } from './i18n'
 import {
@@ -48,6 +49,7 @@ import {
   speed,
   time,
   Toggle,
+  uptime,
   useAction,
   useConsole,
   type Close,
@@ -57,7 +59,7 @@ interface Vendors {
   conflict: boolean
 }
 const DeviceDNSHistory = lazy(() => import('./adblock').then((m) => ({ default: m.DeviceDNSHistory })))
-const deviceName = (device: Device) => device.alias || device.hostname || device.vendor || device.ip || device.mac
+const deviceName = (device: Device) => device.alias || device.mesh_name || device.hostname || device.vendor || device.ip || device.mac
 const isGameConsole = (device: Device) => {
   const hint = `${device.alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
   return !!(device.uu_coexist || /ps[345]|xbox|playstation|nintendo|switch|steam\s*deck|游戏机/i.test(hint))
@@ -86,9 +88,10 @@ const deviceIconMap: Record<string, typeof Smartphone> = Object.fromEntries(
   deviceIconOptions.map(({ key, Icon }) => [key, Icon]),
 )
 
-function inferDeviceIcon(device: Device) {
+export function inferDeviceIcon(device: Device) {
   const hint = `${device.alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
-  return device.internal ? Network : /ipad|tablet|matepad|平板/i.test(hint) ? Tablet :
+  const conn = deviceConnectionType(device)
+  return device.internal || device.is_mesh_node ? Network : /ipad|tablet|matepad|平板/i.test(hint) ? Tablet :
     /watch|手表/i.test(hint) ? Watch : /synology|qnap|diskstation|\bnas\b/i.test(hint) ? HardDrive :
     /printer|打印机/i.test(hint) ? Printer : /camera|摄像|ipc[-_]/i.test(hint) ? Camera :
     /yeelink|light|灯/i.test(hint) ? Lightbulb : /speaker|homepod|音箱/i.test(hint) ? Speaker :
@@ -102,7 +105,7 @@ function inferDeviceIcon(device: Device) {
             ? Smartphone
             : /pc|book|desktop|laptop|asustek|microsoft|windows/i.test(hint)
               ? Laptop
-              : device.interface?.startsWith('eth') ? Cable : (device.interface?.startsWith('wlan') || /^wl\d+$/.test(device.interface || '')) ? Wifi : MonitorSmartphone
+              : conn === 'wifi' ? Wifi : conn === 'wired' ? Cable : MonitorSmartphone
 }
 
 function DeviceGlyph({ device }: { device: Device }) {
@@ -348,31 +351,72 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
       ))}
       <details class="disclosure">
         <summary>{t.connectionInfo}</summary>
-        <Facts
-          rows={[
-            [t.hostname, device.hostname],
-            [t.vendor, device.vendor],
-            [t.iface, device.interface],
-            [
-              '速率来源',
-              device.rate_source === 'wifi'
-                ? '无线终端实时计数'
-                : device.rate_source === 'port'
-                  ? '有线端口实时计数'
-                  : device.online
-                    ? t.estimate
-                    : '—',
-            ],
-            ['无线下行链路', device.link_mbps ? `${device.link_mbps} Mbps` : undefined],
-            ['无线规格', device.wifi_mode],
-            ['信号', device.signal_dbm ? `${device.signal_dbm} dBm` : undefined],
-            [t.lastSeen, time(device.last_seen)],
-            [t.connection, device.conn_count],
-            ...(pHooks.length
-              ? ([['插件增强', pHooks.map(formatHookLabel).join('；')]] as [string, string][])
-              : []),
-          ]}
-        />
+        {(() => {
+          const conn = deviceConnectionType(device)
+          const linkSpeed = device.link_mbps
+            ? conn === 'wired'
+              ? formatMeshSpeed(device.link_mbps) || `${device.link_mbps} Mbps`
+              : `${Math.round(device.link_mbps)} Mbps`
+            : ''
+          const detailRows: [string, string | number][] = []
+          if (device.hostname) detailRows.push([t.hostname, device.hostname])
+          if (device.vendor) detailRows.push([t.vendor, device.vendor])
+          if (device.ipv6) detailRows.push(['IPv6', device.ipv6])
+          if (conn === 'wifi') {
+            detailRows.push([
+              '连接方式',
+              device.is_mesh_node
+                ? device.wifi_band
+                  ? `无线回程 ${device.wifi_band}`
+                  : '无线回程'
+                : device.wifi_band
+                  ? `Wi-Fi ${device.wifi_band}`
+                  : 'Wi-Fi',
+            ])
+          } else if (conn === 'wired') {
+            detailRows.push(['连接方式', device.is_mesh_node ? '有线回程' : '有线连接'])
+          }
+          if (device.is_mesh_node) {
+            detailRows.push(['设备类型', 'Mesh 子路由'])
+            detailRows.push(['上级节点', device.mesh_parent || '主路由'])
+          } else if (device.mesh_parent) {
+            detailRows.push(['接入节点', device.mesh_parent])
+          } else if (conn) {
+            detailRows.push(['接入节点', '主路由'])
+          }
+          if (conn === 'wired' && device.port_label) {
+            detailRows.push(['物理端口', device.port_label])
+          }
+          if (linkSpeed) {
+            detailRows.push([conn === 'wired' ? '协商速率' : '无线链路速率', linkSpeed])
+          }
+          if (conn === 'wifi' && device.wifi_mode) {
+            detailRows.push(['无线规格', device.wifi_mode])
+          }
+          if (conn === 'wifi' && device.signal_dbm && device.signal_dbm < 0) {
+            detailRows.push(['信号强度', `${device.signal_dbm} dBm`])
+          }
+          if (device.interface) detailRows.push([t.iface, device.interface])
+          if (device.online && device.uptime_seconds && device.uptime_seconds > 0) {
+            detailRows.push(['在线时长', uptime(device.uptime_seconds)])
+          }
+          detailRows.push([
+            '速率来源',
+            device.rate_source === 'wifi'
+              ? '无线终端实时计数'
+              : device.rate_source === 'port'
+                ? '有线端口实时计数'
+                : device.online
+                  ? t.estimate
+                  : '—',
+          ])
+          detailRows.push([t.lastSeen, time(device.last_seen)])
+          detailRows.push([t.connection, device.conn_count])
+          if (pHooks.length) {
+            detailRows.push(['插件增强', pHooks.map(formatHookLabel).join('；')])
+          }
+          return <Facts rows={detailRows} />
+        })()}
       </details>
       {!device.internal && device.mac && (
         <details class="disclosure" onToggle={(e) => setHistoryOpen(e.currentTarget.open)}>
@@ -514,7 +558,7 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
   const resumeAction = useAction()
   const { notify, status } = useConsole()
   const hooks = status?.plugins?.active_hooks ?? []
-  const filters = { all: t.all, online: t.online, offline: t.offline, paused: '已暂停', limits: '已设上限' }
+  const filters = { all: t.all, online: t.online, offline: t.offline, wired: '有线', wifi: '无线', paused: '已暂停', limits: '已设上限' }
   const devices = (source.data?.devices || []).filter((d) => !d.internal)
   const target = limitDevice && (devices.find((d) => d.mac === limitDevice.mac) || { ...limitDevice, online: false })
   const limited = (d: Device) => hasLimits(rateRule(qos.state, d.mac))
@@ -522,6 +566,8 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
     all: devices.length,
     online: devices.filter((d) => d.online).length,
     offline: devices.filter((d) => !d.online).length,
+    wired: devices.filter((d) => deviceConnectionType(d) === 'wired').length,
+    wifi: devices.filter((d) => deviceConnectionType(d) === 'wifi').length,
     paused: devices.filter((d) => d.internet_paused).length,
     limits: devices.filter(limited).length,
   }
@@ -532,13 +578,27 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
   }
   const rows = devices.filter((device) => {
     if (view === 'rank' || (view === 'mini' && filter === 'all')) return device.online
-    const found = [device.mac, device.alias, device.hostname, device.ip, device.vendor, device.interface]
+    const found = [
+      device.mac,
+      device.alias,
+      device.mesh_name,
+      device.hostname,
+      device.ip,
+      device.vendor,
+      device.interface,
+      device.port_label,
+      device.wifi_band,
+      device.mesh_parent,
+      formatDeviceLinkLabel(device),
+    ]
       .join(' ')
       .toLowerCase()
       .includes(search.toLowerCase().trim())
     if (!found) return false
     if (filter === 'paused') return device.internet_paused
     if (filter === 'limits') return limited(device)
+    if (filter === 'wired') return deviceConnectionType(device) === 'wired'
+    if (filter === 'wifi') return deviceConnectionType(device) === 'wifi'
     return filter === 'all' || device.online === (filter === 'online')
   })
   const download = (d: Device) => (d.rate_source ? d.rx_bps || 0 : d.rx_bps_est)
@@ -656,7 +716,7 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
                         {[
                           device.ip || device.mac,
                           device.vendor && device.vendor !== deviceName(device) ? device.vendor : '',
-                          device.rate_source === 'port' ? `${device.interface} 端口` : device.interface,
+                          formatDeviceLinkLabel(device),
                         ]
                           .filter(Boolean)
                           .join(' · ')}{' '}
@@ -665,6 +725,9 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
                   </button>
                   <div class="role row wrap">
                     <span class="truncate">{t.roles[device.role] || device.role}</span>
+                    {device.is_mesh_node && (
+                      <Badge tone="muted" title="EasyMesh 子路由节点">子路由</Badge>
+                    )}
                     {!!device.ip && (status.wan.dual_wan?.bound_ips?.includes(device.ip) ?? false) && (
                       <Badge tone="ok" title="已按原厂策略绑定走第二 WAN">WAN2</Badge>
                     )}

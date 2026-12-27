@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computeMiniDeviceLimit, formatMeshBackhaul, formatMeshSpeed, formatMeshSummary, meshAdminURL } from '../src/mesh.ts'
+import {
+  computeMiniDeviceLimit,
+  deviceConnectionType,
+  formatDeviceLinkLabel,
+  formatMeshBackhaul,
+  formatMeshSpeed,
+  formatMeshSummary,
+  meshAdminURL,
+} from '../src/mesh.ts'
 
 test('formatMeshSpeed formats Mbps and Gbps cleanly', () => {
   assert.equal(formatMeshSpeed(0), '')
@@ -45,4 +53,61 @@ test('computeMiniDeviceLimit adapts row count to right-column natural height wit
   assert.equal(computeMiniDeviceLimit(630, 158, 65), 7)
   assert.equal(computeMiniDeviceLimit(1200, 158, 65), 10)
   assert.equal(computeMiniDeviceLimit(0, 158, 65), 5)
+})
+
+test('deviceConnectionType and formatDeviceLinkLabel distinguish wired ports, sub-router wired, and Wi-Fi cleanly', () => {
+  // Main router wired client -> show LAN port
+  assert.equal(
+    deviceConnectionType({ connection_type: 'wired', port_label: 'LAN2', interface: 'eth2' }),
+    'wired',
+  )
+  assert.equal(
+    formatDeviceLinkLabel({ connection_type: 'wired', port_label: 'LAN2', interface: 'eth2' }),
+    '有线 LAN2',
+  )
+
+  // Sub-router Wi-Fi client behind eth4 -> show Wi-Fi band ONLY, without repeating sub-router name in list
+  assert.equal(
+    deviceConnectionType({ connection_type: 'wifi', wifi_band: '5G', mesh_parent: '问天BE6800 Pro+', interface: 'eth4' }),
+    'wifi',
+  )
+  assert.equal(
+    formatDeviceLinkLabel({ connection_type: 'wifi', wifi_band: '5G', mesh_parent: '问天BE6800 Pro+', interface: 'eth4' }),
+    'Wi-Fi 5G',
+  )
+
+  // Sub-router wired client -> explicitly label sub-router wired connection (with optional port)
+  assert.equal(
+    formatDeviceLinkLabel({ connection_type: 'wired', mesh_parent: '问天BE6800 Pro+', interface: 'eth4' }),
+    '问天BE6800 Pro+ · 有线',
+  )
+  assert.equal(
+    formatDeviceLinkLabel({ connection_type: 'wired', port_label: 'LAN1', mesh_parent: '巡天BE3600 Pro 青云版', interface: 'eth3' }),
+    '巡天BE3600 Pro 青云版 · 有线 LAN1',
+  )
+
+  // Mesh sub-router itself (directly on main router LAN4 -> "有线 LAN4", no "子路由 · LAN4" ambiguity)
+  assert.equal(
+    formatDeviceLinkLabel({ is_mesh_node: true, connection_type: 'wired', port_label: 'LAN4', interface: 'eth4' }),
+    '有线 LAN4',
+  )
+  assert.equal(
+    formatDeviceLinkLabel({ is_mesh_node: true, connection_type: 'wifi', wifi_band: '5G' }),
+    '无线回程 5G',
+  )
+})
+
+test('only physical LAN interfaces supply a local port label', () => {
+  for (const iface of ['eth0', 'eth1.100', 'eth9', 'eth10']) {
+    assert.equal(deviceConnectionType({ interface: iface }), '')
+    assert.doesNotMatch(formatDeviceLinkLabel({ interface: iface }), /LAN/)
+  }
+  for (const iface of ['ath0', 'ra0', 'rai0']) {
+    assert.equal(deviceConnectionType({ interface: iface }), 'wifi')
+  }
+  assert.equal(formatDeviceLinkLabel({ interface: 'eth8' }), '有线 LAN8')
+  assert.equal(
+    formatDeviceLinkLabel({ is_mesh_node: true, mesh_parent: '客厅', interface: 'eth4' }),
+    '客厅 · 有线',
+  )
 })

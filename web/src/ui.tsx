@@ -240,7 +240,7 @@ export function Facts({ rows }: { rows: [Child, Child][] }) {
       {rows.map(([key, value], index) => (
         <div key={index}>
           <dt>{key}</dt>
-          <dd>{value ?? '—'}</dd>
+          <dd>{value === undefined || value === null || value === '' ? '—' : value}</dd>
         </div>
       ))}
     </dl>

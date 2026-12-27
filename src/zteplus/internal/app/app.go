@@ -489,7 +489,7 @@ func New(opts Options) (*App, error) {
 	if opts.Plane == nil {
 		a.mon.SetIfaceIPChecker(stewards.DefaultIfaceHasIP)
 		a.mon.SetDualWANProvider(stewards.NewZTEStockDualWANProvider())
-		a.mesh = stewards.NewMeshObserver(stewards.NewZTEStockMeshProvider(), time.Now)
+		a.mesh = stewards.NewMeshDataObserver(stewards.NewZTEStockMeshDataProvider(), time.Now)
 		a.dualWANDNS = stewards.NewDualWANDNSObserver(stewards.NewZTEStockDualWANDNSProvider(), time.Now)
 	}
 	if err := a.refreshDualWANDNSLocked(context.Background(), cfg); err != nil {
@@ -2284,6 +2284,11 @@ func (a *App) Devices() []model.Device {
 	default:
 	}
 	devices := a.devs.List()
+	if a.mesh != nil {
+		stewards.ApplyDeviceLinkMeta(devices, a.mesh.ClientLinks())
+	} else {
+		stewards.ApplyDeviceLinkMeta(devices, nil)
+	}
 	v4, v6 := a.accessStatus()
 	a.pauseMu.RLock()
 	defer a.pauseMu.RUnlock()

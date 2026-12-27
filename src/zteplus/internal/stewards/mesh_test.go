@@ -3,6 +3,8 @@ package stewards
 import (
 	"context"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,5 +93,195 @@ func TestMeshObserverCachingAndDisabledBackoff(t *testing.T) {
 	obs.Snapshot()
 	if calls != 2 {
 		t.Fatalf("expected refresh after 60s, calls=%d", calls)
+	}
+}
+
+func TestParseLaninfoDeviceLinksAndApplyMeta(t *testing.T) {
+	now := time.Date(2026, 12, 27, 6, 30, 0, 0, time.UTC)
+	meshNodes := map[string]string{
+		"aa:bb:cc:00:00:01": "巡天BE3600 Pro 青云版",
+		"aa:bb:cc:00:00:02": "问天BE6800 Pro+",
+	}
+	lanXML := `<Tbl name="LaninfoDev" RowCount="7">
+		<Row No="0"><DM name="MACAddress" val="11:22:33:44:55:01"/><DM name="Active" val="1"/><DM name="DevMeshType" val="1"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth2"/><DM name="IFAliasName" val="LAN2"/><DM name="Port" val="2"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="DownNegorate" val="2500000"/><DM name="LinkTime" val="` + strconv.FormatInt(now.Add(-2*time.Hour).UnixMilli(), 10) + `"/><DM name="IPV6Addr" val="fe80::1;2001:db8::16;fd00::16;::"/><DM name="ParentRunningRole" val="1"/><DM name="ParentDeviceName" val="中兴星云"/></Row>
+		<Row No="1"><DM name="MACAddress" val="11:22:33:44:55:02"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth4"/><DM name="IFAliasName" val="SSID5"/><DM name="Port" val="4"/><DM name="DirectBand" val="2"/><DM name="DirectRssi" val="-56"/><DM name="DownNegorate" val="2401000"/><DM name="OnlineTimes" val="3600"/><DM name="LinkTime" val="` + strconv.FormatInt(now.Add(-90*time.Minute).UnixMilli(), 10) + `"/><DM name="IPV6Addr" val="fe80::2;fd00::22;::"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
+		<Row No="2"><DM name="MACAddress" val="11:22:33:44:55:03"/><DM name="Active" val="0"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth4"/><DM name="IFAliasName" val="SSID1"/><DM name="Port" val="4"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
+		<Row No="3"><DM name="MACAddress" val="11:22:33:44:55:04"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth4"/><DM name="IFAliasName" val=""/><DM name="Port" val="4"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
+		<Row No="4"><DM name="MACAddress" val="11:22:33:44:55:05"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth3"/><DM name="IFAliasName" val="LAN1"/><DM name="Port" val="3"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:01"/><DM name="ParentDeviceName" val="巡天BE3600 Pro 青云版"/></Row>
+		<Row No="5"><DM name="MACAddress" val="aa:bb:cc:00:00:02"/><DM name="Active" val="1"/><DM name="DevMeshType" val="2"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth4"/><DM name="IFAliasName" val="LAN4"/><DM name="Port" val="4"/><DM name="ParentRunningRole" val="1"/></Row>
+		<Row No="6"><DM name="MACAddress" val="11:22:33:44:55:06"/><DM name="Active" val="1"/><DM name="DevMeshType" val="1"/><DM name="InterfaceType" val="2"/><DM name="Interface" val="wlan4"/><DM name="Band" val="5G"/><DM name="Rssi" val="-48"/><DM name="MLOEnable" val="1"/><DM name="WifiMode" val="Wi-Fi 7"/><DM name="ParentRunningRole" val="1"/></Row>
+	</Tbl>`
+
+	links := ParseLaninfoDeviceLinks(lanXML, meshNodes, now)
+	devs := []model.Device{
+		{MAC: "11:22:33:44:55:01", Interface: "eth2", Online: true},
+		{MAC: "11:22:33:44:55:02", Interface: "eth4", Online: true},
+		{MAC: "11:22:33:44:55:03", Interface: "eth4", Online: true},
+		{MAC: "11:22:33:44:55:04", Interface: "eth4", Online: true},
+		{MAC: "11:22:33:44:55:05", Interface: "eth3", Online: true},
+		{MAC: "aa:bb:cc:00:00:02", Interface: "eth4", Online: true},
+		{MAC: "11:22:33:44:55:06", Interface: "wlan4", Online: true},
+		{MAC: "11:22:33:44:55:99", Interface: "eth1", Online: true},
+	}
+	ApplyDeviceLinkMeta(devs, links)
+
+	// 0: main-router wired LAN2 (carries real negotiated Ethernet rate, IPv6, and uptime)
+	if devs[0].ConnectionType != "wired" || devs[0].PortLabel != "LAN2" || devs[0].MeshParent != "" || devs[0].LinkMbps != 2500 || devs[0].IPv6 != "2001:db8::16" || devs[0].UptimeSeconds != 7200 {
+		t.Fatalf("main wired = %+v", devs[0])
+	}
+	// 1: sub-router 5G Wi-Fi (must NOT inherit eth4/LAN4 port label; falls back to ULA IPv6; uptime from LinkTime, never OnlineTimes)
+	if devs[1].ConnectionType != "wifi" || devs[1].WiFiBand != "5G" || devs[1].PortLabel != "" || devs[1].MeshParent != "问天BE6800 Pro+" || devs[1].Signal != -56 || devs[1].LinkMbps != 2401 || devs[1].IPv6 != "fd00::22" || devs[1].UptimeSeconds != 5400 {
+		t.Fatalf("sub-router wifi 5G = %+v", devs[1])
+	}
+	// 2: dormant row in LaninfoDev still identifies 2.4G Wi-Fi from SSID1 without stale RSSI
+	if devs[2].ConnectionType != "wifi" || devs[2].WiFiBand != "2.4G" || devs[2].Signal != 0 || devs[2].PortLabel != "" {
+		t.Fatalf("sub-router dormant wifi 2.4G = %+v", devs[2])
+	}
+	// 3: sub-router wired client without sub-router IFAliasName must NOT mislabel main router Port 4; no LinkTime => no uptime
+	if devs[3].ConnectionType != "wired" || devs[3].MeshParent != "问天BE6800 Pro+" || devs[3].PortLabel != "" || devs[3].UptimeSeconds != 0 {
+		t.Fatalf("sub-router wired no alias = %+v", devs[3])
+	}
+	// 4: sub-router wired client with explicit sub-router LAN1 alias
+	if devs[4].ConnectionType != "wired" || devs[4].MeshParent != "巡天BE3600 Pro 青云版" || devs[4].PortLabel != "LAN1" {
+		t.Fatalf("sub-router wired LAN1 = %+v", devs[4])
+	}
+	// 5: Mesh sub-router node itself
+	if !devs[5].IsMeshNode || devs[5].MeshName != "问天BE6800 Pro+" || devs[5].ConnectionType != "wired" || devs[5].PortLabel != "LAN4" {
+		t.Fatalf("mesh node = %+v", devs[5])
+	}
+	// 6: main-router MLO Wi-Fi
+	if devs[6].ConnectionType != "wifi" || devs[6].WiFiBand != "MLO" || devs[6].MeshParent != "" || devs[6].Signal != -48 || devs[6].WiFiMode != "Wi-Fi 7" {
+		t.Fatalf("main MLO wifi = %+v", devs[6])
+	}
+	// 7: fallback when absent from LaninfoDev
+	if devs[7].ConnectionType != "wired" || devs[7].PortLabel != "LAN1" {
+		t.Fatalf("fallback wired = %+v", devs[7])
+	}
+}
+
+func TestMeshDataObserverSharesSingleFetchCache(t *testing.T) {
+	now := time.Date(2026, 12, 26, 5, 25, 0, 0, time.UTC)
+	calls := 0
+	obs := NewMeshDataObserver(func(context.Context) MeshSnapshotResult {
+		calls++
+		return MeshSnapshotResult{
+			Topology: &model.MeshTopology{Enabled: true, Nodes: []model.MeshNode{{MAC: "aa:bb:cc:00:00:01"}}},
+			ClientLinks: map[string]DeviceLinkMeta{
+				"11:22:33:44:55:01": {Active: true, ConnectionType: "wired", PortLabel: "LAN2"},
+			},
+		}
+	}, func() time.Time { return now })
+
+	if topo := obs.Snapshot(); topo == nil || len(topo.Nodes) != 1 {
+		t.Fatalf("expected topology, got %+v", topo)
+	}
+	links := obs.ClientLinks()
+	if calls != 1 || links["11:22:33:44:55:01"].PortLabel != "LAN2" {
+		t.Fatalf("expected shared cache hit (calls=%d), links=%+v", calls, links)
+	}
+}
+
+func TestNormalizeMeshBandWhitelist(t *testing.T) {
+	for raw, want := range map[string]string{
+		"2.4G": "2.4G", "5G": "5G", "6G": "6G", "MLO": "MLO",
+		// Placeholders / bare DirectBand codes must not read as Wi-Fi.
+		"NULL": "", "None": "", "-1": "", "N/A": "", "0": "", "": "",
+		"1": "", "2": "", "3": "", "5": "",
+		"2.5G": "", "15G": "", "notMLO": "", "6.1": "", " 5GHz ": "5G",
+	} {
+		if got := normalizeMeshBand(raw); got != want {
+			t.Fatalf("normalizeMeshBand(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestParseLaninfoWirelessBackhaulSubRouterWiredClient(t *testing.T) {
+	now := time.Date(2026, 12, 27, 7, 0, 0, 0, time.UTC)
+	meshNodes := map[string]string{"aa:bb:cc:00:00:02": "问天BE6800 Pro+"}
+	// Client on the sub-router's physical LAN1, but the sub-router's
+	// wireless backhaul leaks wlan7 / InterfaceType=2 / Band=5G into
+	// the main router's view. Explicit LAN1 + no DirectBand/DirectRssi
+	// must win and classify as wired.
+	lanXML := `<Tbl name="LaninfoDev" RowCount="1">
+		<Row No="0"><DM name="MACAddress" val="11:22:33:44:55:07"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="2"/><DM name="Interface" val="wlan7"/><DM name="IFAliasName" val="LAN1"/><DM name="Band" val="5G"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
+	</Tbl>`
+	for _, extra := range []string{"", `<DM name="Rssi" val="-47"/>`, `<DM name="MLOEnable" val="1"/>`} {
+		xml := strings.Replace(lanXML, "</Row>", extra+"</Row>", 1)
+		links := ParseLaninfoDeviceLinks(xml, meshNodes, now)
+		got := links["11:22:33:44:55:07"]
+		if got.ConnectionType != "wired" || got.PortLabel != "LAN1" || got.WiFiBand != "" || got.MeshParent != "问天BE6800 Pro+" {
+			t.Fatalf("wireless-backhaul sub-router wired client = %+v", got)
+		}
+	}
+	unnamed := strings.Replace(lanXML, "问天BE6800 Pro+", "", 1)
+	got := ParseLaninfoDeviceLinks(unnamed, nil, now)["11:22:33:44:55:07"]
+	if got.MeshParent != "aa:bb:cc:00:00:02" {
+		t.Fatalf("unnamed parent: %+v", got)
+	}
+	for field, value := range map[string]string{"DirectBand": "2", "DirectRssi": "-45"} {
+		xml := strings.Replace(lanXML, field+`" val="0"`, field+`" val="`+value+`"`, 1)
+		if got := ParseLaninfoDeviceLinks(xml, meshNodes, now)["11:22:33:44:55:07"]; got.ConnectionType != "wifi" {
+			t.Fatalf("direct Wi-Fi evidence: %+v", got)
+		}
+	}
+}
+
+func TestMeshObserverDisabledBackoffWithClientLinks(t *testing.T) {
+	now := time.Date(2026, 12, 27, 7, 5, 0, 0, time.UTC)
+	calls := 0
+	obs := NewMeshDataObserver(func(context.Context) MeshSnapshotResult {
+		calls++
+		return MeshSnapshotResult{
+			MeshDisabled: true,
+			ClientLinks:  map[string]DeviceLinkMeta{"11:22:33:44:55:01": {Active: true, ConnectionType: "wired"}},
+		}
+	}, func() time.Time { return now })
+
+	obs.ClientLinks()
+	now = now.Add(30 * time.Second)
+	obs.ClientLinks()
+	if calls != 1 {
+		t.Fatalf("expected 60s disabled backoff despite ClientLinks, calls=%d", calls)
+	}
+	now = now.Add(35 * time.Second)
+	obs.ClientLinks()
+	if calls != 2 {
+		t.Fatalf("expected refresh after 60s, calls=%d", calls)
+	}
+}
+
+func TestTwoHopMeshPort(t *testing.T) {
+	const parent = "aa:bb:cc:00:00:02"
+	const child = "aa:bb:cc:00:00:03"
+	xml := `<Tbl name="LaninfoDev" RowCount="1"><Row No="0"><DM name="MACAddress" val="aa:bb:cc:00:00:03"/><DM name="DevMeshType" val="2"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="Interface" val="eth4"/><DM name="Port" val="4"/></Row></Tbl>`
+	got := ParseLaninfoDeviceLinks(xml, map[string]string{parent: "upstairs"}, time.Now())[child]
+	if got.MeshParent != "upstairs" || got.PortLabel != "" || got.ConnectionType != "wired" {
+		t.Fatalf("two-hop node: %+v", got)
+	}
+}
+
+func TestConcurrentMeshSnapshotsAndLinks(t *testing.T) {
+	var calls atomic.Int32
+	entered, release, done := make(chan struct{}, 2), make(chan struct{}), make(chan struct{}, 2)
+	obs := NewMeshDataObserver(func(context.Context) MeshSnapshotResult {
+		calls.Add(1)
+		<-release
+		return MeshSnapshotResult{ClientLinks: map[string]DeviceLinkMeta{"client": {Active: true}}}
+	}, func() time.Time {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		return time.Unix(100, 0)
+	})
+	go func() { obs.Snapshot(); done <- struct{}{} }()
+	go func() { links := obs.ClientLinks(); delete(links, "client"); done <- struct{}{} }()
+	<-entered
+	<-entered
+	close(release)
+	<-done
+	<-done
+	if !obs.ClientLinks()["client"].Active || calls.Load() != 1 {
+		t.Fatalf("cache mutated or duplicate calls: %d", calls.Load())
 	}
 }
