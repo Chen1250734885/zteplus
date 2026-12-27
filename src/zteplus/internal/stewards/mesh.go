@@ -307,14 +307,14 @@ func parseNegotiatedMbps(downRaw, upRaw string) int {
 // belong to parseDirectBand and mean something different here.
 func normalizeMeshBand(raw string) string {
 	up := strings.ToUpper(strings.TrimSpace(raw))
-	switch {
-	case strings.Contains(up, "MLO"):
+	switch up {
+	case "MLO":
 		return "MLO"
-	case strings.Contains(up, "6G") || strings.Contains(up, "6."):
+	case "6G", "6GHZ", "6.0G", "6.0GHZ":
 		return "6G"
-	case strings.Contains(up, "5G") || strings.Contains(up, "5."):
+	case "5G", "5GHZ", "5.0G", "5.0GHZ":
 		return "5G"
-	case strings.Contains(up, "2.4") || strings.Contains(up, "2G"):
+	case "2.4G", "2.4GHZ", "2.4", "2G", "2GHZ":
 		return "2.4G"
 	default:
 		return ""
@@ -694,6 +694,9 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			if !parentIsSubRouter && (devMeshType == "3" || prole == "0") {
 				parentIsSubRouter = true
 				meshParent = pname
+				if meshParent == "" {
+					meshParent = pmac
+				}
 				meshParentMAC = pmac
 			}
 		} else if pmac != "" {
@@ -708,7 +711,7 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 		}
 
 		wifiBand := ""
-		if strings.TrimSpace(row["MLOEnable"]) == "1" || strings.Contains(strings.ToUpper(row["Mloband"]), "MLO") {
+		if strings.TrimSpace(row["MLOEnable"]) == "1" || normalizeMeshBand(row["Mloband"]) == "MLO" {
 			wifiBand = "MLO"
 		}
 		if wifiBand == "" {
@@ -734,8 +737,7 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 		subRouterWired := parentIsSubRouter &&
 			normalizePortLabel(ifAlias, "", "", false) != "" &&
 			parseDirectBand(row["DirectBand"]) == "" &&
-			rssi == 0 &&
-			strings.TrimSpace(row["MLOEnable"]) != "1"
+			parseLaninfoRSSI(row["DirectRssi"], "", "") == 0
 
 		connType := ""
 		portLabel := ""

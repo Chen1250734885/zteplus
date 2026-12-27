@@ -3,6 +3,8 @@ package stewards
 import (
 	"context"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +187,7 @@ func TestNormalizeMeshBandWhitelist(t *testing.T) {
 		// Placeholders / bare DirectBand codes must not read as Wi-Fi.
 		"NULL": "", "None": "", "-1": "", "N/A": "", "0": "", "": "",
 		"1": "", "2": "", "3": "", "5": "",
+		"2.5G": "", "15G": "", "notMLO": "", "6.1": "", " 5GHz ": "5G",
 	} {
 		if got := normalizeMeshBand(raw); got != want {
 			t.Fatalf("normalizeMeshBand(%q) = %q, want %q", raw, got, want)
@@ -202,10 +205,24 @@ func TestParseLaninfoWirelessBackhaulSubRouterWiredClient(t *testing.T) {
 	lanXML := `<Tbl name="LaninfoDev" RowCount="1">
 		<Row No="0"><DM name="MACAddress" val="11:22:33:44:55:07"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="2"/><DM name="Interface" val="wlan7"/><DM name="IFAliasName" val="LAN1"/><DM name="Band" val="5G"/><DM name="DirectBand" val="0"/><DM name="DirectRssi" val="0"/><DM name="ParentRunningRole" val="0"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="ParentDeviceName" val="问天BE6800 Pro+"/></Row>
 	</Tbl>`
-	links := ParseLaninfoDeviceLinks(lanXML, meshNodes, now)
-	got := links["11:22:33:44:55:07"]
-	if got.ConnectionType != "wired" || got.PortLabel != "LAN1" || got.WiFiBand != "" || got.MeshParent != "问天BE6800 Pro+" {
-		t.Fatalf("wireless-backhaul sub-router wired client = %+v", got)
+	for _, extra := range []string{"", `<DM name="Rssi" val="-47"/>`, `<DM name="MLOEnable" val="1"/>`} {
+		xml := strings.Replace(lanXML, "</Row>", extra+"</Row>", 1)
+		links := ParseLaninfoDeviceLinks(xml, meshNodes, now)
+		got := links["11:22:33:44:55:07"]
+		if got.ConnectionType != "wired" || got.PortLabel != "LAN1" || got.WiFiBand != "" || got.MeshParent != "问天BE6800 Pro+" {
+			t.Fatalf("wireless-backhaul sub-router wired client = %+v", got)
+		}
+	}
+	unnamed := strings.Replace(lanXML, "问天BE6800 Pro+", "", 1)
+	got := ParseLaninfoDeviceLinks(unnamed, nil, now)["11:22:33:44:55:07"]
+	if got.MeshParent != "aa:bb:cc:00:00:02" {
+		t.Fatalf("unnamed parent: %+v", got)
+	}
+	for field, value := range map[string]string{"DirectBand": "2", "DirectRssi": "-45"} {
+		xml := strings.Replace(lanXML, field+`" val="0"`, field+`" val="`+value+`"`, 1)
+		if got := ParseLaninfoDeviceLinks(xml, meshNodes, now)["11:22:33:44:55:07"]; got.ConnectionType != "wifi" {
+			t.Fatalf("direct Wi-Fi evidence: %+v", got)
+		}
 	}
 }
 
@@ -230,5 +247,41 @@ func TestMeshObserverDisabledBackoffWithClientLinks(t *testing.T) {
 	obs.ClientLinks()
 	if calls != 2 {
 		t.Fatalf("expected refresh after 60s, calls=%d", calls)
+	}
+}
+
+func TestTwoHopMeshPort(t *testing.T) {
+	const parent = "aa:bb:cc:00:00:02"
+	const child = "aa:bb:cc:00:00:03"
+	xml := `<Tbl name="LaninfoDev" RowCount="1"><Row No="0"><DM name="MACAddress" val="aa:bb:cc:00:00:03"/><DM name="DevMeshType" val="2"/><DM name="ParentDeviceMac" val="aa:bb:cc:00:00:02"/><DM name="Interface" val="eth4"/><DM name="Port" val="4"/></Row></Tbl>`
+	got := ParseLaninfoDeviceLinks(xml, map[string]string{parent: "upstairs"}, time.Now())[child]
+	if got.MeshParent != "upstairs" || got.PortLabel != "" || got.ConnectionType != "wired" {
+		t.Fatalf("two-hop node: %+v", got)
+	}
+}
+
+func TestConcurrentMeshSnapshotsAndLinks(t *testing.T) {
+	var calls atomic.Int32
+	entered, release, done := make(chan struct{}, 2), make(chan struct{}), make(chan struct{}, 2)
+	obs := NewMeshDataObserver(func(context.Context) MeshSnapshotResult {
+		calls.Add(1)
+		<-release
+		return MeshSnapshotResult{ClientLinks: map[string]DeviceLinkMeta{"client": {Active: true}}}
+	}, func() time.Time {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		return time.Unix(100, 0)
+	})
+	go func() { obs.Snapshot(); done <- struct{}{} }()
+	go func() { links := obs.ClientLinks(); delete(links, "client"); done <- struct{}{} }()
+	<-entered
+	<-entered
+	close(release)
+	<-done
+	<-done
+	if !obs.ClientLinks()["client"].Active || calls.Load() != 1 {
+		t.Fatalf("cache mutated or duplicate calls: %d", calls.Load())
 	}
 }

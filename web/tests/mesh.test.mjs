@@ -96,3 +96,18 @@ test('deviceConnectionType and formatDeviceLinkLabel distinguish wired ports, su
     '无线回程 5G',
   )
 })
+
+test('only physical LAN interfaces supply a local port label', () => {
+  for (const iface of ['eth0', 'eth1.100', 'eth9', 'eth10']) {
+    assert.equal(deviceConnectionType({ interface: iface }), '')
+    assert.doesNotMatch(formatDeviceLinkLabel({ interface: iface }), /LAN/)
+  }
+  for (const iface of ['ath0', 'ra0', 'rai0']) {
+    assert.equal(deviceConnectionType({ interface: iface }), 'wifi')
+  }
+  assert.equal(formatDeviceLinkLabel({ interface: 'eth8' }), '有线 LAN8')
+  assert.equal(
+    formatDeviceLinkLabel({ is_mesh_node: true, mesh_parent: '客厅', interface: 'eth4' }),
+    '客厅 · 有线',
+  )
+})
