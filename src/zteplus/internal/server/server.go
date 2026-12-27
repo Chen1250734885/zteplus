@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zteplus/internal/auth"
@@ -68,6 +69,9 @@ type Server struct {
 	rpkgGate             sync.Mutex
 	pluginUpdateCheckMu  sync.Mutex
 	pluginUpdateChecking bool
+	pluginUpdateSeq      atomic.Uint64
+	pluginUpdateSeqMu    sync.Mutex
+	pluginUpdateSeqMap   map[string]uint64
 	addrMu               sync.RWMutex
 	be                   Backend
 	cfg                  Config

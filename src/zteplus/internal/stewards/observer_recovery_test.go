@@ -2,6 +2,7 @@ package stewards
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -109,5 +110,32 @@ func TestPortCachePartialAndBackoff(t *testing.T) {
 	s.readSample("eth0", now.Add(switchCheck), false)
 	if cmd.calls != 3 {
 		t.Fatal(cmd.calls)
+	}
+	// Even when cache is healthy, repeated hardware baseline failures must back off per port.
+	s.readSample("eth0", now.Add(switchCheck+time.Second), true)
+	s.readSample("eth0", now.Add(switchCheck+2*time.Second), true)
+	if cmd.calls != 3 {
+		t.Fatalf("expected failed hardware baseline backed off, got calls=%d", cmd.calls)
+	}
+}
+
+func TestMeshProbeSplitsBudgetAcrossMultipleARPAddresses(t *testing.T) {
+	const mac = "aa:bb:cc:00:00:09"
+	arp := meshARPRow("192.168.5.10", "0x2", mac, "br0") +
+		meshARPRow("192.168.5.11", "0x2", mac, "br0")
+	dial := func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if addr == "192.168.5.10:80" {
+			// First (sorted) IP is dead and blocks until its sliced budget expires.
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		if addr == "192.168.5.11:80" {
+			return nil, meshRefused()
+		}
+		return nil, errors.New("unexpected")
+	}
+	got := probeMeshNodes(t.Context(), []string{mac}, []byte(meshARPHeader+arp), dial, 200*time.Millisecond)
+	if got[mac] != "192.168.5.11" {
+		t.Fatalf("expected fallback to reachable second IP after sliced timeout, got %v", got)
 	}
 }

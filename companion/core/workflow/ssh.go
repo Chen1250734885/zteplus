@@ -594,9 +594,20 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 				return nil, fmt.Errorf("workflow: 无法备份已存在的 %s，拒绝覆盖", SSH32Dir)
 			}
 		}
+		staging := &ssh32StagingTracker{}
 		recoverDeployment := func() error {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer rbCancel()
+			runOnce := func(tr Transport) error {
+				if !res.PreExistingDir {
+					return cleanupSSH32StagingFiles(rbCtx, tr, staging.paths)
+				}
+				if _, _, rbCode, rbErr := tr.Run(rbCtx, "if [ -d /tmp/zteplus-ssh32.prev ]; then rm -rf "+SSH32Dir+" && mv /tmp/zteplus-ssh32.prev "+SSH32Dir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
+					return fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", SSH32Dir, rbCode, rbErr)
+				}
+				_, _, _, _ = tr.Run(rbCtx, "/bin/sh "+SSH32Dir+"/start.sh 2>/dev/null || true")
+				return nil
+			}
 			rbTr, rbClose, rbConnErr := acquireRecoveryTransport(rbCtx, write, telnetBootstrapped, req, deps, backup)
 			if rbConnErr != nil {
 				return fmt.Errorf("回滚原 %s 失败（无法重连路由器）: %w", SSH32Dir, rbConnErr)
@@ -605,17 +616,27 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 				// Keep the recovery connection for the deferred UU restore.
 				rbTransport, closeRecovery = rbTr, rbClose
 			}
-			if !res.PreExistingDir {
-				return cleanupSSH32Staging(rbCtx, rbTr)
+			rbErr := runOnce(rbTr)
+			if rbErr != nil && telnetBootstrapped && rbClose == nil && (isRetryableTelnetError(rbErr) || errors.Is(rbErr, telnet.ErrClosed)) {
+				if write != nil {
+					_ = write.Close()
+					write = nil
+					rbTransport = nil
+				}
+				freshTr, freshClose, freshErr := acquireRecoveryTransport(rbCtx, nil, telnetBootstrapped, req, deps, backup)
+				if freshErr != nil {
+					return errors.Join(rbErr, fmt.Errorf("重连清理失败: %w", freshErr))
+				}
+				rbTransport, closeRecovery = freshTr, freshClose
+				rbErr = runOnce(freshTr)
 			}
-			if _, _, rbCode, rbErr := rbTr.Run(rbCtx, "if [ -d /tmp/zteplus-ssh32.prev ]; then rm -rf "+SSH32Dir+" && mv /tmp/zteplus-ssh32.prev "+SSH32Dir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
-				return fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", SSH32Dir, rbCode, rbErr)
+			if rbErr == nil && !res.PreExistingDir {
+				staging.clear()
 			}
-			_, _, _, _ = rbTr.Run(rbCtx, "/bin/sh "+SSH32Dir+"/start.sh 2>/dev/null || true")
-			return nil
+			return rbErr
 		}
 		failWithRollback := func(err error) (*SSHResult, error) {
-			if telnetBootstrapped && write != nil && (isRetryableTelnetError(err) || ctx.Err() != nil) {
+			if telnetBootstrapped && write != nil && (isRetryableTelnetError(err) || errors.Is(err, telnet.ErrClosed) || ctx.Err() != nil) {
 				_ = write.Close()
 				write = nil
 				rbTransport = nil
@@ -630,8 +651,15 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 		deployCtx := withLiteHTTPPullState(ctx)
 		uploadedFiles := map[string]bool{}
 		deploySSH32 := func() error {
-			if err := uploadSSH32TreeTracked(deployCtx, write, req.HostOrDefault(), dropbear, authorizedLine, opts.ReplaceAllKeys, uploadedFiles); err != nil {
+			if err := uploadSSH32TreeWithStaging(deployCtx, write, req.HostOrDefault(), dropbear, authorizedLine, opts.ReplaceAllKeys, uploadedFiles, staging); err != nil {
 				return err
+			}
+			if !startup.qduu {
+				staging.add(
+					SSH32AppDir+"/control.b64", SSH32AppDir+"/control.tmp",
+					SSH32AppDir+"/start.sh.b64", SSH32AppDir+"/start.sh.tmp",
+					SSH32AppDir+"/stop.sh.b64", SSH32AppDir+"/stop.sh.tmp",
+				)
 			}
 			return startup.deploy(deployCtx, write, req.HostOrDefault())
 		}
@@ -648,9 +676,10 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 							}
 							startup.qduuChanges = qduuChanges{}
 						}
-						if cleanErr := cleanupSSH32Staging(ctx, write); cleanErr != nil {
+						if cleanErr := cleanupSSH32StagingFiles(ctx, write, staging.paths); cleanErr != nil {
 							return failWithRollback(fmt.Errorf("重试前清理临时文件失败: %w", cleanErr))
 						}
+						staging.clear()
 						var remaining []dropbearFile
 						for _, f := range dropbear {
 							if uploadedFiles[f.Name] {
@@ -1693,9 +1722,48 @@ func readDropbearHostKeyFingerprint(ctx context.Context, tr Transport) (string, 
 	return "", fmt.Errorf("no parseable host public key in dropbearkey output")
 }
 
-func cleanupSSH32Staging(ctx context.Context, tr Transport) error {
-	return removeSSH32Staging(ctx, tr, fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/dbd/*.tmp %s/dbd/*.b64 %s/*.tmp %s/*.b64",
-		SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir, SSH32AppDir, SSH32AppDir))
+type ssh32StagingTracker struct {
+	paths []string
+	seen  map[string]bool
+}
+
+func (s *ssh32StagingTracker) add(paths ...string) {
+	if s == nil {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	for _, p := range paths {
+		if p != "" && !s.seen[p] {
+			s.seen[p] = true
+			s.paths = append(s.paths, p)
+		}
+	}
+}
+
+func (s *ssh32StagingTracker) clear() {
+	if s == nil {
+		return
+	}
+	s.paths = nil
+	s.seen = nil
+}
+
+func cleanupSSH32StagingFiles(ctx context.Context, tr Transport, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	quoted := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" {
+			quoted = append(quoted, shellQuote(p))
+		}
+	}
+	if len(quoted) == 0 {
+		return nil
+	}
+	return removeSSH32Staging(ctx, tr, "rm -f "+strings.Join(quoted, " "))
 }
 
 func removeSSH32Staging(ctx context.Context, tr Transport, cmd string) error {
@@ -1807,6 +1875,10 @@ func uploadSSH32Tree(ctx context.Context, tr Transport, files []dropbearFile, au
 }
 
 func uploadSSH32TreeTracked(ctx context.Context, tr Transport, host string, files []dropbearFile, authorizedLine string, replaceAllKeys bool, uploadedFiles map[string]bool) error {
+	return uploadSSH32TreeWithStaging(ctx, tr, host, files, authorizedLine, replaceAllKeys, uploadedFiles, nil)
+}
+
+func uploadSSH32TreeWithStaging(ctx context.Context, tr Transport, host string, files []dropbearFile, authorizedLine string, replaceAllKeys bool, uploadedFiles map[string]bool, staging *ssh32StagingTracker) error {
 	authPath := SSH32Dir + "/dbd/authorized_keys"
 	var authData []byte
 	if replaceAllKeys {
@@ -1837,11 +1909,15 @@ func uploadSSH32TreeTracked(ctx context.Context, tr Transport, host string, file
 			perm = 0o755
 		}
 		remote := SSH32Dir + "/" + f.Name
+		if len(f.Data) >= ssh32HTTPPullMinBytes && wantsSSH32HTTPPull(tr) && !liteHTTPPullDisabled(ctx) {
+			staging.add(remote + ".tmp")
+		}
 		pulled, pullErr := trySSH32HTTPPull(ctx, tr, host, remote, f.Data, perm)
 		if pullErr != nil {
 			return fmt.Errorf("workflow: 上传 %s 失败: %w", remote, pullErr)
 		}
 		if !pulled {
+			staging.add(remote+".b64", remote+".tmp")
 			if err := tr.UploadBytes(ctx, remote, f.Data, perm); err != nil {
 				return fmt.Errorf("workflow: 上传 %s 失败: %w", remote, err)
 			}
@@ -1850,6 +1926,7 @@ func uploadSSH32TreeTracked(ctx context.Context, tr Transport, host string, file
 			uploadedFiles[f.Name] = true
 		}
 	}
+	staging.add(authPath+".b64", authPath+".tmp")
 	if err := tr.UploadBytes(ctx, authPath, authData, 0o600); err != nil {
 		return fmt.Errorf("workflow: 写入 authorized_keys 失败: %w", err)
 	}

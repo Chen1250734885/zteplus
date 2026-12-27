@@ -742,6 +742,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 			a.log.Printf("standalone dns: %v", err)
 			a.pluginWarning("本地 DNS 初始化失败，插件未启动。请检查 DNS 监听和网络接管。")
 			a.pluginHost.bootFailed.Store(true)
+			if !a.localDNSNeeded(cfg) || (a.dns != nil && a.dns.Running()) {
+				a.pluginHost.dpBootFailed.Store(true)
+			}
 		}
 		a.modeMu.Unlock()
 		_ = a.sec.CheckCached(ctx, 60*time.Second)
@@ -1461,7 +1464,14 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 	cfg := a.store.Get()
 	// Read the applied state, even in safe mode. A diagnostic Snapshot would
 	// run an extra iptables probe under both locks before we can bypass DNS.
-	if a.dp.DNSCaptureActive() && (a.safeMode.Load() || !a.localDNSNeeded(cfg) || a.dns == nil || !a.dns.Running()) {
+	dnsUnwanted := a.safeMode.Load() || !a.localDNSNeeded(cfg) || a.dns == nil || !a.dns.Running()
+	dpWantsDNS := a.dp.DNSCaptureActive()
+	if !dpWantsDNS {
+		if p, ok := a.dp.(interface{ StandaloneDNSPending() bool }); ok {
+			dpWantsDNS = p.StandaloneDNSPending()
+		}
+	}
+	if dnsUnwanted && dpWantsDNS {
 		err := a.dp.Bypass(ctx)
 		if a.dns != nil && a.dnsDetached(err) {
 			a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
@@ -1469,7 +1479,11 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return a.dp.EnsureSecGuard(ctx)
+		secErr := a.dp.EnsureSecGuard(ctx)
+		if secErr == nil {
+			a.maybeRecoverPluginBoot(ctx, cfg)
+		}
+		return secErr
 	}
 	if a.dualWANDNS != nil && !a.safeMode.Load() {
 		if err := a.refreshDualWANDNSLocked(ctx, cfg); err != nil {
@@ -1480,6 +1494,9 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 	err := a.dp.Reconcile(ctx)
 	if a.dns != nil && a.dns.Running() && a.dnsDetached(err) {
 		a.stopUnusedLocalDNSListenersDNSSynced(ctx, cfg)
+	}
+	if err == nil {
+		a.maybeRecoverPluginBoot(ctx, cfg)
 	}
 	return err
 }

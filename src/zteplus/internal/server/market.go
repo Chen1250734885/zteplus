@@ -736,6 +736,7 @@ type marketSearchCacheEntry struct {
 type marketReleaseCacheEntry struct {
 	release marketRelease
 	expires time.Time
+	seq     uint64
 }
 
 type marketRepoMeta struct {
@@ -970,6 +971,10 @@ func (mc *marketCache) getRelease(repo string) (marketRelease, bool) {
 }
 
 func (mc *marketCache) putRelease(repo string, rel marketRelease) {
+	mc.putReleaseIfNewer(repo, rel, 0)
+}
+
+func (mc *marketCache) putReleaseIfNewer(repo string, rel marketRelease, seq uint64) {
 	ttl := marketCacheTTL
 	if ttl <= 0 {
 		return
@@ -981,7 +986,11 @@ func (mc *marketCache) putRelease(repo string, rel marketRelease) {
 	if mc.releases == nil {
 		mc.releases = make(map[string]marketReleaseCacheEntry, marketCacheMaxEntries)
 	}
-	if _, exists := mc.releases[key]; !exists {
+	if prev, exists := mc.releases[key]; exists {
+		if seq > 0 && prev.seq > seq && now.Before(prev.expires) {
+			return
+		}
+	} else {
 		for len(mc.releases) >= marketCacheMaxEntries && len(mc.rOrder) > 0 {
 			oldest := mc.rOrder[0]
 			mc.rOrder = mc.rOrder[1:]
@@ -991,6 +1000,7 @@ func (mc *marketCache) putRelease(repo string, rel marketRelease) {
 	mc.releases[key] = marketReleaseCacheEntry{
 		release: cloneMarketRelease(rel),
 		expires: now.Add(ttl),
+		seq:     seq,
 	}
 	mc.rOrder = lruTouch(mc.rOrder, key)
 }

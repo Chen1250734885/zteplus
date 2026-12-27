@@ -244,7 +244,7 @@ func (c *Client) runWithTimeout(ctx context.Context, command string, timeout tim
 		return "", "", 1, errors.New("telnet: missing start sentinel")
 	}
 	body = body[idx+len(startMark)+1:]
-	return trimOutput(body), "", code, nil
+	return trimBlankLines(body), "", code, nil
 }
 
 // findExitStatus locates the last "<rcMark><digits>" occurrence in buf and
@@ -273,6 +273,21 @@ func findExitStatus(buf []byte, rcMark string) (string, int, bool) {
 		return text, 0, false
 	}
 	return text[:idx], code, true
+}
+
+// trimBlankLines strips only leading and trailing empty lines from a
+// sentinel-delimited command stdout so valid output lines ending with '#' or
+// '$' (such as "invoice #") are never truncated as shell prompts.
+func trimBlankLines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // trimOutput strips the echoed command line and trailing prompt noise.
@@ -573,7 +588,7 @@ func formatTelnetCmdErr(prefix, out string) error {
 }
 
 var (
-	remoteSecretKVRE = regexp.MustCompile(`(?i)\b(password|passwd|pwd|ts_upwd|wpa_psk|wpapsk|psk|private_key|passphrase|token|secret|authorization)\b["']?(\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"]*"?|'[^']*'?|\S+)`)
+	remoteSecretKVRE = regexp.MustCompile(`(?i)\b([a-z0-9_]*(?:password|passwd|pwd|token|secret|psk)|wpakey|wpa_key|wpa|ts_upwd|private_key|passphrase|api_key|apikey|authorization)\b["']?(\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"]*"?|'[^']*'?|\S+)`)
 	remotePayloadRE  = regexp.MustCompile(`(?i)\bDB\s+(?:set|get|show|dump)\b|<[!?/]?[a-z][^>]*>|<(?:dm|row|tbl|db)\b|\bname\s*=.*\bval\s*=`)
 	remotePEMRE      = regexp.MustCompile(`(?i)(?:BEGIN|END) (?:[A-Z0-9-]+ )*PRIVATE KEY`)
 	remoteLongBlobRE = regexp.MustCompile(`[A-Za-z0-9+/=_%~-]{48,}`)

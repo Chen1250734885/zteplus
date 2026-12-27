@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"strconv"
+	"sync"
 	"time"
 
 	"zteplus/internal/hwprofile"
@@ -14,12 +15,14 @@ type portReader func(port byte) (netCounters, bool)
 // SwitchStats reads the physical port counters, including hardware-forwarded
 // packets. The WAN and device samplers share the mapping and stock cache.
 type SwitchStats struct {
-	cmd     CommandRunner
-	wan     string
-	wanPort byte
-	lan     uint16 // One bit per physical LAN port.
-	direct  portReader
-	cache   *portCache
+	cmd         CommandRunner
+	wan         string
+	wanPort     byte
+	lan         uint16 // One bit per physical LAN port.
+	direct      portReader
+	cache       *portCache
+	failMu      sync.Mutex
+	failRetryAt [9]time.Time
 }
 
 // verifiedSwitchBoards strictly allowlists router models whose switch port
@@ -111,23 +114,41 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 	return s
 }
 
-// Throttle the command fallback independently per missing or stalled port.
-// A healthy WAN cache still needs periodic hardware anchors.
+// Throttle the command fallback independently per missing, stalled, or
+// repeatedly failing port when running in cache mode without a direct reader.
 func (s *SwitchStats) readSample(iface string, now time.Time, healthy bool) (netCounters, bool) {
-	if c := s.cache; c != nil && s.direct == nil && !healthy {
-		n, ok := ethIndex(iface)
-		if !ok {
-			return netCounters{}, false
-		}
-		c.mu.Lock()
-		if now.Before(c.retryAt[n]) {
-			c.mu.Unlock()
-			return netCounters{}, false
-		}
-		c.retryAt[n] = now.Add(switchCheck)
-		c.mu.Unlock()
+	n, ok := ethIndex(iface)
+	if !ok {
+		return netCounters{}, false
 	}
-	return s.read(iface)
+	if c := s.cache; c != nil && s.direct == nil {
+		if !healthy {
+			c.mu.Lock()
+			if now.Before(c.retryAt[n]) {
+				c.mu.Unlock()
+				return netCounters{}, false
+			}
+			c.retryAt[n] = now.Add(switchCheck)
+			c.mu.Unlock()
+		}
+		s.failMu.Lock()
+		if now.Before(s.failRetryAt[n]) {
+			s.failMu.Unlock()
+			return netCounters{}, false
+		}
+		s.failMu.Unlock()
+	}
+	ctr, ok := s.read(iface)
+	if s.cache != nil && s.direct == nil {
+		s.failMu.Lock()
+		if ok {
+			s.failRetryAt[n] = time.Time{}
+		} else {
+			s.failRetryAt[n] = now.Add(switchCheck)
+		}
+		s.failMu.Unlock()
+	}
+	return ctr, ok
 }
 
 func (s *SwitchStats) read(iface string) (netCounters, bool) {

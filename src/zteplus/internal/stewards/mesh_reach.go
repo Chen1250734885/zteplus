@@ -89,12 +89,29 @@ func probeMeshNodes(ctx context.Context, macs []string, arp []byte, dial meshDia
 			dialCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			slices.SortFunc(ips, netip.Addr.Compare)
-			for _, addr := range slices.Compact(ips) {
+			unique := slices.Compact(ips)
+			for i, addr := range unique {
 				if dialCtx.Err() != nil {
 					return
 				}
+				attemptCtx := dialCtx
+				var attemptCancel context.CancelFunc
+				if rem := len(unique) - i; rem > 1 {
+					if dl, ok := dialCtx.Deadline(); ok {
+						if left := time.Until(dl); left > 0 {
+							sliceBudget := left / time.Duration(rem)
+							if sliceBudget < 50*time.Millisecond && left > 50*time.Millisecond {
+								sliceBudget = 50 * time.Millisecond
+							}
+							attemptCtx, attemptCancel = context.WithTimeout(dialCtx, sliceBudget)
+						}
+					}
+				}
 				ip := addr.String()
-				conn, err := dial(dialCtx, "tcp4", net.JoinHostPort(ip, "80"))
+				conn, err := dial(attemptCtx, "tcp4", net.JoinHostPort(ip, "80"))
+				if attemptCancel != nil {
+					attemptCancel()
+				}
 				if err == nil {
 					_ = conn.Close()
 				} else if !errors.Is(err, syscall.ECONNREFUSED) {

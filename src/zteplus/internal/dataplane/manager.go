@@ -273,7 +273,14 @@ const firewallProbeTimeout = 3 * time.Second
 // A timed-out listing (including abandoned output pipes) must never be
 // interpreted as a missing chain. Only the read gets a short deadline.
 func probeInterrupted(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, exec.ErrWaitDelay)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, exec.ErrWaitDelay) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "xtables lock") || strings.Contains(low, "another app is currently holding")
 }
 
 func (m *Manager) listChain(ctx context.Context, table, chain string) (string, error) {
@@ -1158,9 +1165,16 @@ func redirectSpecs(base []string, port int) [][]string {
 }
 
 // SetDNSGuardEnabled updates the resolver availability bit used by the policy.
+// Disabling the listener also revokes any stale StandaloneDNS target so a later
+// Reconcile retry never reinstalls :53 -> :1054 redirects onto a stopped port.
 func (m *Manager) SetDNSGuardEnabled(enabled bool) {
 	m.mu.Lock()
 	m.o.DNSGuardEnabled = enabled
+	if !enabled && m.policy.StandaloneDNS {
+		m.policy.StandaloneDNS = false
+		m.applied = false
+		m.teardownPending = true
+	}
 	m.mu.Unlock()
 }
 
@@ -2401,6 +2415,14 @@ func (m *Manager) standaloneDNSPresentLocked(ctx context.Context) bool {
 
 func (m *Manager) isStandaloneDNSLocked() bool {
 	return (m.mode == model.ModeBypass || m.mode == model.ModeExplicit) && m.policy.StandaloneDNS
+}
+
+// StandaloneDNSPending reports whether the currently recorded policy still
+// targets standalone DNS capture, even if the last apply failed midway.
+func (m *Manager) StandaloneDNSPending() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isStandaloneDNSLocked()
 }
 
 func (m *Manager) dnsCaptureActiveLocked() bool {

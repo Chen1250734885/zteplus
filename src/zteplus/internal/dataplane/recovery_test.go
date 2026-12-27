@@ -236,3 +236,52 @@ func TestFailedIPv6NATReadIsNotMissingModule(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSetDNSGuardDisabledRevokesStandaloneDNSReplay(t *testing.T) {
+	m, k := newTestManager(t)
+	if err := m.Apply(t.Context(), model.ModeBypass, Policy{StandaloneDNS: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate DNS redirect missing + listener stopped while a prior repair failed.
+	m.SetDNSGuardEnabled(false)
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if m.DNSCaptureActive() || !m.DNSRedirectsRemoved() {
+		t.Fatalf("Reconcile replayed StandaloneDNS onto stopped listener: active=%v removed=%v", m.DNSCaptureActive(), m.DNSRedirectsRemoved())
+	}
+	if len(k.tables["nat"][ChainDNSRedir]) != 0 {
+		t.Fatalf("expected DNS chain cleared, got %v", k.tables["nat"][ChainDNSRedir])
+	}
+}
+
+func TestXtablesLockContentionDoesNotPermanentlyAbortDNSRepair(t *testing.T) {
+	m, k := newTestManager(t)
+	k.ip6Enabled = true
+	if err := m.Apply(t.Context(), model.ModeBypass, Policy{StandaloneDNS: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Delete DNS jump and inject a single transient xtables lock contention on ip6tables -t nat -S.
+	k.tables["nat"]["PREROUTING"] = nil
+	lockErr := errors.New("Another app is currently holding the xtables lock. Perhaps you want to use the -w option?")
+	k.failHook = func(tool string, args []string) error {
+		if tool == "ip6tables" && strings.Join(args, " ") == "-t nat -S" {
+			return lockErr
+		}
+		return nil
+	}
+	if err := m.Reconcile(t.Context()); !errors.Is(err, lockErr) {
+		t.Fatalf("expected xtables lock error, got %v", err)
+	}
+	if m.Snapshot().Aborted {
+		t.Fatal("transient xtables lock contention must not permanently set aborted=true")
+	}
+	// Once lock clears, next Reconcile must restore DNS capture cleanly.
+	k.failHook = nil
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatalf("Reconcile after lock cleared failed: %v", err)
+	}
+	if !m.DNSCaptureActive() {
+		t.Fatal("DNS capture was not restored after transient xtables lock cleared")
+	}
+}

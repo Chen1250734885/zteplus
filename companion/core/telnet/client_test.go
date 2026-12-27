@@ -1035,6 +1035,26 @@ func TestSanitizeRemoteHintRedactsSecrets(t *testing.T) {
 			forbid:  "QUJDREVGR0hJ",
 			wantSub: "[REDACTED]",
 		},
+		{
+			in:      `api_token=tok_secret_123 WPAKey=WifiKey99 web_password=WebPw88 telnet_password=TelPw77`,
+			forbid:  "tok_secret_123",
+			wantSub: "[REDACTED]",
+		},
+		{
+			in:      `WPAKey=WifiKey99 web_password=WebPw88 telnet_password=TelPw77`,
+			forbid:  "WifiKey99",
+			wantSub: "[REDACTED]",
+		},
+		{
+			in:      `web_password=WebPw88 telnet_password=TelPw77`,
+			forbid:  "WebPw88",
+			wantSub: "[REDACTED]",
+		},
+		{
+			in:      `telnet_password=TelPw77`,
+			forbid:  "TelPw77",
+			wantSub: "[REDACTED]",
+		},
 	}
 	for _, tc := range cases {
 		got := SanitizeRemoteHint(tc.in)
@@ -1047,5 +1067,14 @@ func TestSanitizeRemoteHintRedactsSecrets(t *testing.T) {
 		if !strings.Contains(got, tc.wantSub) {
 			t.Errorf("sanitizeRemoteHint(%q) = %q, want %q", tc.in, got, tc.wantSub)
 		}
+	}
+}
+
+func TestTrimBlankLinesPreservesTrailingHashAndDollarLines(t *testing.T) {
+	if got := trimBlankLines("\none\ninvoice #\n"); got != "one\ninvoice #" {
+		t.Fatalf("trimBlankLines truncated hash line: %q", got)
+	}
+	if got := trimBlankLines("total 10$\r\n\r\n"); got != "total 10$" {
+		t.Fatalf("trimBlankLines truncated dollar line: %q", got)
 	}
 }

@@ -34,6 +34,11 @@ type pluginHost struct {
 	closing        atomic.Bool
 	restarting     atomic.Bool
 	bootFailed     atomic.Bool
+	dpBootFailed   atomic.Bool
+	activating     atomic.Bool
+	activateMu     sync.Mutex
+	activateCtx    context.Context
+	activateProbe  func(context.Context) error
 	bootCancel     atomic.Pointer[context.CancelFunc]
 	disabled       atomic.Bool
 	waitForConfirm bool
@@ -250,6 +255,10 @@ func (a *App) ActivatePlugins(ctx context.Context, probe func(context.Context) e
 		a.pluginWarning("本地维护通道不可用，已暂停插件")
 		return
 	}
+	h.activateMu.Lock()
+	h.activateCtx = ctx
+	h.activateProbe = probe
+	h.activateMu.Unlock()
 	if h.waitForConfirm {
 		select {
 		case <-ctx.Done():
@@ -325,6 +334,38 @@ func (a *App) ActivatePlugins(ctx context.Context, probe func(context.Context) e
 		return
 	}
 	a.autostartUntilRescue(ctx, m.Autostart)
+}
+
+// maybeRecoverPluginBoot clears a recoverable dataplane boot failure once
+// firewall reconcile and health checks succeed, then re-triggers plugin activation.
+func (a *App) maybeRecoverPluginBoot(ctx context.Context, cfg config.Config) {
+	h := &a.pluginHost
+	if !h.dpBootFailed.Load() || h.closing.Load() || h.restarting.Load() || a.dpBlocked() {
+		return
+	}
+	if a.localDNSNeeded(cfg) && (a.dns == nil || !a.dns.Running()) {
+		return
+	}
+	if !a.dp.Check(ctx).OK {
+		return
+	}
+	h.dpBootFailed.Store(false)
+	h.bootFailed.Store(false)
+	if h.ready.Load() || !a.live.Load() {
+		return
+	}
+	h.activateMu.Lock()
+	actCtx, actProbe := h.activateCtx, h.activateProbe
+	h.activateMu.Unlock()
+	if actCtx == nil || actProbe == nil || actCtx.Err() != nil {
+		return
+	}
+	if h.activating.CompareAndSwap(false, true) {
+		go func() {
+			defer h.activating.Store(false)
+			a.ActivatePlugins(actCtx, actProbe)
+		}()
+	}
 }
 
 // Retain the single-writer gate across cold start, but allow rescue to

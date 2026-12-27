@@ -912,7 +912,7 @@ func remoteErrDetail(out, errOut string) string {
 	if raw == "" {
 		raw = strings.TrimSpace(out)
 	}
-	snippet := telnet.SanitizeRemoteHint(raw)
+	snippet := telnet.SanitizeRemoteHint(Redact(raw))
 	if snippet == "" {
 		return ""
 	}

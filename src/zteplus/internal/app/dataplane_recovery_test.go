@@ -127,3 +127,37 @@ func TestStartupVersionRetryBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileDataplaneRecoversPluginBootFlag(t *testing.T) {
+	a, base := newDecoupleApp(t)
+	p := &recoveryPlane{decouplePlane: base, detached: true}
+	a.dp = p
+	if err := a.store.Update(func(c *config.Config) error {
+		c.Adblock.Enabled = false
+		c.DNS.Upstreams = nil
+		c.DNS.Hosts = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-recoverable boot failure (dpBootFailed=false) must remain latched.
+	a.pluginHost.bootFailed.Store(true)
+	a.pluginHost.dpBootFailed.Store(false)
+	if err := a.reconcileDataplane(t.Context()); err != nil {
+		t.Fatalf("reconcileDataplane failed: %v", err)
+	}
+	if !a.pluginHost.bootFailed.Load() {
+		t.Fatal("non-recoverable bootFailed must not be cleared by reconcile")
+	}
+
+	// Recoverable dataplane boot failure (e.g. startup IPv6 cleanup timeout) clears once Check().OK succeeds.
+	a.pluginHost.bootFailed.Store(true)
+	a.pluginHost.dpBootFailed.Store(true)
+	if err := a.reconcileDataplane(t.Context()); err != nil {
+		t.Fatalf("reconcileDataplane failed: %v", err)
+	}
+	if a.pluginHost.bootFailed.Load() || a.pluginHost.dpBootFailed.Load() {
+		t.Fatal("recoverable dataplane boot failure was not cleared after healthy reconcile")
+	}
+}

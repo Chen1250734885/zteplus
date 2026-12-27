@@ -946,3 +946,55 @@ func TestMarketCheckMirrorBudgetAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleBackgroundCheckDoesNotOverwriteNewerManualCheck(t *testing.T) {
+	disableMarketAPIMirror(t)
+	bgStarted := make(chan struct{})
+	bgRelease := make(chan struct{})
+	var bgCalls atomic.Int32
+
+	c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+		if bgCalls.Add(1) == 1 {
+			close(bgStarted)
+			<-bgRelease
+			// Older/stale background response sees v1.0.0.
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v1.0.0","assets":[{"state":"uploaded","name":"demo-any.rpkg","id":10,"size":100}]}`)), Request: req}, nil
+		}
+		// Newer manual check sees v2.0.0.
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v2.0.0","assets":[{"state":"uploaded","name":"demo-any.rpkg","id":20,"size":100}]}`)), Request: req}, nil
+	})}
+
+	target := rpkghost.UpdateTarget{ID: "demo", Version: "1.0.0", Repo: "example/demo", AssetID: 10, ETag: "etag-1"}
+	be := &checkUpdatesStub{client: c, targets: []rpkghost.UpdateTarget{target}}
+	s := &Server{be: be}
+
+	// Start slow background check first (seq=1).
+	bgDone := make(chan struct{})
+	go func() {
+		defer close(bgDone)
+		seq := s.pluginUpdateSeq.Add(1)
+		st, lat := s.checkReleaseDetailedWithSeq(t.Context(), c, be, target, false, seq)
+		s.commitPluginUpdateResult(be, target, st, lat, seq)
+	}()
+
+	<-bgStarted
+
+	// Run faster manual check (seq=2) -> must record available v2.0.0 and cache v2.0.0.
+	w := httptest.NewRecorder()
+	s.handleRPKGCheckUpdates(w, httptest.NewRequest(http.MethodPost, "/api/v1/rpkg/check-updates", nil))
+	if w.Code != http.StatusOK {
+		close(bgRelease)
+		t.Fatalf("manual check failed: %d", w.Code)
+	}
+
+	// Release slow background check -> must NOT overwrite v2.0.0 status or cache!
+	close(bgRelease)
+	<-bgDone
+
+	if got := be.results["demo"]; got != [2]string{"available", "v2.0.0"} {
+		t.Fatalf("stale background check overwrote manual check: got %v, want [available v2.0.0]", got)
+	}
+	if rel, ok := s.marketCache.getRelease("example/demo"); !ok || rel.Tag != "v2.0.0" {
+		t.Fatalf("stale background check reverted marketCache: ok=%v tag=%q", ok, rel.Tag)
+	}
+}

@@ -46,6 +46,22 @@ func sortUpdateTargets(targets []rpkghost.UpdateTarget) []rpkghost.UpdateTarget 
 	return out
 }
 
+func (s *Server) commitPluginUpdateResult(b marketUpdater, t rpkghost.UpdateTarget, status, latestVersion string, seq uint64) {
+	if s != nil && seq > 0 {
+		s.pluginUpdateSeqMu.Lock()
+		if s.pluginUpdateSeqMap == nil {
+			s.pluginUpdateSeqMap = map[string]uint64{}
+		}
+		if seq < s.pluginUpdateSeqMap[t.ID] {
+			s.pluginUpdateSeqMu.Unlock()
+			return
+		}
+		s.pluginUpdateSeqMap[t.ID] = seq
+		s.pluginUpdateSeqMu.Unlock()
+	}
+	recordPluginUpdateResult(b, t, status, latestVersion)
+}
+
 func (s *Server) checkUpdates(ctx context.Context) {
 	b, ok := s.be.(marketUpdater)
 	if !ok {
@@ -63,12 +79,13 @@ func (s *Server) checkUpdates(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			seq := s.pluginUpdateSeq.Add(1)
 			c := prepareMarketDownloadClient(b.MarketClient())
 			c.Jar = nil
 			check, done := context.WithTimeout(ctx, marketMetaTimeout+marketDownloadMaxTimeout+marketInstallTimeout)
-			status, latest := s.checkReleaseDetailed(check, c, b, t, true)
+			status, latest := s.checkReleaseDetailedWithSeq(check, c, b, t, true, seq)
 			done()
-			recordPluginUpdateResult(b, t, status, latest)
+			s.commitPluginUpdateResult(b, t, status, latest, seq)
 		}
 		timer.Reset(24 * time.Hour)
 	}
@@ -144,13 +161,14 @@ func (s *Server) handleRPKGCheckUpdates(w http.ResponseWriter, r *http.Request) 
 				}
 				return
 			}
-			status, latest := s.checkReleaseDetailed(ctx, client, b, target, false)
+			seq := s.pluginUpdateSeq.Add(1)
+			status, latest := s.checkReleaseDetailedWithSeq(ctx, client, b, target, false, seq)
 			checkErr := ctx.Err()
 			if checkErr != nil {
 				status = "failed"
 				latest = ""
 			} else {
-				recordPluginUpdateResult(b, target, status, latest)
+				s.commitPluginUpdateResult(b, target, status, latest, seq)
 			}
 			results[idx] = pluginUpdateCheckItem{
 				ID:             target.ID,
@@ -189,6 +207,10 @@ func checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, 
 }
 
 func (s *Server) checkReleaseDetailed(ctx context.Context, c *http.Client, b marketUpdater, t rpkghost.UpdateTarget, allowAutoInstall bool) (string, string) {
+	return s.checkReleaseDetailedWithSeq(ctx, c, b, t, allowAutoInstall, 0)
+}
+
+func (s *Server) checkReleaseDetailedWithSeq(ctx context.Context, c *http.Client, b marketUpdater, t rpkghost.UpdateTarget, allowAutoInstall bool, seq uint64) (string, string) {
 	if !validRepo(t.Repo) {
 		return "manual", ""
 	}
@@ -204,7 +226,7 @@ func (s *Server) checkReleaseDetailed(ctx context.Context, c *http.Client, b mar
 	if metaErr != nil || rel.Tag == "" {
 		return "failed", ""
 	}
-	s.marketCache.putRelease(t.Repo, rel)
+	s.marketCache.putReleaseIfNewer(t.Repo, rel, seq)
 	latest := strings.TrimSpace(rel.Tag)
 	order, comparable := rpkghost.ComparePluginVersions(rel.Tag, t.Version)
 	if comparable && order <= 0 {

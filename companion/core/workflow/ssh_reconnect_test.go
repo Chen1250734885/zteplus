@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -470,10 +472,9 @@ func TestFirstSSHDeploymentCleansStagingAfterFailure(t *testing.T) {
 					}
 				}
 				tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
-					if strings.HasPrefix(cmd, "rm -f ") && strings.Contains(cmd, "/*.tmp") {
-						want := fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/dbd/*.tmp %s/dbd/*.b64 %s/*.tmp %s/*.b64", SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir, SSH32AppDir, SSH32AppDir)
-						if cmd != want {
-							t.Fatalf("unexpected cleanup %q", cmd)
+					if strings.HasPrefix(cmd, "rm -f ") && strings.Contains(cmd, "dropbear.tmp") {
+						if strings.Contains(cmd, "/*.tmp") || strings.Contains(cmd, "/*.b64") || strings.Contains(cmd, "unrelated.b64") || strings.Contains(cmd, SSH32AppDir) {
+							t.Fatalf("cleanup must only remove touched staging files, got %q", cmd)
 						}
 						cleans++
 						if cancelUpload {
@@ -491,7 +492,12 @@ func TestFirstSSHDeploymentCleansStagingAfterFailure(t *testing.T) {
 					return telnet.ErrTimeout
 				}}, nil
 			}
+			// Pre-populate an unrelated file under /Plugin/apps/ssh32 that must never be deleted.
+			env.shell.files[SSH32AppDir+"/unrelated.b64"] = []byte("keep-me")
 			_, err := SetupSSH(ctx, req, env.deps, SetupSSHOptions{DropbearPath: writeSSH32Fixture(t, t.TempDir())}, env.emit())
+			if string(env.shell.files[SSH32AppDir+"/unrelated.b64"]) != "keep-me" {
+				t.Fatal("unrelated file under /Plugin/apps/ssh32 was unexpectedly removed")
+			}
 			if cancelUpload {
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "rc=7") || cleans != 1 || dials != 2 {
 					t.Fatalf("cancel recovery: %v cleans=%d dials=%d", err, cleans, dials)
@@ -500,6 +506,57 @@ func TestFirstSSHDeploymentCleansStagingAfterFailure(t *testing.T) {
 				t.Fatalf("retry recovery: %v cleans=%d dials=%d", err, cleans, dials)
 			}
 		})
+	}
+}
+
+func TestFirstSSHDeploymentENOSPCClosedTelnetReconnectsToClean(t *testing.T) {
+	origHook := liteEphemeralServerHook
+	liteEphemeralServerHook = func(string, []byte) (string, func(), error) { return "http://127.0.0.1/fixture", nil, nil }
+	defer func() { liteEphemeralServerHook = origHook }()
+
+	env := newTestEnv(t)
+	env.sshOpen = false
+	env.deps.Probe = func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort }
+	req := env.req()
+	req.TelnetPassword = "fixture-only"
+
+	// Build a dropbear fixture >= ssh32HTTPPullMinBytes so HTTP pull runs.
+	tree := writeSSH32Fixture(t, t.TempDir())
+	if err := os.WriteFile(filepath.Join(tree, "dropbear"), bytes.Repeat([]byte("D"), ssh32HTTPPullMinBytes+64), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dials, recoveryCleans := 0, 0
+	env.deps.OpenTelnet = func(c context.Context, _ Request) (Transport, error) {
+		dials++
+		if dials == 1 {
+			tr := &sshPullTestTransport{fakeShell: env.shell, wantPull: true}
+			tr.onRun = func(cmd string, _ time.Duration) (string, string, int, error) {
+				if strings.HasPrefix(cmd, "curl ") {
+					return "", "curl: (23) Failed writing body: No space left on device", 23, nil
+				}
+				if strings.HasPrefix(cmd, "rm -f ") && strings.Contains(cmd, "dropbear.tmp") {
+					return "", "", 1, telnet.ErrClosed
+				}
+				return "", "", 0, nil
+			}
+			return tr, nil
+		}
+		return &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
+			if strings.HasPrefix(cmd, "rm -f ") && strings.Contains(cmd, "dropbear.tmp") {
+				recoveryCleans++
+				return "", "", 0, nil, true
+			}
+			return "", "", 0, nil, false
+		}}, nil
+	}
+
+	_, err := SetupSSH(context.Background(), req, env.deps, SetupSSHOptions{DropbearPath: tree}, env.emit())
+	if !errors.Is(err, ErrFlashFloor) {
+		t.Fatalf("expected ErrFlashFloor preserved, got: %v", err)
+	}
+	if dials != 2 || recoveryCleans != 1 {
+		t.Fatalf("expected 1 recovery reconnect and 1 cleanup, got dials=%d cleans=%d err=%v", dials, recoveryCleans, err)
 	}
 }
 
@@ -547,13 +604,21 @@ func TestRemoteErrDetailUsesTelnetRedaction(t *testing.T) {
 		strings.Repeat("%41", 32),
 		strings.Repeat("界", 113) + strings.Repeat("abcd1234", 12),
 		"Authorization: Bearer fixture-secret",
+		"api_token=fixture-secret",
+		"WPAKey=fixture-secret",
+		"web_password=fixture-secret",
+		"telnet_password=fixture-secret",
 	} {
 		hint := telnet.SanitizeRemoteHint(raw)
 		if strings.Contains(hint, "fixture-secret") || strings.Contains(hint, "abcd") || !strings.Contains(strings.ToLower(hint), "redact") {
 			t.Errorf("unsafe hint %q", hint)
 		}
-		if remoteErrDetail(raw, "") != "："+hint || remoteErrDetail("ignored", raw) != "："+hint {
-			t.Errorf("inconsistent hint for %q", raw)
+		detail := remoteErrDetail(raw, "")
+		if strings.Contains(detail, "fixture-secret") || strings.Contains(detail, "abcd") {
+			t.Errorf("unsafe remoteErrDetail %q for %q", detail, raw)
+		}
+		if detail != remoteErrDetail("ignored", raw) {
+			t.Errorf("inconsistent stderr/stdout redaction for %q", raw)
 		}
 	}
 }
