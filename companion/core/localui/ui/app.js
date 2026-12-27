@@ -4467,12 +4467,22 @@
         mq.addEventListener("change", syncVaultPlacement);
       }
     }
-    if (window.location.search.indexOf("token=") !== -1 && window.history && window.history.replaceState) {
+    var hadURLToken = window.location.search.indexOf("token=") !== -1;
+    if (hadURLToken && window.history && window.history.replaceState) {
       window.history.replaceState(null, "", window.location.pathname);
     }
     var serverRunning = false;
+    var sessionAuthError = "";
     var statusReq = fetch("/api/status", { credentials: "same-origin" })
-      .then(function (resp) { return resp.json(); })
+      .then(function (resp) {
+        if (resp.status === 401) {
+          sessionAuthError = hadURLToken
+            ? "浏览器拦截了本机 127.0.0.1 的会话 Cookie，工具箱无法通信：请在浏览器设置中允许本地 Cookie、关闭拦截扩展，或换用其他浏览器后重新双击打开工具箱。"
+            : "当前工具箱页面会话已失效（常见于浏览器恢复了旧标签页或直接打开了不含令牌的地址）：请关闭所有工具箱标签页与残留进程后，重新双击打开 ZTEPlus 工具箱。";
+          return { ok: false, code: "session_unauthorized", error: sessionAuthError };
+        }
+        return resp.json();
+      })
       .then(function (res) {
         if (res.ok && res.version && $("version")) {
           $("version").textContent = formatHeaderVersion(res.version);
@@ -4486,10 +4496,15 @@
         }
         if (res.ok && res.running) { serverRunning = true; }
         if (res.ok && res.about) { renderAboutMeta(res.about); }
+        if (!sessionAuthError) {
+          connectEvents();
+        }
       })
-      .catch(function () { /* ignore */ });
-
-    connectEvents();
+      .catch(function () {
+        if (!sessionAuthError) {
+          connectEvents();
+        }
+      });
 
     var uploadInput = $("file-upload-input");
     if (uploadInput) {
@@ -4501,11 +4516,19 @@
     }
 
     Promise.all([loadCapabilities(), statusReq])
-      .then(function () { return loadInitialProfile(); })
+      .then(function () {
+        if (sessionAuthError) {
+          showGate(sessionAuthError);
+          return null;
+        }
+        return loadInitialProfile();
+      })
       .then(function (p) {
+        if (sessionAuthError) { return null; }
         return discoverLocal(true).then(function () { return p; });
       })
       .then(function (p) {
+        if (sessionAuthError) { return; }
         refreshFiles();
         refreshBackups();
         if (serverRunning) {

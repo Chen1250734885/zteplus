@@ -752,7 +752,11 @@ func (s *server) security(next http.Handler) http.Handler {
 		// 4) Every API call needs a valid session token (Header, Bearer, Query, or Cookie).
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			if !s.authorized(r) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"ok":    false,
+					"code":  "session_unauthorized",
+					"error": "本机工具箱会话已失效或浏览器拦截了本地 Cookie：请关闭当前页面和残留的工具箱进程后重新双击打开；若仍提示此错误，请检查浏览器是否禁用了 127.0.0.1 的 Cookie，或更换浏览器重试。",
+				})
 				return
 			}
 		}

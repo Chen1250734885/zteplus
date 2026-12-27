@@ -126,6 +126,17 @@ func TestAPIRequiresAuth(t *testing.T) {
 		rec := do(t, h, http.MethodGet, path, nil, nil)
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s without a token = %d, want 401", path, rec.Code)
+			continue
+		}
+		var body struct {
+			OK    bool   `json:"ok"`
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Errorf("GET %s 401 response not JSON: %v (body=%q)", path, err, rec.Body.String())
+		} else if body.OK || body.Code != "session_unauthorized" || !strings.Contains(body.Error, "Cookie") {
+			t.Errorf("GET %s 401 payload = %+v, want actionable session_unauthorized JSON", path, body)
 		}
 	}
 }
