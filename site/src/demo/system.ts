@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 新功能\n\n- 新增 AI 原厂网页接口（:80）控制，验证密码后可直管 NAT、防火墙、定时重启、Mesh 漫游、DMZ 与按 MAC 限速\n- U 盘插件支持闪存与 U 盘双向迁移、安装去重与可选增量日志归档\n\n### 体验优化\n\n- 流量监控卡片适配双 WAN 分口展示，在线更新与市场支持跟随代理环境变量'
+const updateNotes = '### 新功能\n\n- 新增 AI 原厂网页接口（:80）控制，验证密码后可直管 NAT、防火墙、定时重启、Mesh 漫游、DMZ 与按 MAC 限速\n- ZTEPlus 工具箱新增 iOS 16 及以上版本的未签名 IPA（支持自签安装）\n- U 盘插件支持机内与 U 盘双向迁移、安装去重与可选增量日志归档，联网设备页支持插件动作入口\n\n### 体验优化与修复\n\n- 流量监控卡片适配双 WAN 分口展示，在线更新与市场支持跟随代理环境变量\n- 修复 AX5400 Pro+、星云 MAX 等机型重启后首次固化 SSH 偶发超时问题'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {

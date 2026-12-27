@@ -45,7 +45,7 @@ for (const [path, title, content, desc] of [
     '/',
     '原厂固件，无损增强',
     home(),
-    '中兴原厂路由器免刷机开源开永久 SSH 工具箱与增强面板（支持 BE7200 / BE6800 / BE5100 / BE3600 / 巡天 AX3000）。安卓手机连 Wi-Fi 即可冷备、开 SSH 并无损部署加密 DNS、热加载插件市场与 AI MCP，随时一键还原。',
+    '中兴原厂路由器免刷机开源开永久 SSH 工具箱与增强面板（支持星云 MAX / BE7200 / BE6800 / BE5100 / BE3600 / AX5400 Pro+ / AX3000）。手机（Android / iOS 未签名 IPA）连 Wi-Fi 即可冷备、开 SSH 并无损部署加密 DNS、热加载插件市场与 AI MCP，随时一键还原。',
   ],
   [
     '/download/',

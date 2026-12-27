@@ -320,7 +320,7 @@ export function home() {
       <p>Android 手机或 iPhone（iOS 16+ 未签名 IPA）连上路由器就能安装，不需要电脑和网线。用浏览器看网速、管理设备，设置全屋加密 DNS（DoT / DoH），过滤恶意和追踪域名。</p>
       <p>工具箱也可以独立使用。即使不装控制台，也能冷备配置、开关 Telnet、固化公钥 SSH、关闭静默升级或还原原厂。</p>
       ${textLink('/download/', '获取手机与桌面版工具箱')}</div>
-      <div class="devices-art">${shot('toolbox-desktop', 'ZTEPlus 工具箱桌面端')}${shot('toolbox-mobile', 'ZTEPlus 工具箱 Android 端', 'phone')}</div>
+      <div class="devices-art">${shot('toolbox-desktop', 'ZTEPlus 工具箱桌面端')}${shot('toolbox-mobile', 'ZTEPlus 工具箱手机端（Android / iOS）', 'phone')}</div>
     </div></section>
     <section class="wrap space"><div class="eyebrow">${icon('sparkles')}AI 与 MCP · 完整版</div>
       <h2>用对话管理家庭网络</h2><div class="split ai"><div class="use-cases">${ai
