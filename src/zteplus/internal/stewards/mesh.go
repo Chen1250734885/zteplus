@@ -225,8 +225,9 @@ func ParseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time) *model.Me
 	return parseMeshTopology(cfgXML, p1905XML, lanXML, now, nil)
 }
 
-// parseMeshTopology treats a node as online when either stock table marks it
-// active, and asks probe (when set) about the nodes neither table vouches for.
+// parseMeshTopology trusts P1905DeviceInfo.Active=1 and asks probe (when set)
+// about every other node: P1905 can stay inactive while a node is connected, and
+// LaninfoDev.Active can stay 1 after it lost power, so neither settles it alone.
 func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe meshReachProbe) *model.MeshTopology {
 	cfg := parseFirstRowFields(cfgXML)
 	if cfg["Enable"] != "1" {
@@ -306,8 +307,6 @@ func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe mes
 			// connect time rather than elapsed duration; derive real uptime from
 			// LinkTime (Unix epoch ms) relative to now.
 			if active {
-				// P1905DeviceInfo.Active can stay 0 while the node is connected.
-				node.Online = true
 				if upSec := parseMeshUptimeSeconds(row["LinkTime"], now); upSec > 0 {
 					node.UptimeSeconds = upSec
 				}
@@ -357,7 +356,9 @@ func parseMeshTopology(cfgXML, p1905XML, lanXML string, now time.Time, probe mes
 			for mac, ip := range probe(unconfirmed) {
 				if node, ok := nodesByMAC[mac]; ok {
 					node.Online = true
-					node.IP = ip
+					if ip != "" {
+						node.IP = ip
+					}
 				}
 			}
 		}
