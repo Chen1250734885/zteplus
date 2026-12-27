@@ -77,7 +77,7 @@ ${
   docs
     ? ''
     : `<footer><div class="wrap"><div class="footer-top">${logo}<nav>${links}<a href="${github}">GitHub ${icon('arrow-up-right')}</a></nav></div>
-<div class="footer-bottom"><span>独立开源社区项目，与中兴通讯无关联。仅用于自有零售设备。</span><button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button><button type="button" class="footer-link" data-open="sponsor">赞赏支持</button><a href="https://linux.do" target="_blank" rel="noopener noreferrer">LINUX DO 社区</a><a href="${github}/blob/main/LICENSE">核心 GPL-3.0</a><span>官方插件 MIT</span></div></div></footer>`
+<div class="footer-bottom"><span>独立开源社区项目，与中兴通讯无关联。按 GPL-3.0 原样提供，仅用于自有零售设备，请先冷备并自担风险。</span><button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button><button type="button" class="footer-link" data-open="sponsor">赞赏支持</button><a href="https://linux.do" target="_blank" rel="noopener noreferrer">LINUX DO 社区</a><a href="${github}/blob/main/LICENSE">核心 GPL-3.0</a><span>官方插件 MIT</span></div></div></footer>`
 }
 <dialog id="search" aria-label="搜索文档"><div class="search-field">${icon('search')}<input aria-label="输入关键词" type="search" placeholder="搜索文档、机型、命令…" autocomplete="off"><button type="button" class="search-clear" hidden aria-label="清空搜索">${icon('x')}</button><button type="button" data-close aria-label="关闭搜索">${icon('x')}</button></div>
 <div class="search-list"><div role="status"></div><div id="results"></div></div>

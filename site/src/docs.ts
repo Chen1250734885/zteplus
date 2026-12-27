@@ -655,7 +655,7 @@ export function buildDocs(search: SearchItem[], write: (path: string, html: stri
         : `<div class="crumbs"><a href="/docs/">文档中心</a>${icon('chevron-right')}<span>${escape(group)}</span>${icon('chevron-right')}<span aria-current="page">${escape(title)}</span></div>`
 
     const docFooter = `<footer class="doc-footer">
-      <span>独立开源社区项目，与中兴通讯无关联。仅用于自有零售设备。</span>
+      <span>独立开源社区项目，与中兴通讯无关联。按 GPL-3.0 原样提供，仅用于自有零售设备，请先冷备并自担风险。</span>
       <nav aria-label="文档页脚导航">
         <a href="/download/">下载工具箱</a>
         <a href="/devices/">支持机型</a>

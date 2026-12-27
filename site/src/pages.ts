@@ -453,7 +453,7 @@ export function downloadPage() {
     <details class="verify"><summary>${icon('shield-check')}如何校验下载文件？</summary><p>打开同一版本的 <a href="${dlBase}SHA256SUMS.txt" data-asset="SHA256SUMS.txt">SHA256SUMS.txt</a>（或直接核对 <a href="${ghBase}SHA256SUMS.txt" data-github-asset="SHA256SUMS.txt">GitHub 源站校验文件</a>），按文件名找到对应的 SHA256 值。用下方命令计算本地文件摘要，将「文件名」替换为下载文件的实际名称。Android 可使用本地文件校验工具。逐位核对，一致后再打开。</p>
     <dl><dt>Windows PowerShell</dt><dd><code>Get-FileHash -Algorithm SHA256 "文件名"</code></dd><dt>macOS</dt><dd><code>shasum -a 256 "文件名"</code></dd><dt>Linux</dt><dd><code>sha256sum "文件名"</code></dd></dl></details>
     <section class="quick"><h2>首次安装 · 约 3–5 分钟</h2>${steps()}
-    <aside class="notice">${icon('hard-drive')}<div><strong>请单独保存备份。</strong> 手机端（Android / iOS）冷备后点「导出」另存，桌面端备份与 SSH 私钥位于用户目录的 <code>Documents/ZTEPlus</code>。请勿公开这些文件。</div></aside>
+    <aside class="notice">${icon('hard-drive')}<div><strong>请单独保存备份。</strong> 手机端（Android / iOS）冷备后点「导出」另存，桌面端备份与 SSH 私钥位于用户目录的 <code>Documents/ZTEPlus</code>，请勿公开。开源项目按现状提供，操作前请记好宽带与 Wi-Fi 信息并自担使用风险。</div></aside>
     <aside class="notice warn">${icon('triangle-alert')}<div><strong>首次开启临时 Telnet 时路由器会重启约 1 分钟，请勿断电。</strong> 确认设备回连同一 Wi-Fi 后等待向导继续；装好后默认控制台地址为 <code>http://192.168.5.1:9099</code>（若改过网关请替换为实际地址）。</div></aside>
     <div class="actions">${textLink('/docs/install-and-restore/', '安装与恢复指南')}${textLink('/docs/companion/', '工具箱使用手册')}</div></section></div>`
 }
