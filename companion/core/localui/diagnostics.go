@@ -213,6 +213,9 @@ func classifyDiagnosticError(err error) string {
 	if errors.Is(err, workflow.ErrBackupRequired) {
 		return "backup_required"
 	}
+	if errors.Is(err, workflow.ErrFlashFloor) {
+		return "flash_or_ram_space_low"
+	}
 	if isCloudDownloadErr(err) {
 		return "cloud_download_failed"
 	}
@@ -220,6 +223,10 @@ func classifyDiagnosticError(err error) string {
 	switch {
 	case strings.Contains(msg, "坏块"):
 		return "nand_bad_blocks"
+	case strings.Contains(msg, "空间不足") || strings.Contains(msg, "enospc") || strings.Contains(msg, "no space left on device") || strings.Contains(msg, "底线") || strings.Contains(msg, "tmpfs"):
+		return "flash_or_ram_space_low"
+	case strings.Contains(msg, "只读挂载") || strings.Contains(msg, "read-only file system"):
+		return "remote_command_failed"
 	case strings.Contains(msg, "下载") || strings.Contains(msg, "manifest") || strings.Contains(msg, "镜像") || strings.Contains(msg, "release"):
 		return "cloud_download_failed"
 	case strings.Contains(msg, "software caused connection abort") || strings.Contains(msg, "connection reset by peer") || strings.Contains(msg, "broken pipe"):
@@ -252,8 +259,6 @@ func classifyDiagnosticError(err error) string {
 		return "web_auth_failed"
 	case strings.Contains(msg, "原厂后台") || strings.Contains(msg, "设备暂未连通") || strings.Contains(msg, "connection refused") || strings.Contains(msg, "no route to host") || strings.Contains(msg, "network is unreachable"):
 		return "web_unreachable"
-	case strings.Contains(msg, "空间不足") || strings.Contains(msg, "enospc") || strings.Contains(msg, "底线") || strings.Contains(msg, "tmpfs"):
-		return "flash_or_ram_space_low"
 	case strings.Contains(msg, "冷备") || strings.Contains(msg, "config.bin") || strings.Contains(msg, "往返校验"):
 		return "backup_failed"
 	case strings.Contains(msg, "桥接") || strings.Contains(msg, "slave") || strings.Contains(msg, "ap 模式"):

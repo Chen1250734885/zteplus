@@ -641,7 +641,7 @@ func (s *sr7011FakeShell) Run(_ context.Context, cmd string) (string, string, in
 		s.dirs[path.Dir(dst)] = true
 		s.files[dst] = raw
 		return "", "", 0, nil
-	case strings.HasPrefix(cmd, ": > "):
+	case strings.HasPrefix(cmd, "true > "), strings.HasPrefix(cmd, ": > "):
 		p := firstSingleQuoted(cmd)
 		if s.failUploadPath != "" && (p == s.failUploadPath || p == s.failUploadPath+".tmp") {
 			return "", "injected write failure for " + p, 1, nil

@@ -212,20 +212,7 @@ func (c *Client) runWithTimeout(ctx context.Context, command string, timeout tim
 	// Clear any pending prompt noise before writing.
 	c.reader.drain()
 
-	// The shell echoes the wrapped command back, so the wrapper must not
-	// contain anything that looks like a finished exit-status line. `%d` in the
-	// echo never matches the "=" + digits pattern, while the real output does —
-	// that is what makes the delimiter unambiguous.
-	// POSIX sh forbids "&;" inside `{ ...; }`; omit the trailing semicolon when
-	// the command ends with a background operator so detached jobs execute cleanly.
-	sep := ";"
-	if strings.HasSuffix(strings.TrimSpace(command), "&") {
-		sep = ""
-	}
-	wrapped := fmt.Sprintf(
-		"printf '\\n%s\\n'; { %s%s }; printf '\\n%s%%d\\n' \"$?\"\n",
-		startMark, command, sep, rcMark,
-	)
+	wrapped := wrapCommand(startMark, rcMark, command)
 	if err := c.send(wrapped); err != nil {
 		return "", "", 1, err
 	}
@@ -237,6 +224,9 @@ func (c *Client) runWithTimeout(ctx context.Context, command string, timeout tim
 	})
 	if err != nil {
 		if errors.Is(err, ErrTimeout) {
+			if hint := timeoutOutputHint(buf, startMark); hint != "" {
+				return "", "", 1, fmt.Errorf("%w after %s (%s)", ErrTimeout, timeout, hint)
+			}
 			return "", "", 1, fmt.Errorf("%w after %s", ErrTimeout, timeout)
 		}
 		return "", "", 1, err
@@ -250,6 +240,9 @@ func (c *Client) runWithTimeout(ctx context.Context, command string, timeout tim
 	// start marker) and the trailing wrapper fragment.
 	if idx := strings.LastIndex(body, startMark); idx >= 0 {
 		body = body[idx+len(startMark):]
+	}
+	if idx := strings.Index(body, "); printf"); idx >= 0 {
+		body = body[:idx]
 	}
 	if idx := strings.Index(body, "}; printf"); idx >= 0 {
 		body = body[:idx]
@@ -319,10 +312,12 @@ func (c *Client) UploadBytes(ctx context.Context, remotePath string, data []byte
 	}
 	tmpB64 := remotePath + ".b64"
 	tmpBin := remotePath + ".tmp"
-	if _, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf(": > %s", shellQuote(tmpB64)), writeTimeout); err != nil {
+	// Use regular built-in `true >` instead of POSIX special built-in `: >` so
+	// redirection errors (ENOSPC/EROFS/EACCES) never abort BusyBox ash lines.
+	if out, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf("true > %s", shellQuote(tmpB64)), writeTimeout); err != nil {
 		return err
 	} else if code != 0 {
-		return fmt.Errorf("telnet: cannot create %s (rc=%d)", tmpB64, code)
+		return formatTelnetCmdErr(fmt.Sprintf("telnet: cannot create %s (rc=%d)", tmpB64, code), out)
 	}
 
 	cleanupIfAlive := func(err error, paths ...string) {
@@ -346,12 +341,12 @@ func (c *Client) UploadBytes(ctx context.Context, remotePath string, data []byte
 			end = len(payload)
 		}
 		cmd := fmt.Sprintf("printf %%s %s >> %s", shellQuote(payload[i:end]), shellQuote(tmpB64))
-		if _, _, code, err := c.runWithTimeout(ctx, cmd, writeTimeout); err != nil {
+		if out, _, code, err := c.runWithTimeout(ctx, cmd, writeTimeout); err != nil {
 			cleanupIfAlive(err, tmpB64)
 			return err
 		} else if code != 0 {
 			cleanupIfAlive(nil, tmpB64)
-			return fmt.Errorf("telnet: base64 chunk write failed (rc=%d)", code)
+			return formatTelnetCmdErr(fmt.Sprintf("telnet: base64 chunk write failed (rc=%d)", code), out)
 		}
 	}
 
@@ -364,32 +359,32 @@ func (c *Client) UploadBytes(ctx context.Context, remotePath string, data []byte
 		shellQuote(tmpB64), shellQuote(tmpB64), shellQuote(tmpBin),
 		shellQuote(tmpB64),
 	)
-	if _, _, code, err := c.runWithTimeout(ctx, decodeCmd, decodeTimeout); err != nil {
+	if out, _, code, err := c.runWithTimeout(ctx, decodeCmd, decodeTimeout); err != nil {
 		cleanupIfAlive(err, tmpB64, tmpBin)
 		return err
 	} else if code != 0 {
 		cleanupIfAlive(nil, tmpB64, tmpBin)
-		return fmt.Errorf("telnet: base64 decode failed for %s (rc=%d)", remotePath, code)
+		return formatTelnetCmdErr(fmt.Sprintf("telnet: base64 decode failed for %s (rc=%d)", remotePath, code), out)
 	}
 	if err := c.VerifySHA256(ctx, tmpBin, data); err != nil {
 		cleanupIfAlive(err, tmpBin)
 		return err
 	}
 	if perm != 0 {
-		if _, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf("chmod %04o %s", perm, shellQuote(tmpBin)), writeTimeout); err != nil {
+		if out, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf("chmod %04o %s", perm, shellQuote(tmpBin)), writeTimeout); err != nil {
 			cleanupIfAlive(err, tmpBin)
 			return err
 		} else if code != 0 {
 			cleanupIfAlive(nil, tmpBin)
-			return fmt.Errorf("telnet: chmod failed for %s (rc=%d)", remotePath, code)
+			return formatTelnetCmdErr(fmt.Sprintf("telnet: chmod failed for %s (rc=%d)", remotePath, code), out)
 		}
 	}
-	if _, _, code, err := c.runWithTimeout(ctx, "mv "+shellQuote(tmpBin)+" "+shellQuote(remotePath), writeTimeout); err != nil {
+	if out, _, code, err := c.runWithTimeout(ctx, "mv "+shellQuote(tmpBin)+" "+shellQuote(remotePath), writeTimeout); err != nil {
 		cleanupIfAlive(err, tmpBin)
 		return err
 	} else if code != 0 {
 		cleanupIfAlive(nil, tmpBin)
-		return fmt.Errorf("telnet: rename failed for %s (rc=%d)", remotePath, code)
+		return formatTelnetCmdErr(fmt.Sprintf("telnet: rename failed for %s (rc=%d)", remotePath, code), out)
 	}
 	return nil
 }
@@ -469,12 +464,12 @@ func (c *Client) mkdirAllWithTimeout(ctx context.Context, dir string, timeout ti
 	if dir == "" || dir == "/" || dir == "." {
 		return nil
 	}
-	_, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf("mkdir -p %s", shellQuote(dir)), timeout)
+	out, _, code, err := c.runWithTimeout(ctx, fmt.Sprintf("mkdir -p %s", shellQuote(dir)), timeout)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("telnet: mkdir -p %s failed (rc=%d)", dir, code)
+		return formatTelnetCmdErr(fmt.Sprintf("telnet: mkdir -p %s failed (rc=%d)", dir, code), out)
 	}
 	return nil
 }
@@ -535,4 +530,78 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+// wrapCommand wraps command in a POSIX subshell `( ... )` flanked by unique
+// start and exit-status sentinels. Using `( ... )` instead of `{ ...; }` ensures:
+//  1. a redirection or expansion error on a POSIX special built-in (e.g. `: >`
+//     hitting ENOSPC/EROFS on BusyBox v1.17.2 ash) exits the subshell cleanly
+//     instead of aborting the outer command line and skipping the RC sentinel;
+//  2. an `exit N` inside command never kills the interactive Telnet shell;
+//  3. trailing `&` background commands remain valid POSIX syntax without `&;`.
+func wrapCommand(startMark, rcMark, command string) string {
+	subCmd := command
+	if strings.TrimSpace(subCmd) == "" {
+		subCmd = ":"
+	}
+	return fmt.Sprintf(
+		"printf '\\n%s\\n'; ( %s ); printf '\\n%s%%d\\n' \"$?\"\n",
+		startMark, subCmd, rcMark,
+	)
+}
+
+// timeoutOutputHint extracts sanitized runtime output printed AFTER the
+// executed startMark line (never the echoed command wrapper, where startMark
+// is followed by literal `\n';`) so timed-out commands surface real shell
+// errors (such as ENOSPC/EROFS) instead of discarding them.
+func timeoutOutputHint(buf []byte, startMark string) string {
+	if len(buf) == 0 || startMark == "" {
+		return ""
+	}
+	text := strings.ReplaceAll(string(buf), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	marker := startMark + "\n"
+	idx := strings.LastIndex(text, marker)
+	if idx < 0 {
+		return ""
+	}
+	return sanitizeRemoteHint(trimOutput(text[idx+len(marker):]), 120)
+}
+
+func formatTelnetCmdErr(prefix, out string) error {
+	if hint := sanitizeRemoteHint(out, 120); hint != "" {
+		return fmt.Errorf("%s: %s", prefix, hint)
+	}
+	return errors.New(prefix)
+}
+
+func sanitizeRemoteHint(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevSpace := false
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = r == ' '
+	}
+	clean := strings.TrimSpace(b.String())
+	if maxRunes > 0 {
+		runes := []rune(clean)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes]) + "…"
+		}
+	}
+	return clean
 }

@@ -67,7 +67,7 @@ func TestUploadFileLiteCurlTimeoutPropagatesAndDisablesBatchHTTPPull(t *testing.
 	}
 	// Must NOT have continued writing printf chunks onto the poisoned Telnet stream.
 	for _, cmd := range sh.seen {
-		if strings.HasPrefix(cmd, "printf '") || strings.HasPrefix(cmd, ": > ") {
+		if strings.HasPrefix(cmd, "printf '") || strings.HasPrefix(cmd, "true > ") || strings.HasPrefix(cmd, ": > ") {
 			t.Fatalf("uploadFileLite sent follow-up command %q after curl transport timeout", cmd)
 		}
 	}
@@ -398,5 +398,162 @@ func TestSetupSSHLiteRetryRechecksFlashFloorAndSurfacesRollbackFailure(t *testin
 	_, err := SetupSSH(context.Background(), req, deps, SetupSSHOptions{LockUpgrade: true}, nil)
 	if !errors.Is(err, ErrFlashFloor) {
 		t.Fatalf("expected ErrFlashFloor on low-space retry, got %v", err)
+	}
+	// Verify retry cleanup explicitly targets hidden .version.tmp / .version.b64.
+	if !containsSubstring(sh.seen, LiteHookDir+"/bin/.version.tmp") || !containsSubstring(sh.seen, LiteHookDir+"/bin/.version.b64") {
+		t.Fatalf("retry cleanup did not explicitly remove hidden .version.tmp/.version.b64: %v", sh.seen)
+	}
+}
+
+type customResultTransport struct {
+	Transport
+	onCmd func(cmd string) (out, errOut string, rc int, err error, handled bool)
+}
+
+func (c *customResultTransport) Run(ctx context.Context, cmd string) (string, string, int, error) {
+	if c.onCmd != nil {
+		if out, errOut, rc, err, ok := c.onCmd(cmd); ok {
+			return out, errOut, rc, err
+		}
+	}
+	return c.Transport.Run(ctx, cmd)
+}
+
+func (c *customResultTransport) RunWithTimeout(ctx context.Context, cmd string, _ time.Duration) (string, string, int, error) {
+	return c.Run(ctx, cmd)
+}
+
+func TestUploadFileLiteUsesTrueRedirectAndSurfacesDiskErrors(t *testing.T) {
+	origHook := liteEphemeralServerHook
+	defer func() { liteEphemeralServerHook = origHook }()
+
+	t.Run("printf_fallback_uses_true_redirect_and_surfaces_enospc", func(t *testing.T) {
+		liteEphemeralServerHook = nil
+		sh := newLiteFakeShell(8192)
+		var seenColon bool
+		tr := &customResultTransport{
+			Transport: sh,
+			onCmd: func(cmd string) (string, string, int, error, bool) {
+				if strings.HasPrefix(cmd, ": > ") {
+					seenColon = true
+				}
+				if strings.HasPrefix(cmd, "true > ") && strings.Contains(cmd, ".version.tmp") {
+					return "-sh: can't create /owdptsplugin/bin/owdpts/bin/.version.tmp: No space left on device", "", 2, nil, true
+				}
+				return "", "", 0, nil, false
+			},
+		}
+		err := uploadFileLite(withLiteHTTPPullState(context.Background()), tr, "127.0.0.1", "/owdptsplugin/bin/owdpts/bin/.version", []byte("99.0.0\n"), 0o644)
+		if seenColon {
+			t.Fatal("uploadFileLite emitted POSIX special built-in `: >` instead of `true >`")
+		}
+		if !errors.Is(err, ErrFlashFloor) || !strings.Contains(err.Error(), "No space left on device") {
+			t.Fatalf("uploadFileLite ENOSPC err = %v, want ErrFlashFloor with shell detail", err)
+		}
+		if isRetryableTelnetError(err) {
+			t.Fatalf("ENOSPC error must not be misclassified as retryable Telnet timeout: %v", err)
+		}
+	})
+
+	t.Run("curl_rc23_disk_error_fails_fast_without_masking", func(t *testing.T) {
+		liteEphemeralServerHook = func(host string, data []byte) (string, func(), error) {
+			return "http://127.0.0.1:65432/test", func() {}, nil
+		}
+		sh := newLiteFakeShell(8192)
+		var sawFallback bool
+		tr := &customResultTransport{
+			Transport: sh,
+			onCmd: func(cmd string) (string, string, int, error, bool) {
+				if strings.HasPrefix(cmd, "curl ") {
+					return "curl: (23) Failed to create the file /owdptsplugin/bin/owdpts/bin/.version.tmp: Read-only file system", "", 23, nil, true
+				}
+				if strings.HasPrefix(cmd, "true > ") || strings.HasPrefix(cmd, "printf '") {
+					sawFallback = true
+				}
+				return "", "", 0, nil, false
+			},
+		}
+		err := uploadFileLite(withLiteHTTPPullState(context.Background()), tr, "127.0.0.1", "/owdptsplugin/bin/owdpts/bin/.version", []byte("99.0.0\n"), 0o644)
+		if sawFallback {
+			t.Fatal("uploadFileLite fell back to printf after explicit curl rc=23 Read-only file system error")
+		}
+		if err == nil || !strings.Contains(err.Error(), "Read-only file system") || !strings.Contains(err.Error(), "curl rc=23") {
+			t.Fatalf("curl rc=23 disk err = %v, want explicit read-only detail", err)
+		}
+	})
+}
+
+func TestSetupSSHLitePreflightsOwdptsPartitionOverReusedTelnet(t *testing.T) {
+	origHook := liteEphemeralServerHook
+	liteEphemeralServerHook = makeLoopbackHTTPPullHook(t)
+	defer func() { liteEphemeralServerHook = origHook }()
+
+	for _, tc := range []struct {
+		name      string
+		mountLine string
+		freeKB    int64
+		wantFloor bool
+		wantSub   string
+	}{
+		{
+			name:      "owdpts_mounted_ro",
+			mountLine: "/ ro,relatime\n/owdptsplugin/bin ro,relatime\n",
+			freeKB:    256,
+			wantSub:   "只读挂载",
+		},
+		{
+			name:      "owdpts_unmounted_under_ro_root",
+			mountLine: "/ ro,relatime\n",
+			freeKB:    256,
+			wantSub:   "未独立挂载且根分区 / 为只读挂载",
+		},
+		{
+			name:      "owdpts_full_enospc",
+			mountLine: "/ ro,relatime\n/owdptsplugin/bin rw,relatime\n",
+			freeKB:    4,
+			wantFloor: true,
+			wantSub:   "剩余空间不足",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			blob := syntheticE2631ConfigBlob(t, true)
+			sh := newLiteFakeShell(4700)
+			sh.firmware = "V1.0.0.8B8.8000"
+			sh.hookMountLine = tc.mountLine
+			sh.hookFreeKB = tc.freeKB
+			sh.hookFreeKBSet = true
+
+			web := &fakeWeb{
+				password:   "stock-admin-password",
+				configBlob: blob,
+				deviceInfo: WebDeviceInfo{Model: "ZXHN E2631", Firmware: "V1.0.0.8B8.8000"},
+			}
+			deps := Deps{
+				NewWeb:     func(Request) WebAPI { return web },
+				OpenSSH:    func(context.Context, Request) (Transport, error) { return nil, errors.New("ssh closed") },
+				OpenTelnet: func(context.Context, Request) (Transport, error) { return sh, nil },
+				Probe:      func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort },
+				Sleep:      func(context.Context, time.Duration) error { return nil },
+			}
+			req := Request{
+				Host:        "192.168.5.1",
+				ProfileID:   "e2631",
+				WebPassword: "stock-admin-password",
+				WorkDir:     workDir,
+				SSHKeyPath:  filepath.Join(workDir, "keys", "zteplus_ed25519"),
+			}
+			_, err := SetupSSH(context.Background(), req, deps, SetupSSHOptions{LockUpgrade: true}, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("SetupSSH(%s) err = %v, want substring %q", tc.name, err, tc.wantSub)
+			}
+			if tc.wantFloor && !errors.Is(err, ErrFlashFloor) {
+				t.Fatalf("SetupSSH(%s) err = %v, want ErrFlashFloor", tc.name, err)
+			}
+			// Preflight must fail before writing dropbear.xz or .version to flash.
+			if len(sh.files[liteDropbearXZPath]) != 0 || len(sh.files[LiteHookDir+"/bin/.version"]) != 0 {
+				t.Fatalf("SetupSSH(%s) wrote files despite failing /owdptsplugin/bin preflight", tc.name)
+			}
+		})
 	}
 }

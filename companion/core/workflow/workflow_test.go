@@ -446,7 +446,7 @@ func (f *fakeShell) Run(ctx context.Context, command string) (string, string, in
 		return "", "", 0, nil
 
 	case strings.HasPrefix(command, "mkdir -p "), strings.HasPrefix(command, "chmod "),
-		strings.HasPrefix(command, ": > "),
+		strings.HasPrefix(command, "true > "), strings.HasPrefix(command, ": > "),
 		strings.HasPrefix(command, "umount "),
 		strings.HasPrefix(command, "sendcmd"), strings.Contains(command, "pkill"):
 		return "", "", 0, nil

@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +51,13 @@ type mockServer struct {
 	pendingB64 map[string]string
 	// hang makes the shell ignore the next command (timeout/cancel tests).
 	hang atomic.Bool
+	// hangOutput, when non-empty alongside hang, is echoed after startMark
+	// without printing an exit-status sentinel (simulating an aborted or
+	// stalled command that already wrote diagnostic stderr).
+	hangOutput string
+	// echoCommand makes the server echo the raw wrapped line back before
+	// running it, matching real ZTE BusyBox telnetd behavior.
+	echoCommand bool
 }
 
 type mockResult struct {
@@ -177,10 +186,23 @@ func (s *mockServer) handle(conn net.Conn) {
 			continue
 		}
 		if s.hang.Load() {
+			s.mu.Lock()
+			echoCmd := s.echoCommand
+			hangOut := s.hangOutput
+			s.mu.Unlock()
+			if echoCmd {
+				_, _ = conn.Write([]byte(line + "\r\n"))
+			}
+			if begin := mockBeginRE.FindStringSubmatch(line); begin != nil && hangOut != "" {
+				var out bytes.Buffer
+				fmt.Fprintf(&out, "\r\n__ZP_BEGIN_%s__\r\n%s\r\n# ", begin[1], strings.ReplaceAll(hangOut, "\n", "\r\n"))
+				_, _ = conn.Write(out.Bytes())
+			}
 			continue
 		}
 		s.mu.Lock()
 		s.seen = append(s.seen, line)
+		echoCmd := s.echoCommand
 		s.mu.Unlock()
 
 		begin := mockBeginRE.FindStringSubmatch(line)
@@ -189,8 +211,13 @@ func (s *mockServer) handle(conn net.Conn) {
 		}
 		token := begin[1]
 		inner := line[strings.Index(line, begin[0])+len(begin[0]):]
-		// The wrapper is `...; { <command>; }; printf ...` (or `{ <command> }` for trailing `&`).
-		if start := strings.Index(inner, "{ "); start >= 0 {
+		// The wrapper is `...; ( <command> ); printf ...` (or legacy `{ <command>; }; printf ...`).
+		if start := strings.Index(inner, "( "); start >= 0 {
+			inner = inner[start+2:]
+			if end := strings.LastIndex(inner, " ); printf"); end >= 0 {
+				inner = inner[:end]
+			}
+		} else if start := strings.Index(inner, "{ "); start >= 0 {
 			inner = inner[start+2:]
 			if end := strings.Index(inner, "; }; printf"); end >= 0 {
 				inner = inner[:end]
@@ -202,6 +229,10 @@ func (s *mockServer) handle(conn net.Conn) {
 		stdout, code := s.execute(inner)
 
 		var out bytes.Buffer
+		if echoCmd {
+			out.WriteString(line)
+			out.WriteString("\r\n")
+		}
 		fmt.Fprintf(&out, "\r\n__ZP_BEGIN_%s__\r\n", token)
 		if stdout != "" {
 			out.WriteString(strings.ReplaceAll(stdout, "\n", "\r\n"))
@@ -284,7 +315,13 @@ func (s *mockServer) execute(cmd string) (string, int) {
 		return "", 0
 	}
 
-	// : > '<tmp>'
+	// true > '<tmp>' or legacy : > '<tmp>'
+	if strings.HasPrefix(cmd, "true > ") {
+		path := strings.Trim(strings.TrimSpace(strings.TrimPrefix(cmd, "true > ")), "'")
+		s.files[path] = nil
+		s.pendingB64[path] = ""
+		return "", 0
+	}
 	if strings.HasPrefix(cmd, ": > ") {
 		path := strings.Trim(strings.TrimSpace(strings.TrimPrefix(cmd, ": > ")), "'")
 		s.files[path] = nil
@@ -850,5 +887,124 @@ func TestRunWithTimeoutPreservesConfiguredMinimum(t *testing.T) {
 	}
 	if elapsed < 300*time.Millisecond {
 		t.Fatalf("RunWithTimeout shortened configured 400ms timeout to %s", elapsed)
+	}
+}
+
+func TestRunWrapsCommandInSubshellAndPreservesTimeoutHint(t *testing.T) {
+	srv := newMockServer(t)
+	srv.mu.Lock()
+	srv.echoCommand = true
+	srv.commands[":"] = mockResult{code: 0}
+	srv.commands["(setsid /bin/sh -c 'sleep 1' </dev/null >/dev/null 2>&1 &)"] = mockResult{code: 0}
+	srv.mu.Unlock()
+
+	host, port := srv.addr()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, Config{
+		Host:         host,
+		Port:         port,
+		Password:     srv.password,
+		Timeout:      300 * time.Millisecond,
+		LoginTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Nested subshell command and empty command both run cleanly inside `( ... )`.
+	if _, _, code, err := c.Run(context.Background(), "(setsid /bin/sh -c 'sleep 1' </dev/null >/dev/null 2>&1 &)"); err != nil || code != 0 {
+		t.Fatalf("nested subshell Run: code=%d err=%v", code, err)
+	}
+	if _, _, code, err := c.Run(context.Background(), "   "); err != nil || code != 0 {
+		t.Fatalf("empty Run: code=%d err=%v", code, err)
+	}
+	srv.mu.Lock()
+	seen := append([]string(nil), srv.seen...)
+	srv.mu.Unlock()
+	if len(seen) < 2 || !strings.Contains(seen[0], "; ( (setsid ") || !strings.Contains(seen[1], "; ( : ); printf") {
+		t.Fatalf("expected subshell wrapper in seen commands, got %q", seen)
+	}
+
+	// When a command times out after printing an error, ErrTimeout preserves the
+	// runtime output while never leaking the echoed command line (e.g. passwords).
+	srv.mu.Lock()
+	srv.hangOutput = "-sh: can't create /owdptsplugin/bin/owdpts/bin/.version.tmp: No space left on device"
+	srv.mu.Unlock()
+	srv.hang.Store(true)
+	_, _, _, err = c.Run(context.Background(), "secret_cmd_marker_xyz")
+	srv.hang.Store(false)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "No space left on device") {
+		t.Fatalf("expected timeout error to retain runtime shell hint, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret_cmd_marker_xyz") {
+		t.Fatalf("timeout hint leaked echoed command text: %v", err)
+	}
+}
+
+func TestUploadBytesUsesTrueRedirectAndSurfacesWriteError(t *testing.T) {
+	srv := newMockServer(t)
+	srv.mu.Lock()
+	srv.commands["true > '/owdptsplugin/bin/owdpts/bin/.version.b64'"] = mockResult{
+		stdout: "-sh: can't create /owdptsplugin/bin/owdpts/bin/.version.b64: No space left on device",
+		code:   2,
+	}
+	srv.mu.Unlock()
+
+	c := dialMock(t, srv)
+	err := c.UploadBytes(context.Background(), "/owdptsplugin/bin/owdpts/bin/.version", []byte("99.0.0\n"), 0o644)
+	if err == nil || !strings.Contains(err.Error(), "No space left on device") {
+		t.Fatalf("UploadBytes ENOSPC err = %v, want remote write detail", err)
+	}
+	srv.mu.Lock()
+	seen := append([]string(nil), srv.seen...)
+	srv.mu.Unlock()
+	for _, line := range seen {
+		if strings.Contains(line, ": > ") {
+			t.Fatalf("UploadBytes must not emit POSIX special built-in `: >`: %q", line)
+		}
+	}
+}
+
+func TestPOSIXShellSubshellPreventsSpecialBuiltinRedirAbort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX /bin/sh")
+	}
+	shPath, err := exec.LookPath("/bin/sh")
+	if err != nil {
+		t.Skip("/bin/sh unavailable")
+	}
+	for _, tc := range []struct {
+		name       string
+		cmd        string
+		wantNon0   bool
+		wantExact  int
+		checkExact bool
+	}{
+		{"special_builtin_colon_redir_error", ": > /nonexistent_zteplus_dir_xyz/file", true, 0, false},
+		{"regular_builtin_true_redir_error", "true > /nonexistent_zteplus_dir_xyz/file", true, 0, false},
+		{"subshell_exit_preserves_outer_sentinel", "exit 7", true, 7, true},
+		{"nested_subshell_ok", "( : )", false, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			startMark := "__ZP_BEGIN_deadbeef__"
+			rcMark := "__ZP_RC_deadbeef="
+			script := wrapCommand(startMark, rcMark, tc.cmd)
+			out, _ := exec.Command(shPath, "-c", script).CombinedOutput()
+			_, code, ok := findExitStatus(out, rcMark)
+			if !ok {
+				t.Fatalf("missing RC sentinel in /bin/sh output: %q", string(out))
+			}
+			if tc.wantNon0 && code == 0 {
+				t.Fatalf("expected non-zero exit code, got 0 (out=%q)", string(out))
+			}
+			if tc.checkExact && code != tc.wantExact {
+				t.Fatalf("exit code = %d, want %d (out=%q)", code, tc.wantExact, string(out))
+			}
+		})
 	}
 }

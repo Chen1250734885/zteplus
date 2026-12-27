@@ -902,7 +902,80 @@ const (
 	liteTelnetCurlTimeout  = 15 * time.Second
 	liteCurlConnectSeconds = 3
 	liteCurlMaxSeconds     = 8
+	// Minimum free headroom required on /owdptsplugin/bin (mtd10, 640 KiB JFFS2)
+	// before writing the < 1 KiB owdpts autostart hook (.version / start.sh / stop.sh).
+	liteHookMinFreeBytes = 8 * 1024
 )
+
+func remoteErrDetail(out, errOut string) string {
+	raw := strings.TrimSpace(errOut)
+	if raw == "" {
+		raw = strings.TrimSpace(out)
+	}
+	snippet := sanitizeDiagSnippet(Redact(raw), 120)
+	if snippet == "" {
+		return ""
+	}
+	return "：" + snippet
+}
+
+func isRemoteNoSpaceError(out, errOut string) bool {
+	low := strings.ToLower(out + "\n" + errOut)
+	return strings.Contains(low, "no space left on device") || strings.Contains(low, "enospc")
+}
+
+func isRemoteDiskWriteError(out, errOut string) bool {
+	low := strings.ToLower(out + "\n" + errOut)
+	return isRemoteNoSpaceError(out, errOut) ||
+		strings.Contains(low, "read-only file system") ||
+		strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "i/o error") ||
+		strings.Contains(low, "input/output error") ||
+		strings.Contains(low, "failed to create")
+}
+
+// preflightLiteHookPartition checks /owdptsplugin/bin mount mode and available
+// space before deploying Lite SSH hook files so full or read-only mtd10
+// partitions fail fast with a clear diagnosis even over reused LAN Telnet.
+func preflightLiteHookPartition(ctx context.Context, tr Transport) error {
+	mountCmd := `awk '$2=="/owdptsplugin/bin"||$2=="/"{print $2,$4}' /proc/mounts 2>/dev/null`
+	out, _, code, err := runWithMinTimeout(ctx, tr, mountCmd, liteTelnetWriteTimeout)
+	if err != nil {
+		return err
+	}
+	if code == 0 {
+		mounts := map[string]string{}
+		for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 {
+				mounts[fields[0]] = fields[1]
+			}
+		}
+		if opts, ok := mounts[LiteHookMount]; ok {
+			wrapped := "," + opts + ","
+			if strings.Contains(wrapped, ",ro,") {
+				return fmt.Errorf("workflow: 自启挂钩分区 %s 当前为只读挂载（ro），无法写入，请重启路由器后再试", LiteHookMount)
+			}
+		} else if rootOpts, ok := mounts["/"]; ok && strings.Contains(","+rootOpts+",", ",ro,") {
+			return fmt.Errorf("workflow: 自启挂钩分区 %s 未独立挂载且根分区 / 为只读挂载（ro），无法写入，请重启路由器后再试", LiteHookMount)
+		}
+	}
+
+	free, dfErr := dfBytes(ctx, tr, LiteHookMount)
+	if dfErr != nil {
+		if isRetryableTelnetError(dfErr) || ctx.Err() != nil {
+			return dfErr
+		}
+		// If BusyBox df does not report /owdptsplugin/bin on a given firmware,
+		// defer to the actual write command (which now surfaces the exact errno).
+		return nil
+	}
+	if free < liteHookMinFreeBytes {
+		return fmt.Errorf("%w: 自启挂钩分区 %s 剩余空间不足（当前仅剩 %s，写入自启挂钩至少需 %s，请检查该分区是否已被原厂插件占满）",
+			ErrFlashFloor, LiteHookMount, humanBytes(free), humanBytes(liteHookMinFreeBytes))
+	}
+	return nil
+}
 
 type liteHTTPPullStateKey struct{}
 
@@ -1115,10 +1188,13 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 
 	dir := path.Dir(remotePath)
 	tmp := remotePath + ".tmp"
-	if _, _, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+shellQuote(dir), liteTelnetWriteTimeout); err != nil {
+	if out, errOut, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+shellQuote(dir), liteTelnetWriteTimeout); err != nil {
 		return err
 	} else if code != 0 {
-		return fmt.Errorf("workflow: 创建目录 %s 失败（rc=%d）", dir, code)
+		if isRemoteNoSpaceError(out, errOut) {
+			return fmt.Errorf("%w: 创建目录 %s 失败（rc=%d%s）", ErrFlashFloor, dir, code, remoteErrDetail(out, errOut))
+		}
+		return fmt.Errorf("workflow: 创建目录 %s 失败（rc=%d%s）", dir, code, remoteErrDetail(out, errOut))
 	}
 
 	cleanupTmpIfAlive := func(err error) error {
@@ -1141,7 +1217,7 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 		if url, closeFn, srvErr := liteEphemeralServerHook(host, data); srvErr == nil && url != "" {
 			curlCmd := fmt.Sprintf("curl -sS --connect-timeout %d --max-time %d -o %s %s",
 				liteCurlConnectSeconds, liteCurlMaxSeconds, shellQuote(tmp), shellQuote(url))
-			_, _, curlCode, curlErr := runWithMinTimeout(ctx, tr, curlCmd, liteTelnetCurlTimeout)
+			curlOut, curlErrOut, curlCode, curlErr := runWithMinTimeout(ctx, tr, curlCmd, liteTelnetCurlTimeout)
 			if closeFn != nil {
 				closeFn()
 			}
@@ -1161,6 +1237,19 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 					}
 				}
 			} else {
+				// curl exit code 23 (CURLE_WRITE_ERROR) with explicit local
+				// filesystem errors (ENOSPC/EROFS/EACCES/EIO) is a router disk
+				// failure rather than an HTTP reachability issue; surface it
+				// directly instead of masking it behind the fallback path.
+				if curlCode == 23 && isRemoteDiskWriteError(curlOut, curlErrOut) {
+					if rmErr := cleanupTmpIfAlive(nil); isRetryableTelnetError(rmErr) {
+						return rmErr
+					}
+					if isRemoteNoSpaceError(curlOut, curlErrOut) {
+						return fmt.Errorf("%w: 写入远端文件 %s 失败（curl rc=%d%s）", ErrFlashFloor, tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+					}
+					return fmt.Errorf("workflow: 写入远端文件 %s 失败（curl rc=%d%s）", tmp, curlCode, remoteErrDetail(curlOut, curlErrOut))
+				}
 				disableLiteHTTPPull(ctx)
 				if rmErr := cleanupTmpIfAlive(nil); isRetryableTelnetError(rmErr) {
 					return rmErr
@@ -1183,20 +1272,29 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 	}
 
 	// Firewall-proof fallback: POSIX octal-escaped printf chunk streaming.
+	// Use regular built-in `true >` instead of POSIX special built-in `: >`:
+	// on BusyBox v1.17.2 ash, a redirection error on `:` aborts the rest of
+	// the shell line and skips the Telnet exit-status sentinel.
 	if !uploaded {
-		if _, _, code, err := runWithMinTimeout(ctx, tr, ": > "+shellQuote(tmp), liteTelnetWriteTimeout); err != nil {
+		if out, errOut, code, err := runWithMinTimeout(ctx, tr, "true > "+shellQuote(tmp), liteTelnetWriteTimeout); err != nil {
 			return err
 		} else if code != 0 {
-			return fmt.Errorf("workflow: 初始化临时文件 %s 失败（rc=%d）", tmp, code)
+			if isRemoteNoSpaceError(out, errOut) {
+				return fmt.Errorf("%w: 初始化临时文件 %s 失败（rc=%d%s）", ErrFlashFloor, tmp, code, remoteErrDetail(out, errOut))
+			}
+			return fmt.Errorf("workflow: 初始化临时文件 %s 失败（rc=%d%s）", tmp, code, remoteErrDetail(out, errOut))
 		}
 		for _, chunk := range formatLitePrintfChunks(data) {
 			cmd := fmt.Sprintf("printf '%s' >> %s", chunk, shellQuote(tmp))
-			if _, _, code, err := runWithMinTimeout(ctx, tr, cmd, liteTelnetWriteTimeout); err != nil {
+			if out, errOut, code, err := runWithMinTimeout(ctx, tr, cmd, liteTelnetWriteTimeout); err != nil {
 				_ = cleanupTmpIfAlive(err)
 				return err
 			} else if code != 0 {
 				_ = cleanupTmpIfAlive(nil)
-				return fmt.Errorf("workflow: printf 写入 %s 失败（rc=%d）", tmp, code)
+				if isRemoteNoSpaceError(out, errOut) {
+					return fmt.Errorf("%w: printf 写入 %s 失败（rc=%d%s）", ErrFlashFloor, tmp, code, remoteErrDetail(out, errOut))
+				}
+				return fmt.Errorf("workflow: printf 写入 %s 失败（rc=%d%s）", tmp, code, remoteErrDetail(out, errOut))
 			}
 		}
 		if err := verifyRemotePayloadWithBusyBox(ctx, tr, tmp, data, fallbackBusyBox); err != nil {
@@ -1206,20 +1304,23 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 	}
 
 	if perm != 0 {
-		if _, _, code, err := runWithMinTimeout(ctx, tr, fmt.Sprintf("chmod %04o %s", perm, shellQuote(tmp)), liteTelnetWriteTimeout); err != nil {
+		if out, errOut, code, err := runWithMinTimeout(ctx, tr, fmt.Sprintf("chmod %04o %s", perm, shellQuote(tmp)), liteTelnetWriteTimeout); err != nil {
 			_ = cleanupTmpIfAlive(err)
 			return err
 		} else if code != 0 {
 			_ = cleanupTmpIfAlive(nil)
-			return fmt.Errorf("workflow: chmod %s 失败（rc=%d）", tmp, code)
+			return fmt.Errorf("workflow: chmod %s 失败（rc=%d%s）", tmp, code, remoteErrDetail(out, errOut))
 		}
 	}
-	if _, _, code, err := runWithMinTimeout(ctx, tr, fmt.Sprintf("mv -f %s %s", shellQuote(tmp), shellQuote(remotePath)), liteTelnetWriteTimeout); err != nil {
+	if out, errOut, code, err := runWithMinTimeout(ctx, tr, fmt.Sprintf("mv -f %s %s", shellQuote(tmp), shellQuote(remotePath)), liteTelnetWriteTimeout); err != nil {
 		_ = cleanupTmpIfAlive(err)
 		return err
 	} else if code != 0 {
 		_ = cleanupTmpIfAlive(nil)
-		return fmt.Errorf("workflow: mv %s -> %s 失败（rc=%d）", tmp, remotePath, code)
+		if isRemoteNoSpaceError(out, errOut) {
+			return fmt.Errorf("%w: mv %s -> %s 失败（rc=%d%s）", ErrFlashFloor, tmp, remotePath, code, remoteErrDetail(out, errOut))
+		}
+		return fmt.Errorf("workflow: mv %s -> %s 失败（rc=%d%s）", tmp, remotePath, code, remoteErrDetail(out, errOut))
 	}
 	return nil
 }
@@ -1892,6 +1993,26 @@ func setupSSHLiteCore(
 			return nil, fmt.Errorf("%w: 部署 Lite SSH 预计占用 %s，%s 剩余 %s，写入后仅剩 %s（底线 %s）",
 				ErrFlashFloor, humanBytes(exactPeak), LiteRoot, humanBytes(free), humanBytes(free-exactPeak), humanBytes(FlashFloorBytes))
 		}
+		if hookPreflightErr := preflightLiteHookPartition(ctx, write); hookPreflightErr != nil {
+			if telnetBootstrapped && ctx.Err() == nil && isRetryableTelnetError(hookPreflightErr) {
+				if fresh, ok := reconnectOpenTelnet(ctx, write, req, deps, backup); ok {
+					write = fresh
+					lockTransport = fresh
+					hookPreflightErr = preflightLiteHookPartition(ctx, write)
+				} else {
+					write = nil
+					lockTransport = nil
+				}
+			}
+			if hookPreflightErr != nil {
+				if telnetBootstrapped && write != nil && isRetryableTelnetError(hookPreflightErr) {
+					_ = write.Close()
+					write = nil
+					lockTransport = nil
+				}
+				return nil, hookPreflightErr
+			}
+		}
 		if res.PreExistingDir {
 			if _, _, code, err := write.Run(ctx, "rm -rf /tmp/zteplus-lite-ssh.prev && cp -a "+LiteSSHDir+" /tmp/zteplus-lite-ssh.prev"); err != nil || code != 0 {
 				return nil, fmt.Errorf("workflow: 无法备份已存在的 %s，拒绝覆盖", LiteSSHDir)
@@ -1962,8 +2083,11 @@ func setupSSHLiteCore(
 					if fresh, ok := reconnectOpenTelnet(ctx, write, req, deps, backup); ok {
 						write = fresh
 						lockTransport = fresh
-						if _, _, rc, cleanErr := write.Run(ctx, fmt.Sprintf("rm -f %s/*.tmp %s/*.b64 %s/*.tmp %s/*.tmp %s/bin/*.tmp",
-							LiteSSHDir, LiteSSHDir, LiteDir, LiteHookDir, LiteHookDir)); cleanErr != nil {
+						// Explicitly clean hidden .version.tmp / .version.b64 because
+						// POSIX glob `*.tmp` skips dotfiles starting with `.`.
+						if _, _, rc, cleanErr := write.Run(ctx, fmt.Sprintf(
+							"rm -f %s/*.tmp %s/*.b64 %s/*.tmp %s/*.tmp %s/bin/*.tmp %s/bin/.version.tmp %s/bin/.version.b64",
+							LiteSSHDir, LiteSSHDir, LiteDir, LiteHookDir, LiteHookDir, LiteHookDir, LiteHookDir)); cleanErr != nil {
 							return failLiteDeploy(fmt.Errorf("重试前清理临时文件失败: %w", cleanErr))
 						} else if rc != 0 {
 							return failLiteDeploy(fmt.Errorf("重试前清理临时文件失败（rc=%d）", rc))
@@ -2227,10 +2351,13 @@ func uploadLiteSSHTree(ctx context.Context, tr Transport, host string, dropbearX
 func uploadLiteSSHTreeTracked(ctx context.Context, tr Transport, host string, dropbearXZ []byte, authorizedLine string, replaceAllKeys bool, dropbearXZDone *bool) error {
 	ctx = withLiteHTTPPullState(ctx)
 	for _, dir := range []string{LiteDir, LiteSSHDir, LiteBinDir, LiteHookDir, LiteHookDir + "/bin"} {
-		if _, _, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+dir, liteTelnetWriteTimeout); err != nil {
+		if out, errOut, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+dir, liteTelnetWriteTimeout); err != nil {
 			return err
 		} else if code != 0 {
-			return fmt.Errorf("workflow: 无法创建 %s（rc=%d）", dir, code)
+			if isRemoteNoSpaceError(out, errOut) {
+				return fmt.Errorf("%w: 无法创建 %s（rc=%d%s）", ErrFlashFloor, dir, code, remoteErrDetail(out, errOut))
+			}
+			return fmt.Errorf("workflow: 无法创建 %s（rc=%d%s）", dir, code, remoteErrDetail(out, errOut))
 		}
 	}
 	if dropbearXZDone == nil || !*dropbearXZDone {
