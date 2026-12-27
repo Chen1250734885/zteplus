@@ -128,8 +128,8 @@ All 9 official plugins and 2 official common runtimes are open-sourced in standa
       <br /><b>Desktop</b>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/assets/toolbox-mobile.png"><img src="docs/assets/toolbox-mobile.png" alt="ZTEPlus-Tool Android" width="100%" /></a>
-      <br /><b>Android</b>
+      <a href="docs/assets/toolbox-mobile.png"><img src="docs/assets/toolbox-mobile.png" alt="ZTEPlus-Tool Mobile (Android / iOS)" width="100%" /></a>
+      <br /><b>Mobile (Android / iOS)</b>
     </td>
   </tr>
 </table>

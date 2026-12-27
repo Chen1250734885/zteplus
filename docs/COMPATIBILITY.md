@@ -54,7 +54,7 @@
 
 ## 跨平台工具箱（`ZTEPlus-Tool`）与 CLI 宿主机兼容性
 
-> **验证透明度说明**：路由器本体、Windows (`amd64`) 与 macOS (Apple Silicon `arm64`) 端 `ZTEPlus-Tool` 已实机验证；macOS (`amd64`) / Linux / Android 已通过 CI 自动构建与核心单测，欢迎实机测试反馈。
+> **验证透明度说明**：路由器本体、Windows (`amd64`)、macOS (Apple Silicon `arm64`) 与 Android 端 `ZTEPlus-Tool` 已实机验证；macOS (`amd64`) / Linux / iOS 已通过 CI 自动构建与核心单测，欢迎实机测试反馈。
 
 | 平台 | 支持系统版本（基线依据） | 架构 | 交付形态 | 验证状态 | 说明 |
 | --- | --- | --- | --- | :---: | --- |
