@@ -485,10 +485,6 @@ func New(opts Options) (*App, error) {
 		a.raiseAlert(model.Alert{ID: "pcdn", Level: "warn", Code: "pcdn_ratio", Message: e.Message})
 	})
 	if opts.Plane == nil {
-		if a.plat.SupportsStockTuning() {
-			a.mon.Switch = stewards.NewZTESwitchStats(a.hw, commandRunner{})
-			a.links.Switch = a.mon.Switch
-		}
 		a.mon.SetIfaceIPChecker(stewards.DefaultIfaceHasIP)
 		a.mon.SetDualWANProvider(stewards.NewZTEStockDualWANProvider())
 		a.mesh = stewards.NewMeshObserver(stewards.NewZTEStockMeshProvider(), time.Now)
@@ -660,6 +656,12 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	a.sweepStaleUpdateStagingFiles(cfg.RuntimeDir)
 	a.healStockDevAndLegacySSH(ctx, cfg)
 	if a.isStockZTERouter(ctx) {
+		// Probe the stock switch only after its /dev node is available.
+		a.hwMu.Lock()
+		hw := a.hw
+		a.hwMu.Unlock()
+		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
+		a.links.Switch = a.mon.Switch
 		go a.recheckStockDevAfterBoot(daemonCtx, 30*time.Second)
 	}
 	// 1. Clock guard first: never start TLS-dependent work on a 1970 clock.

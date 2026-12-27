@@ -1,31 +1,67 @@
 package stewards
 
 import (
+	"bytes"
 	"context"
 	"strconv"
-	"strings"
 	"time"
 
 	"zteplus/internal/hwprofile"
 )
 
+type portReader func(port byte) (netCounters, bool)
+
 // SwitchStats reads the physical port counters, including hardware-forwarded
 // packets. The WAN and device samplers share this immutable mapping.
 type SwitchStats struct {
-	cmd CommandRunner
-	wan string
-	lan map[string]bool
+	cmd    CommandRunner
+	wan    string
+	lan    uint16 // One bit per physical LAN port.
+	direct portReader
 }
 
-// NewZTESwitchStats enables only the verified switchtst layout. Its port
-// numbers are logical ethN indices, not the PHY IDs in ethernetmac.
+// NewZTESwitchStats requires a usable stock counter, not a particular model.
+// Preserve the BE5100 baseline until its port mapping has been validated.
 func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
-	if hw.BoardType != "SR7420" || cmd == nil {
+	if hw.BoardType == "SR7100" || cmd == nil {
 		return nil
 	}
-	s := &SwitchStats{cmd: cmd, lan: make(map[string]bool)}
-	for _, p := range hw.Ports {
-		if len(p.Name) != 4 || !strings.HasPrefix(p.Name, "eth") || p.Name[3] < '0' || p.Name[3] > '8' {
+	return probeSwitch(hw.Ports, cmd, nativeSwitchReader())
+}
+
+func probeSwitch(ports []hwprofile.EthPort, cmd CommandRunner, direct portReader) *SwitchStats {
+	s := switchPorts(ports, cmd)
+	if s == nil {
+		return nil
+	}
+	if direct != nil {
+		s.direct = direct
+		if _, ok := s.read(s.wan); ok {
+			return s
+		}
+		s.direct = nil
+	}
+	if _, ok := s.read(s.wan); !ok {
+		return nil
+	}
+	return s
+}
+
+// switchtst uses the logical ethN index. The Port column in ethernetmac
+// contains PHY IDs, which can be unrelated to this index.
+func ethIndex(name string) (byte, bool) {
+	if len(name) != 4 || name[:3] != "eth" {
+		return 0, false
+	}
+	n := name[3] - '0'
+	return n, n <= 8
+}
+
+func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
+	s := &SwitchStats{cmd: cmd}
+	for _, p := range ports {
+		n, ok := ethIndex(p.Name)
+		if !ok {
 			continue
 		}
 		switch p.Role {
@@ -35,42 +71,45 @@ func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
 			}
 			s.wan = p.Name
 		case "lan":
-			s.lan[p.Name] = true
+			s.lan |= 1 << n
 		}
 	}
-	if s.wan == "" || len(s.lan) == 0 {
+	if s.wan == "" || s.lan == 0 {
 		return nil
 	}
 	return s
 }
 
-func (s *SwitchStats) read(iface string, fallback netCounters) netCounters {
+func (s *SwitchStats) read(iface string) (netCounters, bool) {
+	if s.direct != nil {
+		return s.direct(iface[3] - '0')
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	port := strings.TrimPrefix(iface, "eth")
+	port := iface[3:]
 	out, _, err := s.cmd.Run(ctx, "/bin/switchtst", "-gpstatics", port)
 	if err != nil {
-		return fallback
+		return netCounters{}, false
 	}
-	var reported, inBytes, outBytes string
-	for line := range strings.Lines(string(out)) {
-		key, value, ok := strings.Cut(line, "=")
+	var reported, inBytes, outBytes []byte
+	for line := range bytes.Lines(out) {
+		key, value, ok := bytes.Cut(line, []byte("="))
 		if !ok {
 			continue
 		}
-		switch strings.TrimSpace(key) {
+		switch string(bytes.TrimSpace(key)) {
 		case "port":
-			reported = strings.TrimSpace(value)
+			reported = bytes.TrimSpace(value)
 		case "Statistics1.inbytes":
-			inBytes = strings.TrimSpace(value)
+			inBytes = bytes.TrimSpace(value)
 		case "Statistics1.outbytes":
-			outBytes = strings.TrimSpace(value)
+			outBytes = bytes.TrimSpace(value)
 		}
 	}
-	rx, rxErr := strconv.ParseUint(inBytes, 10, 64)
-	tx, txErr := strconv.ParseUint(outBytes, 10, 64)
-	if reported != port || rxErr != nil || txErr != nil {
-		return fallback
+	rx, rxErr := strconv.ParseUint(string(inBytes), 10, 64)
+	tx, txErr := strconv.ParseUint(string(outBytes), 10, 64)
+	if string(reported) != port || rxErr != nil || txErr != nil {
+		return netCounters{}, false
 	}
-	return netCounters{Rx: rx, Tx: tx, hardware: true}
+	return netCounters{Rx: rx, Tx: tx}, true
 }

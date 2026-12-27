@@ -14,6 +14,82 @@ func switchOutput(port int, in, out uint64) string {
 	return fmt.Sprintf("port = %d\n\nStatistics1.inbytes = %d   \nStatistics1.inpkts = 8\nStatistics1.outbytes = %d   \nClose switch success!\n", port, in, out)
 }
 
+type routeReads struct {
+	*fakeProc
+	v4, v6, ffe int
+}
+
+func (r *routeReads) ReadFile(path string) ([]byte, error) {
+	switch path {
+	case "/proc/net/route":
+		r.v4++
+	case "/proc/net/ipv6_route":
+		r.v6++
+	case "/proc/zte/sys/ffe/ffeinfo":
+		r.ffe++
+	}
+	return r.fakeProc.ReadFile(path)
+}
+
+func TestSingleWANReadsOnlyNecessaryRoutes(t *testing.T) {
+	r := &routeReads{fakeProc: &fakeProc{files: map[string]string{
+		"/proc/net/dev":   netdevLine(123, 45),
+		"/proc/net/route": "Iface Destination\nppp0 00000000\n",
+	}}}
+	m := NewMonitor(r, "", nil, nil)
+	m.Tick()
+	if r.v4 != 1 || r.v6 != 0 || m.WAN().Iface != "ppp0" {
+		t.Fatalf("single WAN read IPv4 %d times and IPv6 %d times", r.v4, r.v6)
+	}
+	if r.ffe != 0 {
+		t.Fatal("unrequested FFE diagnostics on every tick")
+	}
+	r.set("/proc/zte/sys/ffe/ffeinfo", "version:3.6.6\ncurr:17\n")
+	if m.FFE()["curr"] != "17" || r.ffe != 1 {
+		t.Fatal("missing on-demand FFE snapshot")
+	}
+}
+
+func TestSwitchByCapability(t *testing.T) {
+	ports := []hwprofile.EthPort{{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}}
+	cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
+	if probeSwitch(ports, cmd, nil) == nil {
+		t.Fatal("valid stock tool rejected")
+	}
+	if probeSwitch(ports, fakeLinkCmd{}, nil) != nil {
+		t.Fatal("unsupported command accepted")
+	}
+	badReader := func(byte) (netCounters, bool) { return netCounters{}, false }
+	if s := probeSwitch(ports, cmd, badReader); s == nil || s.direct != nil {
+		t.Fatal("unavailable native reader did not fall back to stock tool")
+	}
+	log := newCmdFake()
+	direct := func(port byte) (netCounters, bool) {
+		return netCounters{Rx: 1<<33 + uint64(port), Tx: 70}, true
+	}
+	s := probeSwitch(ports, log, direct)
+	if s == nil {
+		t.Fatal("native reader not enabled")
+	}
+	if nc, ok := s.read("eth3"); !ok || nc.Rx != 1<<33+3 || nc.Tx != 70 || len(log.calls) != 0 {
+		t.Fatalf("native port lookup=%+v, subprocess calls=%v", nc, log.calls)
+	}
+}
+
+func TestSwitchDualWANRouteSelection(t *testing.T) {
+	r := &routeReads{fakeProc: &fakeProc{files: map[string]string{
+		"/proc/net/dev":        netdevLine(123, 45) + "nbif1: 0 1 0 0 0 0 0 0 0\n",
+		"/proc/net/route":      "Iface Destination\nbr0 00000000\nppp0 00000000\n",
+		"/proc/net/ipv6_route": "00000000000000000000000000000000 00 0 0 0 0 0 0 0 nbif1\n",
+	}}}
+	m := NewMonitor(r, "", nil, nil)
+	m.Switch = testSwitch(newCmdFake())
+	got := m.Tick()
+	if r.v4 != 1 || r.v6 != 1 || len(got.WANs) != 2 || !got.WANs[0].Up || !got.WANs[1].Up || m.WAN().Iface != "ppp0" {
+		t.Fatalf("dual WAN v4=%d v6=%d status=%+v", r.v4, r.v6, m.WAN())
+	}
+}
+
 type failedSwitchProbe struct {
 	t      *testing.T
 	mon    *Monitor
@@ -44,15 +120,31 @@ func TestSwitchCommandFailure(t *testing.T) {
 
 func TestSwitchPortRoles(t *testing.T) {
 	cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 3": switchOutput(3, 70, 80)}}
-	sw := NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", Ports: []hwprofile.EthPort{
+	sw := probeSwitch([]hwprofile.EthPort{
 		{Name: "eth3", Role: "wan"}, {Name: "eth0", Role: "lan"},
-	}}, cmd)
+	}, cmd, nil)
 	m := NewMonitor(&fakeProc{files: map[string]string{"/proc/net/dev": netdevLine(100, 200)}}, "", nil, nil)
 	m.Switch = sw
 	if got := m.Tick(); got.RxTotal != 70 || got.TxTotal != 80 {
 		t.Fatalf("did not use mapped WAN port: %+v", got)
 	}
+	// Policy routing can leave the main route table empty. Never select the
+	// LAN port eth0 as WAN solely because it has traffic.
+	proc := &fakeProc{files: map[string]string{"/proc/net/dev": "eth0: 22 0 0 0 0 0 0 0 33\neth3: 44 0 0 0 0 0 0 0 55\n"}}
+	m = NewMonitor(proc, "", nil, nil)
+	m.Switch = sw
+	if got := m.Tick(); m.WAN().Iface != "eth3" || got.RxTotal != 70 || got.TxTotal != 80 {
+		t.Fatalf("physical WAN fallback: %+v", m.WAN())
+	}
 	links := LinkMeter{Switch: sw}
+	if !links.isLANPort("eth0") {
+		t.Fatal("mapped LAN port eth0 excluded")
+	}
+	for _, name := range []string{"eth1", "eth3", "eth9", "eth03", "eth3.1", "eth-", "wlan0", ""} {
+		if links.isLANPort(name) {
+			t.Fatalf("accepted unmapped LAN port %q", name)
+		}
+	}
 	devs := []model.Device{{Online: true, Interface: "eth3"}}
 	links.update(devs, map[string]int{"eth3": 1}, nil, map[string]netCounters{"eth3": {}}, time.Now())
 	if len(links.previous) != 0 {
@@ -61,9 +153,9 @@ func TestSwitchPortRoles(t *testing.T) {
 }
 
 func testSwitch(cmd CommandRunner) *SwitchStats {
-	return NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", Ports: []hwprofile.EthPort{
+	return switchPorts([]hwprofile.EthPort{
 		{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"},
-	}}, cmd)
+	}, cmd)
 }
 
 func TestSwitchTraffic(t *testing.T) {
@@ -144,7 +236,6 @@ func TestSwitchCounterSources(t *testing.T) {
 func TestSwitchRequiresValidPortAndBytePair(t *testing.T) {
 	cmd := fakeLinkCmd{out: map[string]string{}}
 	sw := testSwitch(cmd)
-	fallback := netCounters{Rx: 100, Tx: 200}
 	for _, bad := range []string{
 		switchOutput(1, 9, 8),
 		"port = 0\nStatistics1.inbytes = 7\n",
@@ -152,12 +243,12 @@ func TestSwitchRequiresValidPortAndBytePair(t *testing.T) {
 		"port = 0\nStatistics1.inbytes = 7\nStatistics1.outbytes = 18446744073709551616\n",
 	} {
 		cmd.out["/bin/switchtst -gpstatics 0"] = bad
-		if got := sw.read("eth0", fallback); got != fallback {
+		if got, ok := sw.read("eth0"); ok {
 			t.Errorf("accepted malformed counters %q: %+v", bad, got)
 		}
 	}
 	cmd.out["/bin/switchtst -gpstatics 0"] = switchOutput(0, 0, 0)
-	if got := sw.read("eth0", fallback); got != (netCounters{hardware: true}) {
+	if got, ok := sw.read("eth0"); !ok || got != (netCounters{}) {
 		t.Errorf("valid zeros lost: %+v", got)
 	}
 }
