@@ -1,6 +1,7 @@
 package stewards
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os/exec"
@@ -14,8 +15,7 @@ import (
 )
 
 // DualWANMeta captures cached stock dual-WAN topology and policy metadata.
-// It is refreshed at a low cadence (e.g. 20 s) so the 2 s /proc/net/dev tick
-// never forks external commands.
+// It is refreshed at a low cadence (e.g. 20 s) to keep sendcmd off the 2 s tick.
 type DualWANMeta struct {
 	Enabled   bool
 	Mode      string   // "load_balance" | "policy_bind" | "failover" | "multi_wan"
@@ -265,28 +265,45 @@ func (m *Monitor) ifaceUpLocked(iface string, nets map[string]netCounters, defau
 	return m.hasCarrierLocked(iface)
 }
 
-func (m *Monitor) defaultRouteIfacesLocked() map[string]bool {
-	out := map[string]bool{}
-	if b, err := m.r.ReadFile("/proc/net/route"); err == nil {
-		for i, line := range strings.Split(string(b), "\n") {
-			if i == 0 {
+// defaultRouteLocked returns the first usable default route. Dual WAN passes
+// a set to collect every default route for per-link status.
+func (m *Monitor) defaultRouteLocked(nets map[string]netCounters, all map[string]bool) string {
+	for i, path := range [...]string{"/proc/net/route", "/proc/net/ipv6_route"} {
+		b, err := m.r.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		ipv6 := i == 1
+		if !ipv6 {
+			_, b, _ = bytes.Cut(b, []byte{'\n'}) // Skip the IPv4 header.
+		}
+		for line := range bytes.Lines(b) {
+			f := strings.Fields(string(line))
+			var iface string
+			if ipv6 {
+				if len(f) < 10 || f[0] != "00000000000000000000000000000000" || f[1] != "00" {
+					continue
+				}
+				iface = f[9]
+			} else {
+				if len(f) < 2 || f[1] != "00000000" {
+					continue
+				}
+				iface = f[0]
+			}
+			if isExcludedWAN(iface) {
 				continue
 			}
-			f := strings.Fields(line)
-			if len(f) >= 2 && f[1] == "00000000" && !isExcludedWAN(f[0]) {
-				out[f[0]] = true
+			if all != nil {
+				all[iface] = true
+				continue
+			}
+			if _, ok := nets[iface]; ok || (!ipv6 && len(nets) == 0) {
+				return iface
 			}
 		}
 	}
-	if b, err := m.r.ReadFile("/proc/net/ipv6_route"); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			f := strings.Fields(line)
-			if len(f) >= 10 && f[0] == "00000000000000000000000000000000" && f[1] == "00" && !isExcludedWAN(f[9]) {
-				out[f[9]] = true
-			}
-		}
-	}
-	return out
+	return ""
 }
 
 // resolveWANSlotsLocked discovers all independent logical WAN interfaces without
@@ -301,20 +318,15 @@ func (m *Monitor) resolveWANSlotsLocked(nets map[string]netCounters, meta DualWA
 	_, hasNBIF0 := nets["nbif0"]
 	_, hasNBIF1 := nets["nbif1"]
 
-	// Determine whether a second logical WAN exists:
-	//  - Stock dualWan table is enabled, OR
-	//  - Two PPPoE interfaces (ppp0 + ppp1) are up, OR
-	//  - Second logical WAN (nbif1) is present alongside a primary WAN and has
-	//    either routable IP, carrier, or traffic.
-	defRoutes := m.defaultRouteIfacesLocked()
-	hasSecondLogical := hasPPP1
-	if !hasSecondLogical && hasNBIF1 && (hasPPP0 || hasNBIF0) {
-		nc1 := nets["nbif1"]
-		if meta.Enabled || m.ifaceUpLocked("nbif1", nets, defRoutes) || nc1.Rx > 0 {
-			hasSecondLogical = true
-		}
+	// A single WAN needs no per-link route map. Let detectWANLocked read
+	// just the first usable default route on the common path.
+	checkNBIF := !meta.Enabled && !hasPPP1
+	if checkNBIF && (!hasNBIF1 || (!hasPPP0 && !hasNBIF0)) {
+		return nil
 	}
-	if !meta.Enabled && !hasSecondLogical {
+	defRoutes := make(map[string]bool)
+	m.defaultRouteLocked(nil, defRoutes)
+	if checkNBIF && nets["nbif1"].Rx == 0 && !m.ifaceUpLocked("nbif1", nets, defRoutes) {
 		return nil
 	}
 

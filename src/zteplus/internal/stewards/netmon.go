@@ -50,6 +50,7 @@ type cpuTimes struct{ total, idle uint64 }
 
 // Monitor maintains the 24 h 1-minute history plus 120 live 2 s samples.
 type Monitor struct {
+	Switch      *SwitchStats // optional, configured before the first Tick
 	mu          sync.Mutex
 	r           ProcReader
 	pinnedIface string
@@ -57,12 +58,11 @@ type Monitor struct {
 	now         func() time.Time
 	alert       func(model.Event)
 
-	lastNet   map[string]netCounters
-	lastIface string
-	lastAt    time.Time
-	haveLast  bool
-	lastRx    uint64
-	lastTx    uint64
+	lastNet      map[string]netCounters
+	lastAt       time.Time
+	haveLast     bool
+	lastHardware bool // Switch and netdev counters have independent baselines.
+	cache        wanCache
 
 	samples *util.Ring[model.TrafficSample]
 	buckets *util.Ring[model.TrafficBucket]
@@ -80,7 +80,6 @@ type Monitor struct {
 	cpuPct             float64
 	conntrack          int
 	fallbackPerIP      map[string]int
-	ffe                map[string]string
 
 	pcdn       PCDNConfig
 	pcdnActive bool
@@ -109,7 +108,6 @@ func NewMonitor(r ProcReader, wanIface string, now func() time.Time, alert func(
 		buckets: util.NewRing[model.TrafficBucket](1440),
 		pcdn:    DefaultPCDNConfig(),
 		day:     util.DayFloor(now()),
-		ffe:     map[string]string{},
 	}
 }
 
@@ -141,161 +139,152 @@ func (m *Monitor) SetIfaceIPChecker(fn IfaceIPChecker) {
 // Tick reads all counters and appends one live sample.
 func (m *Monitor) Tick() model.TrafficSample {
 	m.mu.Lock()
-	now := m.now()
-	m.rollDayLocked(now)
-	meta := m.refreshDualWANMetaLocked(now)
+	meta := m.refreshDualWANMetaLocked(m.now())
 	nets := m.readNetDevLocked()
-	if m.lastNet == nil {
-		m.lastNet = map[string]netCounters{}
-	}
-
 	slots := m.resolveWANSlotsLocked(nets, meta)
-	if len(slots) > 1 {
-		dt := 0.0
-		if m.haveLast {
-			dt = now.Sub(m.lastAt).Seconds()
-		}
-		var (
-			aggRxDelta, aggTxDelta uint64
-			aggRxBps, aggTxBps     int64
-			aggRxTotal, aggTxTotal uint64
-			wanSamples             = make([]model.WANLinkSample, 0, len(slots))
-			wanDelta               = make(map[string]model.WANBucketBytes, len(slots))
-			wanIfaces              = make([]model.WANInterfaceStatus, 0, len(slots))
-		)
-		if m.dailyWANBytes == nil {
-			m.dailyWANBytes = map[string]model.WANBucketBytes{}
-		}
-		// Only consecutive samples on active interfaces share a baseline.
-		nextNet := make(map[string]netCounters, len(slots))
-		for _, sl := range slots {
-			nc := nets[sl.Iface]
-			var rxD, txD uint64
-			var rxB, txB int64
-			if prev, havePrev := m.lastNet[sl.Iface]; m.haveLast && havePrev && dt > 0 {
-				if nc.Rx >= prev.Rx {
-					rxD = nc.Rx - prev.Rx
-				}
-				if nc.Tx >= prev.Tx {
-					txD = nc.Tx - prev.Tx
-				}
-				rxB = int64(float64(rxD) * 8 / dt)
-				txB = int64(float64(txD) * 8 / dt)
-			}
-			nextNet[sl.Iface] = nc
-			aggRxDelta += rxD
-			aggTxDelta += txD
-			aggRxBps += rxB
-			aggTxBps += txB
-			aggRxTotal += nc.Rx
-			aggTxTotal += nc.Tx
-			wanDelta[sl.ID] = model.WANBucketBytes{RxBytes: rxD, TxBytes: txD}
-			dcur := m.dailyWANBytes[sl.ID]
-			dcur.RxBytes += rxD
-			dcur.TxBytes += txD
-			m.dailyWANBytes[sl.ID] = dcur
-			wanSamples = append(wanSamples, model.WANLinkSample{
-				ID: sl.ID, Iface: sl.Iface, Up: sl.Up, RxBps: rxB, TxBps: txB,
-			})
-			wanIfaces = append(wanIfaces, model.WANInterfaceStatus{
-				ID: sl.ID, Label: sl.Label, Iface: sl.Iface, Proto: sl.Proto,
-				Role: sl.Role, Up: sl.Up, RxBps: rxB, TxBps: txB,
-				RxBytesTotal: nc.Rx, TxBytesTotal: nc.Tx,
-				DailyRxBytes: dcur.RxBytes, DailyTxBytes: dcur.TxBytes,
-			})
-		}
-		m.lastNet = nextNet
-		primary := slots[0].Iface
-		for _, sl := range slots {
-			if sl.Up {
-				primary = sl.Iface
-				break
-			}
-		}
-		m.wanIface = primary
-		m.lastIface = primary
-		m.lastAt, m.lastRx, m.lastTx, m.haveLast = now, aggRxTotal, aggTxTotal, true
-		m.addBytesLocked(aggRxDelta, aggTxDelta, wanDelta, now)
-		if dt > 0 {
-			m.curSeconds += dt
-		}
-		m.readMemoryLocked()
-		m.readCPULocked()
-		m.readConntrackLocked()
-		m.readFFELocked()
-
-		sample := model.TrafficSample{
-			Time: now, RxBps: aggRxBps, TxBps: aggTxBps, RxTotal: aggRxTotal, TxTotal: aggTxTotal,
-			MemTotal: m.memTotal, MemAvailable: m.memAvail,
-			CPUPercent: m.cpuPct, Conntrack: m.conntrack,
-			WANs: wanSamples,
-		}
-		m.samples.Add(sample)
-		status, alertEvt := m.wanStatusLocked(now, aggRxBps, aggTxBps, netCounters{Rx: aggRxTotal, Tx: aggTxTotal})
-		status.Interfaces = wanIfaces
-		status.DualWAN = buildDualWANInfo(meta, slots)
-		m.lastStatus = status
-		alertFn := m.alert
-		m.mu.Unlock()
-		if alertEvt != nil && alertFn != nil {
-			alertFn(*alertEvt)
-		}
-		return sample
-	}
-
-	iface := m.pinnedIface
-	if iface != "" {
-		if _, ok := nets[iface]; !ok {
-			// Pinned interface is absent from /proc/net/dev (e.g. PPPoE down):
-			// re-detect so live telemetry never locks on 0 bps forever.
+	multi := len(slots) > 1
+	var (
+		sample       model.TrafficSample
+		links        []model.WANInterfaceStatus
+		deltas       map[string]model.WANBucketBytes
+		total, delta netCounters
+		hardware     bool
+		cache        wanCache
+	)
+	// Only active interfaces share a baseline. The single-WAN path reuses
+	// its one-entry map and emits no per-link fields.
+	next := m.lastNet
+	if multi {
+		next = make(map[string]netCounters, len(slots))
+		sample.WANs = make([]model.WANLinkSample, 0, len(slots))
+		links = make([]model.WANInterfaceStatus, 0, len(slots))
+		deltas = make(map[string]model.WANBucketBytes, len(slots))
+	} else {
+		iface := m.pinnedIface
+		if _, present := nets[iface]; iface == "" || !present {
 			iface = m.detectWANLocked(nets)
 		}
-	} else {
-		// Auto-detect on every tick so a temporary br0 fallback promotes to
-		// ppp0/eth0 automatically as soon as WAN comes up.
-		iface = m.detectWANLocked(nets)
-	}
-	if iface == "" {
-		iface = "ppp0"
-	}
-	m.wanIface = iface
-	nc := nets[iface]
-	var rxDelta, txDelta uint64
-	var rxBps, txBps int64
-	var seconds float64
-	prev, havePrev := m.lastNet[iface]
-	if m.haveLast && havePrev && m.lastIface == iface {
-		dt := now.Sub(m.lastAt).Seconds()
-		if dt > 0 {
-			seconds = dt
-			if nc.Rx >= prev.Rx {
-				rxDelta = nc.Rx - prev.Rx
+		slots = []wanSlot{{Iface: iface}}
+		// Keep the logical interface for status. A physical port can only
+		// stand in for an automatically selected single WAN.
+		s := m.Switch
+		if _, present := nets[iface]; s != nil && present && m.pinnedIface == "" && !meta.Enabled &&
+			(iface == "ppp0" || iface == "nbif0" || iface == s.wan) {
+			if port, w, ok := m.sampleSwitchLocked(iface, m.now()); ok {
+				nets[iface], hardware, cache = port, true, w
 			}
-			if nc.Tx >= prev.Tx {
-				txDelta = nc.Tx - prev.Tx
-			}
-			rxBps = int64(float64(rxDelta) * 8 / dt)
-			txBps = int64(float64(txDelta) * 8 / dt)
 		}
 	}
-	clear(m.lastNet)
-	m.lastNet[iface] = nc
-	m.lastIface = iface
-	m.lastAt, m.lastRx, m.lastTx, m.haveLast = now, nc.Rx, nc.Tx, true
-	m.addBytesLocked(rxDelta, txDelta, nil, now)
-	m.curSeconds += seconds
+	now := m.now()
+	samePort := hardware && m.lastHardware && m.wanIface == slots[0].Iface
+	if !samePort && m.cache.pending != (netCounters{}) {
+		// The old port is no longer measurable. Preserve its last estimate.
+		m.addBytesLocked(m.cache.pending.Rx, m.cache.pending.Tx, nil, m.lastAt)
+	}
+	if multi {
+		m.rollDayLocked(now)
+	}
+	if multi && m.dailyWANBytes == nil {
+		m.dailyWANBytes = map[string]model.WANBucketBytes{}
+	}
+	dt := 0.0
+	if m.haveLast && m.lastHardware == hardware && (multi || m.wanIface == slots[0].Iface) {
+		dt = max(0, now.Sub(m.lastAt).Seconds())
+	}
+	primary := slots[0].Iface
+	foundUp := false
+	for _, sl := range slots {
+		nc := nets[sl.Iface]
+		var rxD, txD uint64
+		var rxB, txB int64
+		if prev, ok := m.lastNet[sl.Iface]; ok && dt > 0 {
+			if nc.Rx >= prev.Rx {
+				rxD = nc.Rx - prev.Rx
+			}
+			if nc.Tx >= prev.Tx {
+				txD = nc.Tx - prev.Tx
+			}
+			rx, tx, seconds := rxD, txD, dt
+			if samePort && cache.continuous(&m.cache) {
+				rx = cache.live.sum.Rx - m.cache.live.sum.Rx
+				tx = cache.live.sum.Tx - m.cache.live.sum.Tx
+			} else if samePort && !m.cache.checked.IsZero() {
+				// A missed cache report can force an early hardware read.
+				seconds = now.Sub(m.cache.checked).Seconds()
+			}
+			if seconds > 0 {
+				rxB = int64(float64(rx) * 8 / seconds)
+				txB = int64(float64(tx) * 8 / seconds)
+			}
+			// A hardware reset prevents reconciliation for that direction.
+			// Keep observed bytes without turning the reset into a live spike.
+			if samePort && nc.Rx < prev.Rx {
+				rxD = max(m.cache.pending.Rx, cache.live.sum.Rx-cache.live.base.Rx)
+			}
+			if samePort && nc.Tx < prev.Tx {
+				txD = max(m.cache.pending.Tx, cache.live.sum.Tx-cache.live.base.Tx)
+			}
+		}
+		delta.Rx += rxD
+		delta.Tx += txD
+		sample.RxBps += rxB
+		sample.TxBps += txB
+		total.Rx += nc.Rx
+		total.Tx += nc.Tx
+		if !multi {
+			clear(next)
+			next[sl.Iface] = nc
+			break
+		}
+		next[sl.Iface] = nc
+		if sl.Up && !foundUp {
+			primary, foundUp = sl.Iface, true
+		}
+		deltas[sl.ID] = model.WANBucketBytes{RxBytes: rxD, TxBytes: txD}
+		daily := m.dailyWANBytes[sl.ID]
+		daily.RxBytes += rxD
+		daily.TxBytes += txD
+		m.dailyWANBytes[sl.ID] = daily
+		sample.WANs = append(sample.WANs, model.WANLinkSample{
+			ID: sl.ID, Iface: sl.Iface, Up: sl.Up, RxBps: rxB, TxBps: txB,
+		})
+		links = append(links, model.WANInterfaceStatus{
+			ID: sl.ID, Label: sl.Label, Iface: sl.Iface, Proto: sl.Proto,
+			Role: sl.Role, Up: sl.Up, RxBps: rxB, TxBps: txB,
+			RxBytesTotal: nc.Rx, TxBytesTotal: nc.Tx,
+			DailyRxBytes: daily.RxBytes, DailyTxBytes: daily.TxBytes,
+		})
+	}
+	if samePort && m.cache.live.epoch != 0 && !util.MinuteFloor(now).Equal(m.curMinute) {
+		// Settle the interval in the minute it belongs to, before the day
+		// or bucket rolls over. Do not put 30 s of traffic in the new minute.
+		m.addBytesLocked(delta.Rx, delta.Tx, nil, m.lastAt)
+		m.curSeconds += dt
+		delta, dt = netCounters{}, 0
+	}
+	if !multi {
+		m.rollDayLocked(now)
+	}
+	m.cache = cache
+	total.Rx += cache.pending.Rx
+	total.Tx += cache.pending.Tx
+	m.lastNet, m.wanIface = next, primary
+	m.lastAt, m.haveLast, m.lastHardware = now, true, hardware
+	m.addBytesLocked(delta.Rx, delta.Tx, deltas, now)
+	m.curSeconds += dt
 	m.readMemoryLocked()
 	m.readCPULocked()
 	m.readConntrackLocked()
-	m.readFFELocked()
 
-	sample := model.TrafficSample{
-		Time: now, RxBps: rxBps, TxBps: txBps, RxTotal: nc.Rx, TxTotal: nc.Tx,
-		MemTotal: m.memTotal, MemAvailable: m.memAvail,
-		CPUPercent: m.cpuPct, Conntrack: m.conntrack,
-	}
+	sample.Time, sample.RxTotal, sample.TxTotal = now, total.Rx, total.Tx
+	sample.MemTotal, sample.MemAvailable = m.memTotal, m.memAvail
+	sample.CPUPercent, sample.Conntrack = m.cpuPct, m.conntrack
 	m.samples.Add(sample)
-	status, alertEvt := m.wanStatusLocked(now, rxBps, txBps, nc)
+	status, alertEvt := m.wanStatusLocked(now, sample.RxBps, sample.TxBps, total)
+	if multi {
+		status.Interfaces = links
+		status.DualWAN = buildDualWANInfo(meta, slots)
+	}
 	m.lastStatus = status
 	alertFn := m.alert
 	m.mu.Unlock()
@@ -346,7 +335,7 @@ func (m *Monitor) addBytesLocked(rx, tx uint64, wanDelta map[string]model.WANBuc
 }
 
 func (m *Monitor) currentBucket() model.TrafficBucket {
-	b := model.TrafficBucket{Time: m.curMinute, RxBytes: m.curRx, TxBytes: m.curTx, SampledSeconds: m.curSeconds}
+	b := model.TrafficBucket{Time: m.curMinute, RxBytes: m.curRx + m.cache.pending.Rx, TxBytes: m.curTx + m.cache.pending.Tx, SampledSeconds: m.curSeconds}
 	if len(m.curWANBytes) > 0 {
 		b.WANs = make(map[string]model.WANBucketBytes, len(m.curWANBytes))
 		for id, wb := range m.curWANBytes {
@@ -360,8 +349,14 @@ func (m *Monitor) currentBucket() model.TrafficBucket {
 func (m *Monitor) Flush() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.curMinute.IsZero() && (m.curRx > 0 || m.curTx > 0) {
+	if !m.curMinute.IsZero() && (m.curRx > 0 || m.curTx > 0 || m.cache.pending != (netCounters{})) {
 		m.buckets.Add(m.currentBucket())
+		if m.cache.pending != (netCounters{}) {
+			m.dailyRx += m.cache.pending.Rx
+			m.dailyTx += m.cache.pending.Tx
+			m.cache = wanCache{}
+			m.haveLast = false
+		}
 		m.curSeconds = 0
 		m.curRx, m.curTx = 0, 0
 		m.curWANBytes = nil
@@ -389,47 +384,11 @@ func (m *Monitor) hasCarrierLocked(iface string) bool {
 }
 
 func (m *Monitor) detectWANLocked(nets map[string]netCounters) string {
-	// 1. IPv4 default route in main routing table.
-	if b, err := m.r.ReadFile("/proc/net/route"); err == nil {
-		sc := bufio.NewScanner(strings.NewReader(string(b)))
-		first := true
-		for sc.Scan() {
-			if first {
-				first = false
-				continue
-			}
-			f := strings.Fields(sc.Text())
-			if len(f) < 2 {
-				continue
-			}
-			if f[1] == "00000000" && !isExcludedWAN(f[0]) {
-				if len(nets) == 0 {
-					return f[0]
-				}
-				if _, ok := nets[f[0]]; ok {
-					return f[0]
-				}
-			}
-		}
+	if name := m.defaultRouteLocked(nets, nil); name != "" {
+		return name
 	}
 
-	// 2. IPv6 default route (dst ::/0 -> 32 zeroes + prefixlen 00).
-	if b, err := m.r.ReadFile("/proc/net/ipv6_route"); err == nil {
-		sc := bufio.NewScanner(strings.NewReader(string(b)))
-		for sc.Scan() {
-			f := strings.Fields(sc.Text())
-			if len(f) < 10 {
-				continue
-			}
-			if f[0] == "00000000000000000000000000000000" && f[1] == "00" && !isExcludedWAN(f[9]) {
-				if _, ok := nets[f[9]]; ok {
-					return f[9]
-				}
-			}
-		}
-	}
-
-	// 3. Active PPPoE or linked physical WAN ports (handles ZTE table-90 policy routing).
+	// Active PPPoE or linked physical WAN ports (ZTE table-90 policy routing).
 	names := make([]string, 0, len(nets))
 	for k := range nets {
 		names = append(names, k)
@@ -441,7 +400,7 @@ func (m *Monitor) detectWANLocked(nets map[string]netCounters) string {
 		}
 	}
 	// Check active logical WAN interfaces (e.g. nbif0 under ZTE table-90 IPoE
-	// policy routing) before eth0 so physical port carrier does not shadow nbif*.
+	// policy routing) before the physical WAN port.
 	for _, k := range names {
 		if strings.HasPrefix(k, "nbif") {
 			nc := nets[k]
@@ -450,8 +409,12 @@ func (m *Monitor) detectWANLocked(nets map[string]netCounters) string {
 			}
 		}
 	}
-	if nc, ok := nets["eth0"]; ok && (m.hasCarrierLocked("eth0") || nc.Rx+nc.Tx > 0) {
-		return "eth0"
+	wan := "eth0"
+	if m.Switch != nil {
+		wan = m.Switch.wan
+	}
+	if nc, ok := nets[wan]; ok && (m.hasCarrierLocked(wan) || nc.Rx+nc.Tx > 0) {
+		return wan
 	}
 	for _, k := range names {
 		if strings.HasPrefix(k, "nas") || strings.HasPrefix(k, "wwan") || strings.HasPrefix(k, "rmnet") {
@@ -462,7 +425,7 @@ func (m *Monitor) detectWANLocked(nets map[string]netCounters) string {
 		}
 	}
 
-	// 4. Bridge fallback when WAN is unplugged or router acts as an AP / secondary gateway.
+	// Bridge fallback when WAN is unplugged or router acts as an AP / secondary gateway.
 	if _, ok := nets["br0"]; ok {
 		return "br0"
 	}
@@ -543,19 +506,6 @@ func (m *Monitor) readConntrackTable() (int, map[string]int) {
 	return ParseConntrack(b)
 }
 
-func (m *Monitor) readFFELocked() {
-	b, err := m.r.ReadFile("/proc/zte/sys/ffe/ffeinfo")
-	if err != nil {
-		return
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if ok && k != "" {
-			m.ffe[k] = strings.TrimSpace(v)
-		}
-	}
-}
-
 func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCounters) (model.WANStatus, *model.Event) {
 	up, down := m.windowTotalsLocked(now)
 	ratio := util.ClampRatio(up, down)
@@ -580,7 +530,7 @@ func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCount
 	return model.WANStatus{
 		Iface: m.wanIface, RxBps: rxBps, TxBps: txBps,
 		RxBytesTotal: nc.Rx, TxBytesTotal: nc.Tx,
-		DailyRxBytes: m.dailyRx, DailyTxBytes: m.dailyTx,
+		DailyRxBytes: m.dailyRx + m.cache.pending.Rx, DailyTxBytes: m.dailyTx + m.cache.pending.Tx,
 		Ratio: ratio, PCDNAlert: m.pcdnActive,
 		PCDNWindowMin: m.pcdn.WindowMinutes, PCDNThreshold: m.pcdn.RatioThreshold,
 		PCDNMinUploadM: m.pcdn.MinUploadMiB, Conntrack: m.conntrack, UpdatedAt: now,
@@ -645,13 +595,18 @@ func (m *Monitor) Memory() (total, avail uint64) {
 	return m.memTotal, m.memAvail
 }
 
-// FFE returns the last /proc/zte/sys/ffe/ffeinfo snapshot.
+// FFE reads diagnostic counters on demand, outside the WAN sampling path.
 func (m *Monitor) FFE() map[string]string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make(map[string]string, len(m.ffe))
-	for k, v := range m.ffe {
-		out[k] = v
+	out := make(map[string]string)
+	b, err := m.r.ReadFile("/proc/zte/sys/ffe/ffeinfo")
+	if err != nil {
+		return out
+	}
+	for line := range strings.Lines(string(b)) {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && k != "" {
+			out[k] = strings.TrimSpace(v)
+		}
 	}
 	return out
 }

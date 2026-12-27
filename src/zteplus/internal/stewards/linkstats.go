@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"zteplus/internal/model"
@@ -43,23 +41,29 @@ func fromWiFiStations(in map[string]*wifi.Station) map[string]*station {
 	return out
 }
 
-func isLANPort(name string) bool {
-	if !strings.HasPrefix(name, "eth") || len(name) <= 3 {
+func (m *LinkMeter) isLANPort(name string) bool {
+	n, ok := ethIndex(name)
+	if !ok {
 		return false
 	}
-	n, err := strconv.Atoi(name[3:])
-	return err == nil && n >= 1 && n <= 8
+	if m.Switch != nil {
+		return m.Switch.lan&(1<<n) != 0
+	}
+	return n != 0
 }
 
 type linkReading struct {
 	netCounters
-	iface string
-	at    time.Time
+	iface      string
+	at         time.Time
+	hardware   bool
+	cacheEpoch uint64
 }
 
 // LinkMeter is owned by the monitoring goroutine. Invalidate the baseline on
 // every missed reading, roaming event, counter reset or shared Ethernet port.
 type LinkMeter struct {
+	Switch     *SwitchStats
 	previous   map[string]linkReading
 	wifiVendor string
 }
@@ -95,8 +99,7 @@ func (m *LinkMeter) Sample(devices []model.Device, cmd CommandRunner) {
 	for iface, stMap := range rawWiFi {
 		parsedWiFi[iface] = fromWiFiStations(stMap)
 	}
-	raw, _ := os.ReadFile("/proc/net/dev")
-	m.update(devices, ports, parsedWiFi, ParseNetDev(raw), time.Now())
+	m.update(devices, ports, parsedWiFi, nil, time.Now())
 }
 
 func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiStats map[string]map[string]*station, nets map[string]netCounters, now time.Time) {
@@ -109,6 +112,8 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			continue
 		}
 		var nc netCounters
+		var cacheEpoch uint64
+		hardware := false
 		source := "wifi"
 		if st := wifiStats[d.Interface][d.MAC]; st != nil {
 			d.Signal, d.LinkMbps, d.WiFiMode = st.signal, st.link, st.mode
@@ -116,19 +121,31 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 				continue
 			}
 			nc = st.netCounters
-		} else if isLANPort(d.Interface) && ports[d.Interface] == 1 {
-			n, ok := nets[d.Interface]
-			if !ok {
-				continue
+		} else if m.isLANPort(d.Interface) && ports[d.Interface] == 1 {
+			source = "port"
+			if p, ok := m.Switch.cached(d.Interface, now); ok {
+				cacheEpoch, nc, hardware = p.epoch, p.sum, true
+			} else if m.Switch != nil {
+				nc, hardware = m.Switch.read(d.Interface)
 			}
-			nc, source = n, "port"
+			if !hardware {
+				// Read netdev at most once and only for ports that need it.
+				if nets == nil {
+					raw, _ := os.ReadFile("/proc/net/dev")
+					nets = ParseNetDev(raw)
+				}
+				var ok bool
+				if nc, ok = nets[d.Interface]; !ok {
+					continue
+				}
+			}
 		} else {
 			continue
 		}
-		next[d.MAC] = linkReading{nc, d.Interface, now}
+		next[d.MAC] = linkReading{nc, d.Interface, now, hardware, cacheEpoch}
 		prev := m.previous[d.MAC]
 		dt := now.Sub(prev.at).Seconds()
-		if prev.iface != d.Interface || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
+		if prev.iface != d.Interface || prev.hardware != hardware || prev.cacheEpoch != cacheEpoch || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
 			continue
 		}
 		// AP TX is a client download. These counters also include local transfers.
