@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 新功能\n\n- 新增 AI 原厂网页接口（:80）控制，验证密码后可直管 NAT、防火墙、定时重启、Mesh 漫游、DMZ 与按 MAC 限速\n- ZTEPlus 工具箱新增 iOS 16 及以上版本的未签名 IPA（支持自签安装）\n- U 盘插件支持机内与 U 盘双向迁移、安装去重与可选增量日志归档，联网设备页支持插件动作入口\n\n### 体验优化与修复\n\n- 流量监控卡片适配双 WAN 分口展示，在线更新与市场支持跟随代理环境变量\n- 修复 AX5400 Pro+、星云 MAX 等机型重启后首次固化 SSH 偶发超时问题'
+const updateNotes = '### 新功能\n\n- 联网设备页展示有线口号、Wi-Fi 频段、Mesh 所属节点及链路详情\n- 已安装插件页新增手动检查更新与升级角标，插件市场接入官方加速源\n- 新增官方「组播转单播」插件，并开放公共组件底座供社区插件共用\n\n### 体验优化与修复\n\n- 工具箱首次固化 SSH 优先走局域网高速拉取，BE7200 Max 改用交换芯片精准测速\n- 修复 AX3000 轻量版开 SSH 超时、桥接开机探测卡顿与 EasyMesh 子路由误报离线问题'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {

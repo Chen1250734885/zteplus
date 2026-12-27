@@ -60,7 +60,7 @@ if [ -z "$CLEAN_VERSION" ]; then
   CLEAN_VERSION="$(awk -F'=' '/^MARKETING_VERSION[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "${IOS_DIR}/Config/Base.xcconfig")"
 fi
 if [ -z "$CLEAN_VERSION" ]; then
-  CLEAN_VERSION="2.3.5"
+  CLEAN_VERSION="2.3.6"
 fi
 
 BUILD_NUMBER="${IOS_BUILD_NUMBER:-}"

@@ -493,20 +493,30 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 		if d.Internal {
 			continue
 		}
+		liveWiFi := d.Online && (isWirelessDeviceIface(d.Interface) || d.RateSource == "wifi" || d.Signal < 0 || d.WiFiMode != "")
 		if meta, ok := links[d.MAC]; ok {
-			if meta.ConnectionType != "" {
-				d.ConnectionType = meta.ConnectionType
+			staleWiredConflict := liveWiFi && !meta.Active && (meta.ConnectionType == "wired" || meta.PortLabel != "" || meta.MeshParent != "" || meta.MeshParentMAC != "")
+			if staleWiredConflict {
+				d.ConnectionType = "wifi"
+				d.PortLabel = ""
+				d.WiFiBand = ""
+				d.MeshParent = ""
+				d.MeshParentMAC = ""
+			} else {
+				if meta.ConnectionType != "" {
+					d.ConnectionType = meta.ConnectionType
+				}
+				d.PortLabel = meta.PortLabel
+				d.WiFiBand = meta.WiFiBand
+				d.MeshParent = meta.MeshParent
+				d.MeshParentMAC = meta.MeshParentMAC
 			}
-			d.PortLabel = meta.PortLabel
-			d.WiFiBand = meta.WiFiBand
-			d.MeshParent = meta.MeshParent
-			d.MeshParentMAC = meta.MeshParentMAC
 			d.IsMeshNode = meta.IsMeshNode
 			d.MeshName = meta.MeshName
 			if meta.IPv6 != "" {
 				d.IPv6 = meta.IPv6
 			}
-			if d.Online {
+			if d.Online && !staleWiredConflict {
 				if meta.UptimeSeconds > 0 {
 					d.UptimeSeconds = meta.UptimeSeconds
 				}
@@ -529,7 +539,7 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 				d.ConnectionType = "wifi"
 			case isEthLANIface(d.Interface):
 				d.ConnectionType = "wired"
-				if d.PortLabel == "" {
+				if d.PortLabel == "" && d.MeshParent == "" && d.MeshParentMAC == "" {
 					d.PortLabel = "LAN" + d.Interface[3:]
 				}
 			}

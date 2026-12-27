@@ -86,10 +86,14 @@ export function formatDeviceLinkLabel(device: DeviceLinkPick): string {
       if (conn === 'wifi') {
         return device.wifi_band ? `${device.mesh_parent} · 无线 ${device.wifi_band}` : `${device.mesh_parent} · 无线`
       }
-      return device.port_label ? `${device.mesh_parent} · 有线 ${device.port_label}` : `${device.mesh_parent} · 有线`
+      if (conn === 'wired') {
+        return device.port_label ? `${device.mesh_parent} · 有线 ${device.port_label}` : `${device.mesh_parent} · 有线`
+      }
+      return `${device.mesh_parent} · 回程方式未知`
     }
     if (conn === 'wifi') return device.wifi_band ? `无线回程 ${device.wifi_band}` : '无线回程'
-    return port ? `有线 ${port}` : '有线回程'
+    if (conn === 'wired') return port ? `有线 ${port}` : '有线回程'
+    return '回程方式未知'
   }
   if (conn === 'wired') {
     if (device.mesh_parent) {

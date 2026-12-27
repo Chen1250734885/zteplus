@@ -110,4 +110,6 @@ test('only physical LAN interfaces supply a local port label', () => {
     formatDeviceLinkLabel({ is_mesh_node: true, mesh_parent: '客厅', interface: 'eth4' }),
     '客厅 · 有线',
   )
+  assert.equal(formatDeviceLinkLabel({ is_mesh_node: true }), '回程方式未知')
+  assert.equal(formatDeviceLinkLabel({ is_mesh_node: true, mesh_parent: '客厅' }), '客厅 · 回程方式未知')
 })

@@ -132,9 +132,10 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 	o.cached = fresh.Topology
 	o.clientLinks = fresh.ClientLinks
 	o.checkedAt = o.now()
-	// Keep the 60s backoff whenever EasyMesh is disabled, even though a
-	// single-router install still yields ClientLinks for /api/v1/devices.
-	if fresh.MeshDisabled || ((fresh.Topology == nil || len(fresh.Topology.Nodes) == 0) && len(fresh.ClientLinks) == 0) {
+	// Keep the 60s backoff whenever EasyMesh is disabled or has no sub-router
+	// topology (e.g. MultiAPCfg absent on single-router installs), even though
+	// LaninfoDev still yields ClientLinks for /api/v1/devices.
+	if fresh.MeshDisabled || fresh.Topology == nil || len(fresh.Topology.Nodes) == 0 {
 		o.ttl = meshDisabledCacheT
 	} else {
 		o.ttl = meshCacheTTL
@@ -710,15 +711,22 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			}
 		}
 
+		directBand := parseDirectBand(row["DirectBand"])
 		wifiBand := ""
-		if strings.TrimSpace(row["MLOEnable"]) == "1" || normalizeMeshBand(row["Mloband"]) == "MLO" {
+		if parentIsSubRouter && !isMeshNode && directBand != "" {
+			// Sub-router client rows can inherit the sub-router's wireless
+			// backhaul MLO/Band attributes from the main router; prefer the
+			// client's own DirectBand when present.
+			wifiBand = directBand
+		}
+		if wifiBand == "" && (strings.TrimSpace(row["MLOEnable"]) == "1" || normalizeMeshBand(row["Mloband"]) == "MLO") {
 			wifiBand = "MLO"
 		}
 		if wifiBand == "" {
 			wifiBand = normalizeMeshBand(row["Band"])
 		}
 		if wifiBand == "" {
-			wifiBand = parseDirectBand(row["DirectBand"])
+			wifiBand = directBand
 		}
 		if wifiBand == "" {
 			wifiBand = inferBandFromSSIDAlias(ifAlias)
