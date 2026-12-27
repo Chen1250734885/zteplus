@@ -485,6 +485,10 @@ func New(opts Options) (*App, error) {
 		a.raiseAlert(model.Alert{ID: "pcdn", Level: "warn", Code: "pcdn_ratio", Message: e.Message})
 	})
 	if opts.Plane == nil {
+		if a.plat.SupportsStockTuning() {
+			a.mon.Switch = stewards.NewZTESwitchStats(a.hw, commandRunner{})
+			a.links.Switch = a.mon.Switch
+		}
 		a.mon.SetIfaceIPChecker(stewards.DefaultIfaceHasIP)
 		a.mon.SetDualWANProvider(stewards.NewZTEStockDualWANProvider())
 		a.mesh = stewards.NewMeshObserver(stewards.NewZTEStockMeshProvider(), time.Now)

@@ -43,7 +43,10 @@ func fromWiFiStations(in map[string]*wifi.Station) map[string]*station {
 	return out
 }
 
-func isLANPort(name string) bool {
+func (m *LinkMeter) isLANPort(name string) bool {
+	if m.Switch != nil {
+		return m.Switch.lan[name]
+	}
 	if !strings.HasPrefix(name, "eth") || len(name) <= 3 {
 		return false
 	}
@@ -60,6 +63,7 @@ type linkReading struct {
 // LinkMeter is owned by the monitoring goroutine. Invalidate the baseline on
 // every missed reading, roaming event, counter reset or shared Ethernet port.
 type LinkMeter struct {
+	Switch     *SwitchStats
 	previous   map[string]linkReading
 	wifiVendor string
 }
@@ -116,19 +120,22 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 				continue
 			}
 			nc = st.netCounters
-		} else if isLANPort(d.Interface) && ports[d.Interface] == 1 {
+		} else if m.isLANPort(d.Interface) && ports[d.Interface] == 1 {
 			n, ok := nets[d.Interface]
 			if !ok {
 				continue
 			}
 			nc, source = n, "port"
+			if m.Switch != nil {
+				nc = m.Switch.read(d.Interface, nc)
+			}
 		} else {
 			continue
 		}
 		next[d.MAC] = linkReading{nc, d.Interface, now}
 		prev := m.previous[d.MAC]
 		dt := now.Sub(prev.at).Seconds()
-		if prev.iface != d.Interface || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
+		if prev.iface != d.Interface || prev.hardware != nc.hardware || dt < 1 || dt > 30 || nc.Tx < prev.Tx || nc.Rx < prev.Rx {
 			continue
 		}
 		// AP TX is a client download. These counters also include local transfers.

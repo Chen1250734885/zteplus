@@ -44,12 +44,16 @@ func DefaultPCDNConfig() PCDNConfig {
 	return PCDNConfig{Enabled: false, RatioThreshold: 0.80, MinUploadMiB: 512, WindowMinutes: 60}
 }
 
-type netCounters struct{ Rx, Tx uint64 }
+type netCounters struct {
+	Rx, Tx   uint64
+	hardware bool // Never difference switch counters against /proc/net/dev.
+}
 
 type cpuTimes struct{ total, idle uint64 }
 
 // Monitor maintains the 24 h 1-minute history plus 120 live 2 s samples.
 type Monitor struct {
+	Switch      *SwitchStats // optional, configured before the first Tick
 	mu          sync.Mutex
 	r           ProcReader
 	pinnedIface string
@@ -172,7 +176,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 			nc := nets[sl.Iface]
 			var rxD, txD uint64
 			var rxB, txB int64
-			if prev, havePrev := m.lastNet[sl.Iface]; m.haveLast && havePrev && dt > 0 {
+			if prev, havePrev := m.lastNet[sl.Iface]; m.haveLast && havePrev && prev.hardware == nc.hardware && dt > 0 {
 				if nc.Rx >= prev.Rx {
 					rxD = nc.Rx - prev.Rx
 				}
@@ -259,12 +263,20 @@ func (m *Monitor) Tick() model.TrafficSample {
 		iface = "ppp0"
 	}
 	m.wanIface = iface
-	nc := nets[iface]
+	nc, present := nets[iface]
+	// Keep the routing interface for status. Only an automatic single WAN
+	// maps unambiguously to the physical port, even when PPP runs over nbif.
+	if s := m.Switch; s != nil && present && m.pinnedIface == "" && !meta.Enabled &&
+		(iface == "ppp0" || iface == "nbif0" || iface == s.wan) {
+		m.mu.Unlock()
+		nc = s.read(s.wan, nc)
+		m.mu.Lock()
+	}
 	var rxDelta, txDelta uint64
 	var rxBps, txBps int64
 	var seconds float64
 	prev, havePrev := m.lastNet[iface]
-	if m.haveLast && havePrev && m.lastIface == iface {
+	if m.haveLast && havePrev && m.lastIface == iface && prev.hardware == nc.hardware {
 		dt := now.Sub(m.lastAt).Seconds()
 		if dt > 0 {
 			seconds = dt

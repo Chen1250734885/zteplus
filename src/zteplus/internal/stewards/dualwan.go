@@ -14,8 +14,7 @@ import (
 )
 
 // DualWANMeta captures cached stock dual-WAN topology and policy metadata.
-// It is refreshed at a low cadence (e.g. 20 s) so the 2 s /proc/net/dev tick
-// never forks external commands.
+// It is refreshed at a low cadence (e.g. 20 s) to keep sendcmd off the 2 s tick.
 type DualWANMeta struct {
 	Enabled   bool
 	Mode      string   // "load_balance" | "policy_bind" | "failover" | "multi_wan"
