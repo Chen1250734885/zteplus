@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,32 @@ import (
 	"zteplus-companion/core/sshclient"
 )
 
-const fastPathProbeCmd = "test -x " + SSH32Dir + "/dropbear && test -x " + SSH32Dir + "/start.sh && grep 'sync_dev_nodes' " + SSH32Dir + "/start.sh >/dev/null 2>&1 && test -x " + SSH32AppDir + "/start.sh && echo ready || echo missing"
+func TestSSH32FastPathRequiresDeferredLANStart(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"dropbear", "wrapper.sh"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := strings.NewReplacer(SSH32Dir, ".", SSH32AppDir+"/start.sh", "./wrapper.sh").Replace(fastPathProbeCmd)
+	for _, tc := range []struct{ script, want string }{
+		{"sync_dev_nodes() ( true )\nLANIP=192.168.5.1\n", "missing"},
+		{ssh32StartScript, "ready"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte(tc.script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(sh, "-c", probe)
+		cmd.Dir = dir
+		if got, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(got)) != tc.want {
+			t.Errorf("probe = %q, %v, want %s", got, err, tc.want)
+		}
+	}
+}
 
 func seedPreExistingHealthySSH32(t *testing.T, sh *fakeShell, existingKeyLine string) {
 	t.Helper()

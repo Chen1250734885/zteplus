@@ -138,7 +138,7 @@ func startWrapper(pluginID string) []byte {
 			"[ -d /var/log ] || mkdir -p /var/log\n" +
 			"echo \"[$(date)] zteplus-wrapper: invoked pid=$$ ppid=$PPID " +
 			"mnt=$(readlink /proc/self/ns/mnt 2>/dev/null)\" >> /var/log/zteplus-boot.log\n" +
-			"exec /bin/sh \"$APP_DIR/init.sh\"\n")
+			"exec /bin/sh \"$APP_DIR/init.sh\" </dev/null >/dev/null 2>&1\n")
 	}
 }
 
@@ -161,17 +161,17 @@ func stopWrapper(pluginID string) []byte {
 		"exit 0\n")
 }
 
-// ssh32StartScript is the dropbear runtime launcher, matching deploy/ssh32/start.sh.
-//
-// It creates a private devpts (the factory /dev is on the read-only rootfs) and
-// starts key-only dropbear on the LAN address.
+// ssh32StartScript launches key-only Dropbear on the LAN address and sets
+// up devpts when the factory /dev can be safely overlaid.
 const ssh32StartScript = `#!/bin/sh
-# ZTE CSP (BE5100 / BE7200 Pro+) SSH bootstrap: private devpts + key-only dropbear on the LAN address.
+# ZTE CSP SSH bootstrap: optional devpts + key-only dropbear on the LAN address.
 # Idempotent; safe to run repeatedly. Logs to /var/log/ssh-boot.log.
 
 BASE=/Plugin/ssh32
 LOG=/var/log/ssh-boot.log
 PIDFILE=/var/run/dropbear.pid
+BB=/lxc/lxclower/bin/busybox
+WAITFILE=/var/run/ssh32-wait
 
 [ -d /var/log ] || mkdir -p /var/log
 
@@ -183,30 +183,101 @@ running() {
             *) [ -d "/proc/$pid" ] && return 0 ;;
         esac
     fi
-    [ -n "$(pgrep -f "$BASE/dropbear" 2>/dev/null)" ] && return 0
-    return 1
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "$BASE/dropbear" >/dev/null 2>&1
+    else
+        "$BB" pgrep -f "$BASE/dropbear" >/dev/null 2>&1
+    fi
 }
+
+first_ipv4() {
+    awk '
+        $1 == "inet" {
+            sub(/^addr:/, "", $2)
+            sub(/\/.*/, "", $2)
+            if ($2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 != "0.0.0.0") { print $2; exit }
+        }'
+}
+
+detect_lan_ip() {
+    addr=$(ifconfig br0 2>/dev/null | first_ipv4)
+    if [ -n "$addr" ]; then
+        echo "$addr"
+    else
+        ip -4 addr show br0 2>/dev/null | first_ipv4
+    fi
+}
+
+detach() {
+    if command -v setsid >/dev/null 2>&1; then
+        exec setsid "$@"
+    elif [ -x "$BB" ]; then
+        exec "$BB" setsid "$@"
+    fi
+    exec "$@"
+}
+
+# PluginInfo can run before the upstream DHCP server assigns br0 an IPv4.
+# A new start replaces the token; stop removes it. Never guess a LAN address.
+check_waiter() {
+    if [ "$(cat "$WAITFILE" 2>/dev/null)" != "$1" ] ||
+       [ ! -x "$BASE/dropbear" ] || [ ! -s "$BASE/dbd/authorized_keys" ]; then
+        echo "dropbear: deferred start cancelled"
+        exit 0
+    fi
+}
+
+if [ "$1" = "--wait-lan" ]; then
+    WAIT=0
+    while :; do
+        sleep 2
+        LANIP=$(detect_lan_ip)
+        check_waiter "$2"
+        [ -n "$LANIP" ] && break
+        WAIT=$((WAIT + 1))
+        if [ "$WAIT" -ge 90 ]; then
+            rm -f "$WAITFILE"
+            echo "dropbear: no br0 IPv4 after 180s; SSH not started"
+            exit 1
+        fi
+    done
+else
+    rm -f "$WAITFILE"
+    LANIP=$(detect_lan_ip)
+    if [ -z "$LANIP" ]; then
+        echo "$$" >"$WAITFILE" || exit 1
+        echo "dropbear: deferring start until br0 has IPv4" >>"$LOG"
+        detach /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 &
+        exit 0
+    fi
+fi
 
 sync_dev_nodes() (
     src_dir="$1"
     dst_dir="$2"
-    for s in "$src_dir"/*; do
+    for s in "$src_dir"/* "$src_dir"/.[!.]* "$src_dir"/..?*; do
         [ -e "$s" ] || [ -L "$s" ] || continue
         name=${s##*/}
         [ "$name" = "pts" ] && continue
         d="$dst_dir/$name"
-        if [ -d "$s" ] && [ ! -L "$s" ]; then
+        if [ -S "$s" ] && [ ! -L "$s" ]; then
+            # Copying a live socket would leave its listener on the hidden inode.
+            return 1
+        elif [ -d "$s" ] && [ ! -L "$s" ]; then
             [ -L "$d" ] && continue
-            if [ ! -e "$d" ]; then
-                cp -a "$s" "$d" 2>/dev/null
-            elif [ -d "$d" ]; then
-                sync_dev_nodes "$s" "$d"
-            fi
+            # Do not cp a directory onto one concurrently created by devheal.
+            mkdir -p "$d" 2>/dev/null || return 1
+            [ ! -L "$d" ] || return 1
+            sync_dev_nodes "$s" "$d" || return 1
         elif [ ! -e "$d" ] && [ ! -L "$d" ]; then
-            cp -a "$s" "$d" 2>/dev/null
+            cp -a "$s" "$d" 2>/dev/null || return 1
         fi
     done
 )
+
+can_overlay_dev() {
+    awk '$2 == "/dev" || index($2, "/dev/") == 1 {exit 1}' /proc/mounts
+}
 
 {
     echo "[$(date)] ssh-boot: begin"
@@ -217,20 +288,23 @@ sync_dev_nodes() (
     # the singleton devtmpfs superblock before mounting it onto /dev so stock
     # daemons never see missing device nodes.
     if [ ! -d /dev/pts ]; then
-        DEVTMP="/var/run/.zteplus-devtmp-$$"
-        mkdir -p "$DEVTMP" 2>/dev/null
-        if mount -t devtmpfs devtmpfs "$DEVTMP" 2>/dev/null; then
-            sync_dev_nodes /dev "$DEVTMP"
-            [ -d "$DEVTMP/pts" ] || mkdir -p "$DEVTMP/pts" 2>/dev/null
-            mount -t devtmpfs devtmpfs /dev 2>/dev/null
-            umount "$DEVTMP" 2>/dev/null
-        else
-            mount -t devtmpfs devtmpfs /dev 2>/dev/null
+        if grep ' /dev devtmpfs ' /proc/mounts >/dev/null 2>&1; then
+            mkdir -p /dev/pts 2>/dev/null
+        elif can_overlay_dev; then
+            DEVTMP="/var/run/.zteplus-devtmp-$$"
+            if mkdir "$DEVTMP" 2>/dev/null && mount -t devtmpfs devtmpfs "$DEVTMP" 2>/dev/null; then
+                if sync_dev_nodes /dev "$DEVTMP" && mkdir -p "$DEVTMP/pts" && can_overlay_dev; then
+                    mount -t devtmpfs devtmpfs /dev 2>/dev/null
+                fi
+                umount "$DEVTMP" 2>/dev/null
+            fi
+            rmdir "$DEVTMP" 2>/dev/null
         fi
-        rmdir "$DEVTMP" 2>/dev/null
-        [ -d /dev/pts ] || mkdir -p /dev/pts 2>/dev/null
-        mount -t devpts devpts /dev/pts 2>/dev/null
-        echo "devpts: ptmx=$(ls /dev/pts 2>/dev/null | wc -l) entries"
+        if [ -d /dev/pts ] && mount -t devpts devpts /dev/pts 2>/dev/null; then
+            echo "devpts: mounted"
+        else
+            echo "devpts: unavailable; continuing SSH without PTY setup"
+        fi
     fi
     if grep ' /dev devtmpfs ' /proc/mounts >/dev/null 2>&1 && { [ ! -e /dev/boardcfg ] || [ ! -e /dev/switch_dev ]; }; then
         ORIGROOT="/var/run/.zteplus-origroot-$$"
@@ -251,26 +325,20 @@ sync_dev_nodes() (
     fi
     chmod 600 "$BASE/host_ed25519" 2>/dev/null
 
+    if [ "$1" = "--wait-lan" ]; then
+        check_waiter "$2"
+        rm -f "$WAITFILE"
+    fi
     if running; then
         echo "dropbear: already running"
     else
-        WAIT=0
-        LANIP=""
-        while [ "$WAIT" -lt 60 ]; do
-            LANIP=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
-            [ -n "$LANIP" ] || LANIP=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
-            [ -n "$LANIP" ] && break
-            WAIT=$((WAIT + 1))
-            sleep 1
-        done
-        [ -n "$LANIP" ] || LANIP=192.168.5.1
         rm -f "$PIDFILE"
-        HOME=/root LD_LIBRARY_PATH=/kmodule/lib:/lib setsid \
+        HOME=/root LD_LIBRARY_PATH=/kmodule/lib:/lib detach \
             /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
             "$BASE/dropbear" -r "$BASE/host_ed25519" \
             -D "$BASE/dbd" \
             -p "$LANIP:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
-            >>"$LOG" 2>&1 &
+            </dev/null >>"$LOG" 2>&1 &
         echo "dropbear: start requested on $LANIP:22 (pid $!)"
     fi
 } >>"$LOG" 2>&1
@@ -281,12 +349,22 @@ const ssh32StopScript = `#!/bin/sh
 # Stop the SSH service started by start.sh and optionally undo the /dev mounts.
 
 BASE=/Plugin/ssh32
+BB=/lxc/lxclower/bin/busybox
+rm -f /var/run/ssh32-wait
 
-for pid in $(pgrep -f "$BASE/dropbear" 2>/dev/null); do
+dropbear_pids() {
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "$BASE/dropbear" 2>/dev/null
+    else
+        "$BB" pgrep -f "$BASE/dropbear" 2>/dev/null
+    fi
+}
+
+for pid in $(dropbear_pids); do
     kill "$pid" 2>/dev/null
 done
 sleep 1
-for pid in $(pgrep -f "$BASE/dropbear" 2>/dev/null); do
+for pid in $(dropbear_pids); do
     kill -9 "$pid" 2>/dev/null
 done
 rm -f /var/run/dropbear.pid
