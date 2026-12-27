@@ -8,7 +8,8 @@
 
 | 你想做什么 | 推荐入口 |
 | :--- | :--- |
-| **新手装机 / 卸载 / 还原原厂** | [`README.md`](../README.md) → [`ZTEPlus 工具箱说明`](../companion/README.md) → [`安装与恢复指南`](INSTALL-AND-RESTORE.md) |
+| **新手装机 / 卸载 / 还原原厂** | [`README.md`](../README.md) → [`ZTEPlus 工具箱说明`](../companion/README.md) → [`安装与恢复指南`](INSTALL-AND-RESTORE.md) · [`常见问题解答`](FAQ.md) |
+| **进群交流 / 反馈 Bug / 申请新机型** | [`QQ 群规`](QQ-GROUP.md) · [`免责声明`](DISCLAIMER.md) · [`提问与问题反馈`](REPORT.md) · [`新机型适配申请`](ADAPT-REQUEST.md) |
 | **查看自己手里的路由器是否支持** | [`兼容性矩阵`](COMPATIBILITY.md) · [`真机硬件档案`](devices/README.md) |
 | **为其他中兴路由器提交适配 PR（支持 AI 辅助）** | [`新机型适配与 PR 规范`](DEVICE-ADAPTATION.md) → [`BE7200 Pro+ 实战案例`](devices/CASE-STUDY-SR7410.md) → [`AI 适配技能`](../skills/zteplus-device-adapt/SKILL.md) & [`AGENTS.md`](../AGENTS.md) |
 | **让 AI 助手通过 MCP 运维路由器** | [`AI 运维技能手册`](../skills/zteplus-router/SKILL.md) · [`原厂底层联合调优设计`](design/MCP-STOCK-TUNING-DESIGN.md) · [`API 与 MCP 契约`](design/API-CONTRACT.md) |
@@ -26,6 +27,11 @@
 docs/
 ├── README.md                          # 文档中心索引（本页）
 ├── INSTALL-AND-RESTORE.md             # 安装、运维与两档复原原厂指南
+├── FAQ.md                             # 常见问题解答（选型、工具箱、测速排查与救援）
+├── QQ-GROUP.md                        # QQ 群规与群聊交流边界
+├── DISCLAIMER.md                      # 免责声明与合规安全边界
+├── REPORT.md                          # 提问前必读与群内 #标签 问题反馈模板
+├── ADAPT-REQUEST.md                   # 新机型适配申请指南（可能结果、实测后果与专项免责）
 ├── COMPATIBILITY.md                   # 路由器机型与五端工具箱兼容性矩阵
 ├── DEVICE-ADAPTATION.md               # 新机型分级适配规范与脱敏采集命令
 ├── PLUGIN-BETA.md                     # 插件 Beta 安装、配置、市场与救援手册

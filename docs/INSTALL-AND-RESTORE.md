@@ -7,6 +7,8 @@
 >
 > **发行说明与版本记录**：详见 [`docs/versions/README.md`](versions/README.md)。
 >
+> **遇到问题？** 请先查阅[`常见问题解答（FAQ）`](FAQ.md)，仍未解决请按[`提问与问题反馈指南`](REPORT.md)提交；使用前请确认同意[`免责声明`](DISCLAIMER.md)。
+>
 > **合规与定位声明**：
 > 1. **非官方社区项目**：本项目为非中兴通讯（ZTE）官方的独立开源社区项目（GPL-3.0）。
 > 2. **自有零售设备与管理员鉴权**：仅限用户合法拥有的自有零售路由器，所有配置导出/导入、SSH 开通、安装与恢复均由用户在局域网本机主动提供原厂管理员密码完成，绝不做免密未授权利用。
@@ -160,6 +162,11 @@ ZTEPlus-Tool mcp
 | 文档 | 内容 |
 | :--- | :--- |
 | [`docs/README.md`](README.md) | 文档中心总索引与仓库导航地图 |
+| [`docs/FAQ.md`](FAQ.md) | 常见问题解答（安装拦截、SSH 超时、恢复后测速异常与应急救援） |
+| [`docs/REPORT.md`](REPORT.md) | 提问前必读与问题反馈格式（含群内 `#标签` 一键复制模板） |
+| [`docs/DISCLAIMER.md`](DISCLAIMER.md) | 免责声明与安全边界（完整条款） |
+| [`docs/QQ-GROUP.md`](QQ-GROUP.md) | QQ 群规与交流约定 |
+| [`docs/ADAPT-REQUEST.md`](ADAPT-REQUEST.md) | 新机型适配申请指南（可能结果、实测后果与专项免责） |
 | [`companion/README.md`](../companion/README.md) | 五端工具箱 `ZTEPlus-Tool`（Win / macOS / Linux / Android / iOS）使用与构建说明 |
 | [`tools/README.md`](../tools/README.md) | 离线核验、只读巡检与静态 Dropbear 可复现构建脚本 |
 | [`docs/COMPATIBILITY.md`](COMPATIBILITY.md) | 机型、固件与宿主机兼容性矩阵 |

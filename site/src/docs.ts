@@ -34,8 +34,21 @@ const groups: DocGroup[] = [
       { file: 'docs/README.md', title: '文档中心' },
       { file: 'README.md', title: '产品介绍', summary: '核心能力、零刷机架构与安全边界总览' },
       { file: 'docs/INSTALL-AND-RESTORE.md', title: '安装与恢复', summary: '手机/电脑冷备、开 SSH、装面板与两档还原原厂' },
+      { file: 'docs/FAQ.md', title: '常见问题解答', summary: '选型档位、安装拦截、恢复原厂后测速异常与应急救援速查' },
       { file: 'companion/README.md', title: 'ZTEPlus 工具箱', summary: '全平台独立工具箱用法、备份校验与救援功能' },
       { file: 'docs/AUTOMATION.md', title: '健康中心与自动化', summary: '异常上传告警、定时动作与事件推送配置' },
+    ],
+  },
+  {
+    name: '社区与反馈',
+    glyph: 'message-square-text',
+    shelf: 'guide',
+    defaultOpen: true,
+    entries: [
+      { file: 'docs/QQ-GROUP.md', title: 'QQ 群规', summary: '群聊边界、禁止 @群主/管理员规则与隐私保护红线' },
+      { file: 'docs/DISCLAIMER.md', title: '免责声明', summary: '非官方开源按现状声明、合规范围与操作风险自担' },
+      { file: 'docs/REPORT.md', title: '提问与问题反馈', summary: '提问前自检、群内 #标签 一键复制模板与脱敏诊断包导出' },
+      { file: 'docs/ADAPT-REQUEST.md', title: '新机型适配申请', summary: '适配可能结果、真机实测后果与风险、专项免责及申请模板' },
     ],
   },
   {
@@ -264,6 +277,8 @@ function renderDocsHub(search: SearchItem[]): { html: string; toc: string; descr
   const quickCards: [string, string, string, string][] = [
     ['rocket', '第一次安装', '从原厂冷备、开 SSH 到两档还原原厂', '/docs/install-and-restore/'],
     ['router', '核对机型与固件', `已支持 ${devices.length} 款机型（${verifiedCount} 款真机实测）`, '/docs/compatibility/'],
+    ['circle-help', '常见问题解答', '安装超时、恢复掉速排查、桥接与应急救援', '/docs/faq/'],
+    ['message-square-text', '群规与问题反馈', 'QQ 群规、免责声明与 #标签 一键复制模板', '/docs/report/'],
     ['sparkles', '接入 AI 运维', '通过 MCP 用自然语言诊断网络与调优', '/docs/skills/zteplus-router/'],
     ['blocks', '安装与开发插件', '热加载插件使用、救援与 RPKG v1 封装', '/docs/plugin-beta/'],
   ]
@@ -321,7 +336,7 @@ function renderDocsHub(search: SearchItem[]): { html: string; toc: string; descr
     title: '文档中心',
     group: '开始使用',
     section: '',
-    body: 'ZTEPlus 文档中心 使用指南 开发者与技术规范 安装与恢复 兼容性矩阵 插件安装与救援 AI 运维 新机型适配',
+    body: 'ZTEPlus 文档中心 使用指南 开发者与技术规范 安装与恢复 常见问题解答 FAQ QQ 群规 免责声明 问题反馈 兼容性矩阵 插件安装与救援 AI 运维 新机型适配申请',
   })
 
   return {
@@ -657,10 +672,13 @@ export function buildDocs(search: SearchItem[], write: (path: string, html: stri
         : `<div class="crumbs"><a href="/docs/">文档中心</a>${icon('chevron-right')}<span>${escape(group)}</span>${icon('chevron-right')}<span aria-current="page">${escape(title)}</span></div>`
 
     const docFooter = `<footer class="doc-footer">
-      <span>独立开源社区项目，与中兴通讯无关联。按 GPL-3.0 原样提供，仅用于自有零售设备，请先冷备并自担风险。</span>
+      <span>独立开源社区项目，与中兴通讯无关联。按 GPL-3.0 原样提供，请先冷备并自担风险。</span>
       <nav aria-label="文档页脚导航">
         <a href="/download/">下载工具箱</a>
         <a href="/devices/">支持机型</a>
+        <a href="/docs/faq/">常见问题</a>
+        <a href="/docs/report/">问题反馈</a>
+        <a href="/docs/disclaimer/">免责声明</a>
         <button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button>
         <button type="button" class="footer-link" data-open="sponsor">赞赏支持</button>
         <a href="${github}/blob/main/LICENSE">GPL-3.0</a>
