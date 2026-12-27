@@ -7,7 +7,7 @@
 //     every deletion replays the exact argv of an "iptables -S" line;
 //   - never pass -w / --wait (added in iptables 1.4.20; fails with exit 2 on
 //     BE5100's iptables v1.4.13); in-process concurrency is serialized by
-//     xtablesMu in ExecRunner with bounded retry on transient EAGAIN contention;
+//     xtablesGate in ExecRunner with bounded retry on transient EAGAIN contention;
 //   - no TPROXY, nft, ipset, raw table, CONNMARK, -m comment/owner/socket/conntrack;
 //   - respect non-zero stock marks (0xfe prohibit) via a leading mark==0 guard.
 package dataplane
@@ -21,15 +21,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
-// xtablesMu serializes all in-process iptables/ip6tables/ebtables executions.
+// xtablesGate serializes all in-process iptables/ip6tables/ebtables executions.
 // BE5100 ships iptables v1.4.13, which predates the -w/--wait lock flag
-// (introduced in 1.4.20), so callers must never pass -w and instead rely on
-// this mutex plus bounded retry on transient cross-process lock contention.
-var xtablesMu sync.Mutex
+// (introduced in 1.4.20). A queued probe must still observe its deadline.
+var xtablesGate = make(chan struct{}, 1)
 
 func isXtablesBinary(name string) bool {
 	switch filepath.Base(name) {
@@ -52,7 +50,7 @@ type Runner interface {
 }
 
 // ExecRunner executes real binaries.  It is deliberately stateless, while
-// xtables binaries share a process-wide mutex to replace legacy-incompatible -w.
+// xtables binaries share a process-wide gate to replace legacy-incompatible -w.
 type ExecRunner struct{}
 
 // Run implements Runner.
@@ -60,8 +58,12 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	if !isXtablesBinary(name) {
 		return execOnce(ctx, name, args...)
 	}
-	xtablesMu.Lock()
-	defer xtablesMu.Unlock()
+	select {
+	case xtablesGate <- struct{}{}:
+		defer func() { <-xtablesGate }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	backoffs := [...]time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond}
 	var out, errb []byte
 	var err error
@@ -86,6 +88,8 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 
 func execOnce(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	// A child of the command can keep its output pipes open after cancellation.
+	cmd.WaitDelay = time.Second
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

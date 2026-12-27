@@ -142,12 +142,20 @@ func isAccessInputJump(toks []string, bridge, dports string) bool {
 }
 
 func (m *Manager) syncAccessFamily(ctx context.Context, tool string, want map[string]bool) error {
-	call := func(args ...string) (string, error) { return m.backend.ExecFamily(ctx, tool, args...) }
+	call := func(args ...string) (string, error) {
+		if args[0] == "-S" {
+			return m.listFamily(ctx, tool, args...)
+		}
+		return m.backend.ExecFamily(ctx, tool, args...)
+	}
 	bridge := m.o.BrIface
 	portGroups := accessTCPPortGroups(m.o, m.mode, m.policy)
 
 	out, err := call("-S", accessChain)
 	if err != nil {
+		if probeInterrupted(err) {
+			return err
+		}
 		if len(want) == 0 {
 			// Distinguish an absent chain from an unavailable table.
 			_, err = call("-S", "FORWARD")

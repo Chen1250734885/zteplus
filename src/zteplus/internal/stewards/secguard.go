@@ -69,6 +69,10 @@ func NewSecGuard(dp GuardPlane, runner CommandRunner, lanCIDR string, now func()
 // always forks the external probes, so callers polling a status page should
 // prefer CheckCached.
 func (s *SecGuard) Check(ctx context.Context) SecurityStatus {
+	// The boot probe runs before the console starts. Share one budget across
+	// the read-only firewall check and the three firmware table reads.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	st := SecurityStatus{ProtectedPorts: []int{}, LanCIDR: s.lan, LastCheck: s.now()}
 	if s.dp != nil {
 		res := s.dp.Check(ctx)
@@ -118,6 +122,10 @@ func (s *SecGuard) readSwitches(ctx context.Context) SilentUpgrade {
 	var randomUpgrade *int
 	tables := []string{"CloudServer", "TimeUpgrade", "Upgrade"}
 	for _, table := range tables {
+		if err := ctx.Err(); err != nil {
+			out.Error = err.Error()
+			return out
+		}
 		stdout, stderr, err := s.runner.Run(ctx, sendcmdBin, "1", "DB", "p", table)
 		if err != nil {
 			out.Error = strings.TrimSpace(string(stderr))

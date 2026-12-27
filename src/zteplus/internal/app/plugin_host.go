@@ -170,7 +170,7 @@ func (a *App) shouldWaitPluginWAN(m *rpkghost.Manager) bool {
 	if a.opts.Plane != nil && !a.pluginHost.wanWaitForce.Load() {
 		return false
 	}
-	if a.mon != nil && a.wanLinkUp(a.mon.WAN()) {
+	if a.bootNetworkReady() {
 		return false
 	}
 	return hasAutostartNetworkPlugin(m)
@@ -206,7 +206,7 @@ func (a *App) waitForPluginWAN(ctx, boot context.Context) bool {
 		if boot.Err() != nil || h.closing.Load() || a.pluginsDisabled() {
 			return false
 		}
-		if a.mon != nil && a.wanLinkUp(a.mon.WAN()) {
+		if a.bootNetworkReady() {
 			if settleDelay > 0 {
 				settle := time.NewTimer(settleDelay)
 				select {

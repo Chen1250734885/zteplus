@@ -21,7 +21,7 @@ func TestStopDropbearBodyCompactAndValidPOSIXShell(t *testing.T) {
 	if strings.Contains(body, "'") {
 		t.Fatalf("stopDropbearBody must not contain single quotes so sh -c '...' stays safe: %s", body)
 	}
-	for _, want := range []string{"/var/run/dropbear.pid", `grep -Eq "(^|/)dropbear$"`, "killall dropbear", "killall -9 dropbear"} {
+	for _, want := range []string{"/var/run/dropbear.pid", "rm -f /var/run/ssh32-wait", `grep -Eq "(^|/)dropbear$"`, "killall dropbear", "killall -9 dropbear"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("stopDropbearBody missing %q: %s", want, body)
 		}

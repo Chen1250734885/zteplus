@@ -250,10 +250,39 @@ func (m *Manager) ip(args ...string) (string, error) {
 	return m.backend.ExecIP(context.Background(), args...)
 }
 
+// Limit read-only probes independently of any subsequent rule updates.
+const firewallProbeTimeout = 3 * time.Second
+
+// A timed-out listing (including abandoned output pipes) must never be
+// interpreted as a missing chain. Only the read gets a short deadline.
+func probeInterrupted(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, exec.ErrWaitDelay)
+}
+
+func (m *Manager) listChain(ctx context.Context, table, chain string) (string, error) {
+	return firewallListing(ctx, m.backend.ExecTable, table, "-S", chain)
+}
+
+func (m *Manager) listFamily(ctx context.Context, tool string, args ...string) (string, error) {
+	return firewallListing(ctx, m.backend.ExecFamily, tool, args...)
+}
+
+func firewallListing(ctx context.Context, list func(context.Context, string, ...string) (string, error), target string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
+	defer cancel()
+	out, err := list(ctx, target, args...)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return out, err
+}
+
 // VerifyEngine checks the ROM iptables generation without mutating anything.
 // If verification fails, the manager enters a fail-closed state that refuses
 // subsequent iptables mutations until a subsequent VerifyEngine call succeeds.
 func (m *Manager) VerifyEngine(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
+	defer cancel()
 	if err := m.backend.VerifyVersion(ctx); err != nil {
 		m.mu.Lock()
 		m.engineFailed = true
@@ -877,9 +906,9 @@ func (m *Manager) applyDNS6GuardLocked(ctx context.Context, policy Policy, _ boo
 		m.teardownDNS6GuardLocked(ctx)
 		return
 	}
-	out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
+	out, err := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
 	if err != nil {
-		if ctx.Err() != nil {
+		if probeInterrupted(err) {
 			return
 		}
 		if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-N", ChainDNS6Guard); err != nil {
@@ -908,7 +937,7 @@ func (m *Manager) applyDNS6GuardLocked(ctx context.Context, policy Policy, _ boo
 	}
 	for _, parent := range []string{"INPUT", "FORWARD"} {
 		wantSpecs := jumpsByParent[parent]
-		pOut, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", parent)
+		pOut, err := m.listFamily(ctx, "ip6tables", "-S", parent)
 		if err != nil {
 			return
 		}
@@ -961,8 +990,11 @@ func (m *Manager) teardownDNS6GuardLocked(ctx context.Context) {
 		return
 	}
 	for _, parent := range []string{"INPUT", "FORWARD"} {
-		out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", parent)
+		out, err := m.listFamily(ctx, "ip6tables", "-S", parent)
 		if err != nil {
+			if probeInterrupted(err) {
+				return
+			}
 			continue
 		}
 		for _, line := range splitRules(out) {
@@ -973,7 +1005,7 @@ func (m *Manager) teardownDNS6GuardLocked(ctx context.Context) {
 			_, _ = m.backend.ExecFamily(ctx, "ip6tables", append([]string{"-D", parent}, toks[2:]...)...)
 		}
 	}
-	out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
+	out, err := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
 	if err != nil {
 		return
 	}
@@ -1207,11 +1239,7 @@ func secGuardBody(lanCIDR string) [][]string {
 	}
 }
 
-func (m *Manager) secGuardBodyHealthyLocked(ctx context.Context) bool {
-	out, err := m.iptCtx(ctx, "filter", "-S", ChainSecGuard)
-	if err != nil {
-		return false
-	}
+func (m *Manager) secGuardBodyHealthyLocked(out string) bool {
 	var body []string
 	for _, line := range splitRules(out) {
 		toks := strings.Fields(line)
@@ -1240,19 +1268,22 @@ func isSecGuardUDPJump(toks []string, udp string) bool {
 	return udp != "" && specHas(toks, "-p", "udp") && specHas(toks, "-m", "multiport") && specHas(toks, "--dports", udp)
 }
 
-// secGuardHealthyLocked reports whether the existing guard is exactly the
-// expected rule set and INPUT jumps (preceding any OpenWrt fw3 / stock zone
-// barrier, with no stale or duplicate jumps). A healthy guard is never rebuilt,
-// so the 30 s reconciler causes no flush window at all.
-func (m *Manager) secGuardHealthyLocked(ctx context.Context) bool {
-	if !m.secGuardBodyHealthyLocked(ctx) {
-		return false
+// A stalled listing is not evidence of drift. Report timeouts separately
+// so neither startup nor the 30 s reconciler rebuilds an unobserved guard.
+func (m *Manager) inspectSecGuardLocked(ctx context.Context) (healthy, bodyHealthy bool, err error) {
+	out, err := m.listChain(ctx, "filter", ChainSecGuard)
+	if err != nil || !m.secGuardBodyHealthyLocked(out) {
+		return false, false, err
 	}
-	tcp, udp := m.secGuardPorts()
-	in, err := m.iptCtx(ctx, "filter", "-S", "INPUT")
+	in, err := m.listChain(ctx, "filter", "INPUT")
 	if err != nil {
-		return false
+		return false, true, err
 	}
+	return m.secGuardJumpsHealthyLocked(in), true, nil
+}
+
+func (m *Manager) secGuardJumpsHealthyLocked(in string) bool {
+	tcp, udp := m.secGuardPorts()
 	barrier := firstFilterBarrierIndex(in, "INPUT")
 	tcpCount, udpCount, staleCount := 0, 0, 0
 	ruleIdx := 0
@@ -1290,11 +1321,15 @@ func (m *Manager) ensureSecGuardLocked(ctx context.Context) error {
 	if err := m.ensureChainLocked(ctx, "filter", ChainSecGuard); err != nil {
 		return err
 	}
-	if m.secGuardHealthyLocked(ctx) {
+	healthy, bodyHealthy, err := m.inspectSecGuardLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if healthy {
 		m.ensureSecGuard6(ctx)
 		return nil
 	}
-	if !m.secGuardBodyHealthyLocked(ctx) {
+	if !bodyHealthy {
 		if err := m.flushChainLocked(ctx, "filter", ChainSecGuard); err != nil {
 			return err
 		}
@@ -1305,7 +1340,7 @@ func (m *Manager) ensureSecGuardLocked(ctx context.Context) error {
 		}
 	}
 	tcp, udp := m.secGuardPorts()
-	in, err := m.iptCtx(ctx, "filter", "-S", "INPUT")
+	in, err := m.listChain(ctx, "filter", "INPUT")
 	if err != nil {
 		return err
 	}
@@ -1372,8 +1407,11 @@ func (m *Manager) ensureSecGuard6(ctx context.Context) {
 	if !m.backend.HasIPv6(ctx) {
 		return
 	}
-	out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", ChainSecGuard)
+	out, err := m.listFamily(ctx, "ip6tables", "-S", ChainSecGuard)
 	if err != nil {
+		if probeInterrupted(err) {
+			return
+		}
 		if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-N", ChainSecGuard); err != nil {
 			return
 		}
@@ -1392,7 +1430,10 @@ func (m *Manager) ensureSecGuard6(ctx context.Context) {
 		}
 	}
 	tcp, udp := m.secGuardPorts()
-	in, _ := m.backend.ExecFamily(ctx, "ip6tables", "-S", "INPUT")
+	in, err := m.listFamily(ctx, "ip6tables", "-S", "INPUT")
+	if err != nil {
+		return
+	}
 	barrier := firstFilterBarrierIndex(in, "INPUT")
 	tcpCount, udpCount, staleCount := 0, 0, 0
 	ruleIdx := 0
@@ -1503,9 +1544,9 @@ func (m *Manager) flushChainLocked(ctx context.Context, table, chain string) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, err := m.iptCtx(ctx, table, "-S", chain)
+	out, err := m.listChain(ctx, table, chain)
 	if err != nil {
-		if err := ctx.Err(); err != nil {
+		if probeInterrupted(err) {
 			return err
 		}
 		return nil // chain absent
@@ -1611,15 +1652,22 @@ func (m *Manager) Bypass(ctx context.Context) error {
 func (m *Manager) teardownCaptureLocked(ctx context.Context) error {
 	var firstErr error
 	if err := m.detachAllPluginRedirectsLocked(ctx); err != nil {
+		if probeInterrupted(err) {
+			return err
+		}
 		firstErr = err
 	}
 	for _, j := range captureJumps {
-		if err := m.deleteJumpRulesLocked(ctx, j.Table, j.Parent, j.Chain); err != nil && firstErr == nil {
+		if err := m.deleteJumpRulesLocked(ctx, j.Table, j.Parent, j.Chain); probeInterrupted(err) {
+			return err
+		} else if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	for _, c := range captureChains {
-		if err := m.flushAndDeleteChainLocked(ctx, c.Table, c.Chain); err != nil && firstErr == nil {
+		if err := m.flushAndDeleteChainLocked(ctx, c.Table, c.Chain); probeInterrupted(err) {
+			return err
+		} else if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -1636,9 +1684,9 @@ func (m *Manager) deleteJumpRulesLocked(ctx context.Context, table, parent, chai
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, err := m.iptCtx(ctx, table, "-S", parent)
+	out, err := m.listChain(ctx, table, parent)
 	if err != nil {
-		if err := ctx.Err(); err != nil {
+		if probeInterrupted(err) {
 			return err
 		}
 		return nil // parent chain always exists; treat as empty
@@ -1679,9 +1727,9 @@ func (m *Manager) flushAndDeleteChainLocked(ctx context.Context, table, chain st
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, err := m.iptCtx(ctx, table, "-S", chain)
+	out, err := m.listChain(ctx, table, chain)
 	if err != nil {
-		if err := ctx.Err(); err != nil {
+		if probeInterrupted(err) {
 			return err
 		}
 		return nil // already absent
@@ -1704,8 +1752,8 @@ func (m *Manager) flushAndDeleteChainLocked(ctx context.Context, table, chain st
 }
 
 func (m *Manager) ensureChainLocked(ctx context.Context, table, chain string) error {
-	if _, err := m.iptCtx(ctx, table, "-S", chain); err == nil {
-		return nil
+	if _, err := m.listChain(ctx, table, chain); err == nil || probeInterrupted(err) {
+		return err
 	}
 	if _, err := m.iptCtx(ctx, table, "-N", chain); err != nil {
 		return err
@@ -1925,7 +1973,11 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 		return res
 	}
 	res.OK = true
-	if !m.secGuardHealthyLocked(ctx) {
+	if healthy, _, err := m.inspectSecGuardLocked(ctx); probeInterrupted(err) {
+		res.OK = false
+		res.Issues = append(res.Issues, err.Error())
+		return res
+	} else if !healthy {
 		res.Issues = append(res.Issues, "missing or drifted "+ChainSecGuard)
 	} else {
 		res.SecGuard = true
@@ -2081,7 +2133,12 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	}
 	var alertMsg string
 	var retErr error
-	if !m.secGuardHealthyLocked(ctx) {
+	healthy, _, probeErr := m.inspectSecGuardLocked(ctx)
+	if probeInterrupted(probeErr) {
+		m.mu.Unlock()
+		return probeErr
+	}
+	if !healthy {
 		if err := m.ensureSecGuardLocked(ctx); err != nil {
 			retErr = err
 		}
@@ -2246,9 +2303,8 @@ func (m *Manager) Snapshot() Snapshot {
 }
 
 func (m *Manager) secGuardInstalled() bool {
-	// Called with the mutex held; use a background context; the caller only
-	// needs a best-effort status bit.
-	_, err := m.iptCtx(context.Background(), "filter", "-S", ChainSecGuard)
+	// Snapshot holds m.mu and only needs a best-effort status bit.
+	_, err := m.listChain(context.Background(), "filter", ChainSecGuard)
 	return err == nil
 }
 

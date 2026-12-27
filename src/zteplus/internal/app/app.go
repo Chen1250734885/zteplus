@@ -124,6 +124,7 @@ type Plane interface {
 	Apply(ctx context.Context, mode model.Mode, policy dataplane.Policy) error
 	Bypass(ctx context.Context) error
 	Reconcile(ctx context.Context) error
+	DNSCaptureActive() bool
 	Snapshot() dataplane.Snapshot
 	Mode() model.Mode
 }
@@ -1234,13 +1235,7 @@ func (a *App) localDNSNeeded(cfg config.Config) bool {
 }
 
 func (a *App) dnsCaptureActive() bool {
-	if a.safeMode.Load() || a.dpEngineFailed.Load() {
-		return false
-	}
-	if plane, ok := a.dp.(interface{ DNSCaptureActive() bool }); ok {
-		return plane.DNSCaptureActive()
-	}
-	return false
+	return !a.safeMode.Load() && !a.dpEngineFailed.Load() && a.dp.DNSCaptureActive()
 }
 
 func (a *App) buildDevicePolicy(cfg config.Config, standaloneDNS bool) dataplane.Policy {
@@ -1420,16 +1415,9 @@ func (a *App) reconcileDataplane(ctx context.Context) error {
 	a.dnsSyncMu.Lock()
 	defer a.dnsSyncMu.Unlock()
 	cfg := a.store.Get()
-	shouldBypass := false
-	if a.safeMode.Load() {
-		shouldBypass = a.dp.Snapshot().DNSCapture
-	} else if a.dp.Snapshot().DNSCapture &&
-		(!a.localDNSNeeded(cfg) || a.dns == nil || !a.dns.Running()) {
-		// Standalone DNS capture pointing at a stopped or unneeded local port
-		// would blackhole LAN DNS; tear down capture while preserving SEC_GUARD.
-		shouldBypass = true
-	}
-	if shouldBypass {
+	// Read the applied state, even in safe mode. A diagnostic Snapshot would
+	// run an extra iptables probe under both locks before we can bypass DNS.
+	if a.dp.DNSCaptureActive() && (a.safeMode.Load() || !a.localDNSNeeded(cfg) || a.dns == nil || !a.dns.Running()) {
 		if err := a.dp.Bypass(ctx); err != nil {
 			return err
 		}
@@ -1467,7 +1455,7 @@ func (a *App) reconcileLoop(ctx context.Context) {
 				_ = a.sec.CheckCached(ctx, 60*time.Second)
 			}
 			a.vendor.Scan()
-			if a.wanLinkUp(a.mon.WAN()) {
+			if a.bootNetworkReady() {
 				a.maybeRetrySNTP(ctx, false)
 			}
 			a.inspectHealth()
@@ -1612,7 +1600,12 @@ func (a *App) publishDeviceEvents(devs []model.Device) {
 
 func evalWANLinkState(iface, carrier, operstate string, hasFlagUp, hasDefaultRoute, hasGlobalIP bool) bool {
 	iface = strings.TrimSpace(iface)
-	if iface == "" || iface == "br0" || iface == "lo" || !hasFlagUp {
+	return iface != "" && iface != "br0" && iface != "lo" &&
+		linkOperational(carrier, operstate, hasFlagUp) && (hasDefaultRoute || hasGlobalIP)
+}
+
+func linkOperational(carrier, operstate string, hasFlagUp bool) bool {
+	if !hasFlagUp {
 		return false
 	}
 	if c := strings.TrimSpace(carrier); c != "" && c != "1" {
@@ -1622,7 +1615,7 @@ func evalWANLinkState(iface, carrier, operstate string, hasFlagUp, hasDefaultRou
 	case "down", "lowerlayerdown", "notpresent", "dormant":
 		return false
 	}
-	return hasDefaultRoute || hasGlobalIP
+	return true
 }
 
 func procRouteHasDefault(data []byte, iface string) bool {
@@ -1636,9 +1629,17 @@ func procRouteHasDefault(data []byte, iface string) bool {
 			continue
 		}
 		flags, err := strconv.ParseUint(fields[3], 16, 32)
-		if err != nil || flags&0x1 != 0 {
-			return true
+		if err != nil || flags&0x1 == 0 || flags&0x200 != 0 { // !RTF_UP or RTF_REJECT
+			continue
 		}
+		if iface == "br0" {
+			gw, err := strconv.ParseUint(fields[2], 16, 32)
+			if len(fields) < 8 || fields[7] != "00000000" || flags&0x2 == 0 ||
+				len(fields[2]) != 8 || err != nil || gw == 0 || gw == 0xffffffff {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -1656,9 +1657,9 @@ func procIPv6RouteHasDefault(data []byte, iface string) bool {
 	return false
 }
 
-func defaultWANLinkUp(iface string) bool {
+func defaultLinkUp(iface string) bool {
 	iface = strings.TrimSpace(iface)
-	if iface == "" || iface == "br0" || iface == "lo" {
+	if iface == "" || iface == "lo" {
 		return false
 	}
 	ifi, err := net.InterfaceByName(iface)
@@ -1673,7 +1674,7 @@ func defaultWANLinkUp(iface string) bool {
 	if raw, err := os.ReadFile("/sys/class/net/" + iface + "/operstate"); err == nil {
 		operstate = string(raw)
 	}
-	if !evalWANLinkState(iface, carrier, operstate, hasFlagUp, true, false) {
+	if !linkOperational(carrier, operstate, hasFlagUp) {
 		return false
 	}
 	hasGlobalIP := false
@@ -1686,11 +1687,17 @@ func defaultWANLinkUp(iface string) bool {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip != nil && ip.IsGlobalUnicast() {
+			if ip != nil && ip.IsGlobalUnicast() && (iface != "br0" || ip.To4() != nil) {
 				hasGlobalIP = true
 				break
 			}
 		}
+	}
+	// A LAN address alone is normal on an unplugged router. On an AP wait
+	// until both an IPv4 address and a default gateway are present on br0.
+	if iface == "br0" {
+		raw, err := os.ReadFile("/proc/net/route")
+		return hasGlobalIP && err == nil && procRouteHasDefault(raw, iface)
 	}
 	hasDefaultRoute := false
 	if !hasGlobalIP {
@@ -1708,13 +1715,27 @@ func (a *App) wanLinkUp(wan model.WANStatus) bool {
 	if iface == "" || iface == "br0" || iface == "lo" || wan.UpdatedAt.IsZero() {
 		return false
 	}
+	return a.probeLink(iface)
+}
+
+// Background work can use the management bridge on an AP, even when WAN
+// accounting picked a physical bridge member. Keep wan_changed semantics.
+func (a *App) bootNetworkReady() bool {
+	if a.mon == nil {
+		return false
+	}
+	wan := a.mon.WAN()
+	return !wan.UpdatedAt.IsZero() && (a.wanLinkUp(wan) || a.probeLink("br0"))
+}
+
+func (a *App) probeLink(iface string) bool {
 	a.hostEvents.mu.Lock()
 	probe := a.hostEvents.wanLinkProbe
 	a.hostEvents.mu.Unlock()
 	if probe != nil {
 		return probe(iface)
 	}
-	return defaultWANLinkUp(iface)
+	return defaultLinkUp(iface)
 }
 
 func (a *App) publishWANEvent(wan model.WANStatus) {
