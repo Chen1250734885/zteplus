@@ -154,11 +154,13 @@ func (m *Monitor) Tick() model.TrafficSample {
 	// Only active interfaces share a baseline. The single-WAN path reuses
 	// its one-entry map and emits no per-link fields.
 	next := m.lastNet
+	var now time.Time
 	if multi {
 		next = make(map[string]netCounters, len(slots))
 		sample.WANs = make([]model.WANLinkSample, 0, len(slots))
 		links = make([]model.WANInterfaceStatus, 0, len(slots))
 		deltas = make(map[string]model.WANBucketBytes, len(slots))
+		now = m.now()
 	} else {
 		iface := m.pinnedIface
 		if _, present := nets[iface]; iface == "" || !present {
@@ -167,15 +169,15 @@ func (m *Monitor) Tick() model.TrafficSample {
 		slots = []wanSlot{{Iface: iface}}
 		// Keep the logical interface for status. A physical port can only
 		// stand in for an automatically selected single WAN.
+		now = m.now()
 		s := m.Switch
 		if _, present := nets[iface]; s != nil && present && m.pinnedIface == "" && !meta.Enabled &&
 			(iface == "ppp0" || iface == "nbif0" || iface == s.wan) {
-			if port, w, ok := m.sampleSwitchLocked(iface, m.now()); ok {
-				nets[iface], hardware, cache = port, true, w
+			if port, w, sampleNow, ok := m.sampleSwitchLocked(iface, now); ok {
+				nets[iface], hardware, cache, now = port, true, w, sampleNow
 			}
 		}
 	}
-	now := m.now()
 	samePort := hardware && m.lastHardware && m.wanIface == slots[0].Iface
 	if !samePort && m.cache.pending != (netCounters{}) {
 		// The old port is no longer measurable. Preserve its last estimate.

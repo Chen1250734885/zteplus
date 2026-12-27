@@ -455,6 +455,33 @@ func TestUploadFileLiteUsesTrueRedirectAndSurfacesDiskErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("curl_rc23_legacy_fwrite_body_error_fails_fast", func(t *testing.T) {
+		liteEphemeralServerHook = func(host string, data []byte) (string, func(), error) {
+			return "http://127.0.0.1:65432/test", func() {}, nil
+		}
+		sh := newLiteFakeShell(8192)
+		var sawFallback bool
+		tr := &customResultTransport{
+			Transport: sh,
+			onCmd: func(cmd string) (string, string, int, error, bool) {
+				if strings.HasPrefix(cmd, "curl ") {
+					return "curl: (23) Failed writing body (0 != 7)", "", 23, nil, true
+				}
+				if strings.HasPrefix(cmd, "true > ") || strings.HasPrefix(cmd, "printf '") {
+					sawFallback = true
+				}
+				return "", "", 0, nil, false
+			},
+		}
+		err := uploadFileLite(withLiteHTTPPullState(context.Background()), tr, "127.0.0.1", "/owdptsplugin/bin/owdpts/bin/.version", []byte("99.0.0\n"), 0o644)
+		if err == nil || !strings.Contains(err.Error(), "Failed writing body") {
+			t.Fatalf("legacy curl rc=23 err = %v, want Failed writing body detail", err)
+		}
+		if sawFallback {
+			t.Fatal("legacy curl rc=23 should fail fast without falling back to printf")
+		}
+	})
+
 	t.Run("curl_rc23_disk_error_fails_fast_without_masking", func(t *testing.T) {
 		liteEphemeralServerHook = func(host string, data []byte) (string, func(), error) {
 			return "http://127.0.0.1:65432/test", func() {}, nil
@@ -498,6 +525,12 @@ func TestSetupSSHLitePreflightsOwdptsPartitionOverReusedTelnet(t *testing.T) {
 		{
 			name:      "owdpts_mounted_ro",
 			mountLine: "/ ro,relatime\n/owdptsplugin/bin ro,relatime\n",
+			freeKB:    256,
+			wantSub:   "只读挂载",
+		},
+		{
+			name:      "owdpts_parent_mounted_ro",
+			mountLine: "/ ro,relatime\n/owdptsplugin ro,relatime\n",
 			freeKB:    256,
 			wantSub:   "只读挂载",
 		},

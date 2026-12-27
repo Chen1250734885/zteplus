@@ -185,8 +185,10 @@ running() {
     fi
     if command -v pgrep >/dev/null 2>&1; then
         pgrep -f "$BASE/dropbear" >/dev/null 2>&1
-    else
+    elif [ -x "$BB" ]; then
         "$BB" pgrep -f "$BASE/dropbear" >/dev/null 2>&1
+    else
+        return 1
     fi
 }
 
@@ -255,22 +257,42 @@ fi
 sync_dev_nodes() (
     src_dir="$1"
     dst_dir="$2"
+    strict="${3:-strict}"
     for s in "$src_dir"/* "$src_dir"/.[!.]* "$src_dir"/..?*; do
         [ -e "$s" ] || [ -L "$s" ] || continue
         name=${s##*/}
         [ "$name" = "pts" ] && continue
         d="$dst_dir/$name"
         if [ -S "$s" ] && [ ! -L "$s" ]; then
-            # Copying a live socket would leave its listener on the hidden inode.
-            return 1
+            if [ "$strict" = "strict" ]; then
+                # Copying a live socket would leave its listener on the hidden inode.
+                echo "dev-overlay: aborting on live socket $s"
+                return 1
+            fi
+            continue
         elif [ -d "$s" ] && [ ! -L "$s" ]; then
             [ -L "$d" ] && continue
             # Do not cp a directory onto one concurrently created by devheal.
-            mkdir -p "$d" 2>/dev/null || return 1
-            [ ! -L "$d" ] || return 1
-            sync_dev_nodes "$s" "$d" || return 1
+            if ! mkdir -p "$d" 2>/dev/null; then
+                [ -d "$d" ] || { [ "$strict" = "strict" ] && return 1; continue; }
+            fi
+            if [ -L "$d" ]; then
+                [ "$strict" = "strict" ] && return 1
+                continue
+            fi
+            if ! sync_dev_nodes "$s" "$d" "$strict"; then
+                [ "$strict" = "strict" ] && return 1
+            fi
         elif [ ! -e "$d" ] && [ ! -L "$d" ]; then
-            cp -a "$s" "$d" 2>/dev/null || return 1
+            if ! cp -a "$s" "$d" 2>/dev/null; then
+                # Tolerate concurrent node creation by devtmpfsd / devheal.
+                if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+                    if [ "$strict" = "strict" ]; then
+                        echo "dev-overlay: copy failed for $s"
+                        return 1
+                    fi
+                fi
+            fi
         fi
     done
 )
@@ -293,12 +315,16 @@ can_overlay_dev() {
         elif can_overlay_dev; then
             DEVTMP="/var/run/.zteplus-devtmp-$$"
             if mkdir "$DEVTMP" 2>/dev/null && mount -t devtmpfs devtmpfs "$DEVTMP" 2>/dev/null; then
-                if sync_dev_nodes /dev "$DEVTMP" && mkdir -p "$DEVTMP/pts" && can_overlay_dev; then
+                if sync_dev_nodes /dev "$DEVTMP" strict && mkdir -p "$DEVTMP/pts" && can_overlay_dev; then
                     mount -t devtmpfs devtmpfs /dev 2>/dev/null
+                else
+                    echo "dev-overlay: skipped mounting devtmpfs onto /dev"
                 fi
                 umount "$DEVTMP" 2>/dev/null
             fi
             rmdir "$DEVTMP" 2>/dev/null
+        else
+            echo "dev-overlay: skipped (/dev or submount already mounted)"
         fi
         if [ -d /dev/pts ] && mount -t devpts devpts /dev/pts 2>/dev/null; then
             echo "devpts: mounted"
@@ -310,7 +336,7 @@ can_overlay_dev() {
         ORIGROOT="/var/run/.zteplus-origroot-$$"
         mkdir -p "$ORIGROOT" 2>/dev/null
         if mount -o bind / "$ORIGROOT" 2>/dev/null; then
-            [ -d "$ORIGROOT/dev" ] && sync_dev_nodes "$ORIGROOT/dev" /dev
+            [ -d "$ORIGROOT/dev" ] && sync_dev_nodes "$ORIGROOT/dev" /dev best_effort
             umount "$ORIGROOT" 2>/dev/null
         fi
         rmdir "$ORIGROOT" 2>/dev/null
@@ -355,7 +381,7 @@ rm -f /var/run/ssh32-wait
 dropbear_pids() {
     if command -v pgrep >/dev/null 2>&1; then
         pgrep -f "$BASE/dropbear" 2>/dev/null
-    else
+    elif [ -x "$BB" ]; then
         "$BB" pgrep -f "$BASE/dropbear" 2>/dev/null
     fi
 }

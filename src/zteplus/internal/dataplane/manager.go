@@ -675,10 +675,13 @@ func (m *Manager) desiredFwdGuardRulesLocked() [][]string {
 	return m.desiredFwdGuardRulesForLocked(m.policy, m.isStandaloneDNSLocked())
 }
 
-func (m *Manager) fwdGuardBodyHealthyLocked(ctx context.Context, want [][]string) bool {
-	out, err := m.iptCtx(ctx, "filter", "-S", ChainFwdGuard)
+func (m *Manager) inspectFwdGuardBodyLocked(ctx context.Context, want [][]string) (bool, error) {
+	out, err := m.listChain(ctx, "filter", ChainFwdGuard)
 	if err != nil {
-		return false
+		if probeInterrupted(err) {
+			return false, err
+		}
+		return false, nil
 	}
 	var have []string
 	for _, line := range splitRules(out) {
@@ -688,14 +691,19 @@ func (m *Manager) fwdGuardBodyHealthyLocked(ctx context.Context, want [][]string
 		}
 	}
 	if len(have) != len(want) {
-		return false
+		return false, nil
 	}
 	for i := range want {
 		if have[i] != canonicalFwdGuardRule(want[i]) {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
+}
+
+func (m *Manager) fwdGuardBodyHealthyLocked(ctx context.Context, want [][]string) bool {
+	ok, _ := m.inspectFwdGuardBodyLocked(ctx, want)
+	return ok
 }
 
 func (m *Manager) fwdGuardJumpHealthyLocked(fwdOut string) bool {
@@ -721,26 +729,41 @@ func (m *Manager) fwdGuardJumpHealthyLocked(fwdOut string) bool {
 	return count == 1
 }
 
-func (m *Manager) fwdGuardHealthyLocked(ctx context.Context) bool {
+func (m *Manager) inspectFwdGuardLocked(ctx context.Context) (bool, error) {
 	want := m.desiredFwdGuardRulesLocked()
-	fwdOut, err := m.iptCtx(ctx, "filter", "-S", "FORWARD")
+	fwdOut, err := m.listChain(ctx, "filter", "FORWARD")
 	if err != nil {
-		return false
+		if probeInterrupted(err) {
+			return false, err
+		}
+		return false, nil
 	}
 	if len(want) == 0 {
 		for _, line := range splitRules(fwdOut) {
 			toks := strings.Fields(line)
 			if len(toks) >= 4 && toks[0] == "-A" && toks[1] == "FORWARD" && jumpTarget(toks) == ChainFwdGuard {
-				return false
+				return false, nil
 			}
 		}
-		_, chainErr := m.iptCtx(ctx, "filter", "-S", ChainFwdGuard)
-		return chainErr != nil
+		_, chainErr := m.listChain(ctx, "filter", ChainFwdGuard)
+		if probeInterrupted(chainErr) {
+			return false, chainErr
+		}
+		return chainErr != nil, nil
 	}
-	if !m.fwdGuardBodyHealthyLocked(ctx, want) {
-		return false
+	bodyOK, err := m.inspectFwdGuardBodyLocked(ctx, want)
+	if err != nil {
+		return false, err
 	}
-	return m.fwdGuardJumpHealthyLocked(fwdOut)
+	if !bodyOK {
+		return false, nil
+	}
+	return m.fwdGuardJumpHealthyLocked(fwdOut), nil
+}
+
+func (m *Manager) fwdGuardHealthyLocked(ctx context.Context) bool {
+	ok, _ := m.inspectFwdGuardLocked(ctx)
+	return ok
 }
 
 func (m *Manager) syncFwdGuardLocked(ctx context.Context) error {
@@ -1024,7 +1047,7 @@ func (m *Manager) hasStaleDNS6GuardLocked(ctx context.Context) bool {
 		return false
 	}
 	for _, parent := range []string{"INPUT", "FORWARD"} {
-		out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", parent)
+		out, err := m.listFamily(ctx, "ip6tables", "-S", parent)
 		if err != nil {
 			return false
 		}
@@ -1035,7 +1058,7 @@ func (m *Manager) hasStaleDNS6GuardLocked(ctx context.Context) bool {
 			}
 		}
 	}
-	if _, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", ChainDNS6Guard); err == nil {
+	if _, err := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard); err == nil {
 		return true
 	}
 	return false
@@ -1051,13 +1074,16 @@ func (m *Manager) dns6GuardHealthyLocked(ctx context.Context, _ bool) bool {
 	rules, needGuard := buildDNS6GuardRules(m.o, m.policy)
 	parentOut := make(map[string]string, 2)
 	for _, parent := range []string{"INPUT", "FORWARD"} {
-		out, err := m.backend.ExecFamily(ctx, "ip6tables", "-S", parent)
+		out, err := m.listFamily(ctx, "ip6tables", "-S", parent)
 		if err != nil {
 			return true
 		}
 		parentOut[parent] = out
 	}
-	chainOut, chainErr := m.backend.ExecFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
+	chainOut, chainErr := m.listFamily(ctx, "ip6tables", "-S", ChainDNS6Guard)
+	if probeInterrupted(chainErr) {
+		return true
+	}
 	if !needGuard {
 		for _, parent := range []string{"INPUT", "FORWARD"} {
 			for _, line := range splitRules(parentOut[parent]) {
@@ -1990,7 +2016,12 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 			wantedSet[ChainFwdGuard] = true
 		}
 		for _, j := range captureJumps {
-			out, err := m.iptCtx(ctx, j.Table, "-S", j.Parent)
+			out, err := m.listChain(ctx, j.Table, j.Parent)
+			if probeInterrupted(err) {
+				res.OK = false
+				res.Issues = append(res.Issues, err.Error())
+				return res
+			}
 			if wantedSet[j.Chain] {
 				found := false
 				if err == nil {
@@ -2024,10 +2055,18 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 			}
 		}
 		// DNS capture must be hooked for BOTH TCP and UDP.
-		if ok, issue := m.checkDNSJumpsLocked(ctx); !ok {
+		if ok, issue, err := m.inspectDNSJumpsLocked(ctx); probeInterrupted(err) {
+			res.OK = false
+			res.Issues = append(res.Issues, err.Error())
+			return res
+		} else if !ok {
 			res.Issues = append(res.Issues, issue)
 		}
-		if out, err := m.iptCtx(ctx, "nat", "-S", ChainDNSRedir); err != nil || !hasChainRules(out, ChainDNSRedir) {
+		if out, err := m.listChain(ctx, "nat", ChainDNSRedir); probeInterrupted(err) {
+			res.OK = false
+			res.Issues = append(res.Issues, err.Error())
+			return res
+		} else if err != nil || !hasChainRules(out, ChainDNSRedir) {
 			res.Issues = append(res.Issues, "empty or missing "+ChainDNSRedir)
 		} else {
 			guards := buildMarkGuardRules(m.policy.DualWANMarks)
@@ -2048,7 +2087,11 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 				res.Issues = append(res.Issues, "drifted mark guard "+ChainDNSRedir)
 			}
 		}
-		if !m.fwdGuardHealthyLocked(ctx) {
+		if fwdOK, err := m.inspectFwdGuardLocked(ctx); probeInterrupted(err) {
+			res.OK = false
+			res.Issues = append(res.Issues, err.Error())
+			return res
+		} else if !fwdOK {
 			if needFwd {
 				res.Issues = append(res.Issues, "missing or drifted "+ChainFwdGuard)
 			} else {
@@ -2064,7 +2107,12 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 			if j.Chain == ChainFwdGuard && needFwd {
 				continue
 			}
-			out, err := m.iptCtx(ctx, j.Table, "-S", j.Parent)
+			out, err := m.listChain(ctx, j.Table, j.Parent)
+			if probeInterrupted(err) {
+				res.OK = false
+				res.Issues = append(res.Issues, err.Error())
+				return res
+			}
 			if err != nil {
 				continue
 			}
@@ -2074,8 +2122,14 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 				}
 			}
 		}
-		if needFwd && !m.fwdGuardHealthyLocked(ctx) {
-			res.Issues = append(res.Issues, "missing or drifted "+ChainFwdGuard)
+		if needFwd {
+			if fwdOK, err := m.inspectFwdGuardLocked(ctx); probeInterrupted(err) {
+				res.OK = false
+				res.Issues = append(res.Issues, err.Error())
+				return res
+			} else if !fwdOK {
+				res.Issues = append(res.Issues, "missing or drifted "+ChainFwdGuard)
+			}
 		}
 	}
 	res.OK = res.SecGuard && len(res.Issues) == 0
@@ -2085,10 +2139,13 @@ func (m *Manager) Check(ctx context.Context) CheckResult {
 	return res
 }
 
-func (m *Manager) checkDNSJumpsLocked(ctx context.Context) (bool, string) {
-	out, err := m.iptCtx(ctx, "nat", "-S", "PREROUTING")
+func (m *Manager) inspectDNSJumpsLocked(ctx context.Context) (bool, string, error) {
+	out, err := m.listChain(ctx, "nat", "PREROUTING")
 	if err != nil {
-		return false, "cannot read nat/PREROUTING"
+		if probeInterrupted(err) {
+			return false, err.Error(), err
+		}
+		return false, "cannot read nat/PREROUTING", nil
 	}
 	tcp, udp := false, false
 	for _, line := range splitRules(out) {
@@ -2104,9 +2161,14 @@ func (m *Manager) checkDNSJumpsLocked(ctx context.Context) (bool, string) {
 		}
 	}
 	if !tcp || !udp {
-		return false, "ZTEPLUS_DNS jump must cover tcp and udp"
+		return false, "ZTEPLUS_DNS jump must cover tcp and udp", nil
 	}
-	return true, ""
+	return true, "", nil
+}
+
+func (m *Manager) checkDNSJumpsLocked(ctx context.Context) (bool, string) {
+	ok, issue, _ := m.inspectDNSJumpsLocked(ctx)
+	return ok, issue
 }
 
 // hasChainRules reports whether the -S output contains at least one -A rule.
@@ -2147,20 +2209,25 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	switch {
 	case m.isStandaloneDNSLocked():
 		if retErr == nil && !m.aborted {
-			if !m.standaloneDNSPresentLocked(ctx) {
+			present, probeErr := m.inspectStandaloneDNSPresentLocked(ctx)
+			if probeInterrupted(probeErr) {
+				retErr = probeErr
+			} else if !present {
 				if err := m.applyLocked(ctx, m.mode, m.policy); err != nil {
 					retErr = err
 				} else {
 					fwdSynced = true
 				}
 			} else {
-				if !m.fwdGuardHealthyLocked(ctx) {
+				if fwdOK, fwdErr := m.inspectFwdGuardLocked(ctx); probeInterrupted(fwdErr) {
+					retErr = fwdErr
+				} else if !fwdOK {
 					if err := m.syncFwdGuardLocked(ctx); err != nil {
 						retErr = err
 					}
 				}
 				fwdSynced = true
-				if !m.dns6GuardHealthyLocked(ctx, true) {
+				if retErr == nil && !m.dns6GuardHealthyLocked(ctx, true) {
 					m.applyDNS6GuardLocked(ctx, m.policy, true)
 				}
 			}
@@ -2176,7 +2243,11 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 				if j.Chain == ChainFwdGuard && needFwd {
 					continue
 				}
-				out, err := m.iptCtx(ctx, j.Table, "-S", j.Parent)
+				out, err := m.listChain(ctx, j.Table, j.Parent)
+				if probeInterrupted(err) {
+					retErr = err
+					break
+				}
 				if err != nil {
 					continue
 				}
@@ -2191,22 +2262,28 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 				}
 			}
 		}
-		if needTeardown {
-			if err := m.applyLocked(ctx, model.ModeBypass, m.policy); err != nil {
-				m.lastErr = err.Error()
-				retErr = err
-			} else {
-				fwdSynced = true
+		if retErr == nil {
+			if needTeardown {
+				if err := m.applyLocked(ctx, model.ModeBypass, m.policy); err != nil {
+					m.lastErr = err.Error()
+					retErr = err
+				} else {
+					fwdSynced = true
+				}
+			} else if m.hasStaleDNS6GuardLocked(ctx) {
+				m.teardownDNS6GuardLocked(ctx)
 			}
-		} else if m.hasStaleDNS6GuardLocked(ctx) {
-			m.teardownDNS6GuardLocked(ctx)
 		}
 	}
 	if retErr == nil && !m.aborted {
 		retErr = m.checkRedirectsLocked(ctx)
 	}
-	if retErr == nil && !m.aborted && !fwdSynced && !m.fwdGuardHealthyLocked(ctx) {
-		retErr = m.syncFwdGuardLocked(ctx)
+	if retErr == nil && !m.aborted && !fwdSynced {
+		if fwdOK, fwdErr := m.inspectFwdGuardLocked(ctx); probeInterrupted(fwdErr) {
+			retErr = fwdErr
+		} else if !fwdOK {
+			retErr = m.syncFwdGuardLocked(ctx)
+		}
 	}
 	alert := m.alert
 	m.mu.Unlock()
@@ -2216,12 +2293,16 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	return retErr
 }
 
-func (m *Manager) standaloneDNSPresentLocked(ctx context.Context) bool {
-	if ok, _ := m.checkDNSJumpsLocked(ctx); !ok {
-		return false
+func (m *Manager) inspectStandaloneDNSPresentLocked(ctx context.Context) (bool, error) {
+	if ok, _, err := m.inspectDNSJumpsLocked(ctx); probeInterrupted(err) {
+		return false, err
+	} else if !ok {
+		return false, nil
 	}
-	if out, err := m.iptCtx(ctx, "nat", "-S", ChainDNSRedir); err != nil || !hasChainRules(out, ChainDNSRedir) {
-		return false
+	if out, err := m.listChain(ctx, "nat", ChainDNSRedir); probeInterrupted(err) {
+		return false, err
+	} else if err != nil || !hasChainRules(out, ChainDNSRedir) {
+		return false, nil
 	}
 	wantedSet := map[string]bool{ChainDNSRedir: true}
 	for _, j := range captureJumps {
@@ -2230,10 +2311,13 @@ func (m *Manager) standaloneDNSPresentLocked(ctx context.Context) bool {
 			// not tear down healthy DNS capture.
 			continue
 		}
-		out, err := m.iptCtx(ctx, j.Table, "-S", j.Parent)
+		out, err := m.listChain(ctx, j.Table, j.Parent)
+		if probeInterrupted(err) {
+			return false, err
+		}
 		if err != nil {
 			if wantedSet[j.Chain] {
-				return false
+				return false, nil
 			}
 			continue
 		}
@@ -2256,13 +2340,18 @@ func (m *Manager) standaloneDNSPresentLocked(ctx context.Context) bool {
 			}
 		}
 		if wantedSet[j.Chain] && !found {
-			return false
+			return false, nil
 		}
 		if !wantedSet[j.Chain] && found {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
+}
+
+func (m *Manager) standaloneDNSPresentLocked(ctx context.Context) bool {
+	ok, _ := m.inspectStandaloneDNSPresentLocked(ctx)
+	return ok
 }
 
 func (m *Manager) isStandaloneDNSLocked() bool {

@@ -931,14 +931,16 @@ func isRemoteDiskWriteError(out, errOut string) bool {
 		strings.Contains(low, "permission denied") ||
 		strings.Contains(low, "i/o error") ||
 		strings.Contains(low, "input/output error") ||
-		strings.Contains(low, "failed to create")
+		strings.Contains(low, "failed to create") ||
+		strings.Contains(low, "failed writing body") ||
+		strings.Contains(low, "failure writing output")
 }
 
 // preflightLiteHookPartition checks /owdptsplugin/bin mount mode and available
 // space before deploying Lite SSH hook files so full or read-only mtd10
 // partitions fail fast with a clear diagnosis even over reused LAN Telnet.
 func preflightLiteHookPartition(ctx context.Context, tr Transport) error {
-	mountCmd := `awk '$2=="/owdptsplugin/bin"||$2=="/"{print $2,$4}' /proc/mounts 2>/dev/null`
+	mountCmd := `awk '$2=="/owdptsplugin/bin"||$2=="/owdptsplugin"||$2=="/"{print $2,$4}' /proc/mounts 2>/dev/null`
 	out, _, code, err := runWithMinTimeout(ctx, tr, mountCmd, liteTelnetWriteTimeout)
 	if err != nil {
 		return err
@@ -955,6 +957,11 @@ func preflightLiteHookPartition(ctx context.Context, tr Transport) error {
 			wrapped := "," + opts + ","
 			if strings.Contains(wrapped, ",ro,") {
 				return fmt.Errorf("workflow: 自启挂钩分区 %s 当前为只读挂载（ro），无法写入，请重启路由器后再试", LiteHookMount)
+			}
+		} else if parentOpts, ok := mounts[path.Dir(LiteHookMount)]; ok {
+			wrapped := "," + parentOpts + ","
+			if strings.Contains(wrapped, ",ro,") {
+				return fmt.Errorf("workflow: 自启挂钩分区 %s 当前为只读挂载（ro），无法写入，请重启路由器后再试", path.Dir(LiteHookMount))
 			}
 		} else if rootOpts, ok := mounts["/"]; ok && strings.Contains(","+rootOpts+",", ",ro,") {
 			return fmt.Errorf("workflow: 自启挂钩分区 %s 未独立挂载且根分区 / 为只读挂载（ro），无法写入，请重启路由器后再试", LiteHookMount)
@@ -1267,7 +1274,13 @@ func uploadFileLiteWithBusyBox(ctx context.Context, tr Transport, host, remotePa
 			return b64Err
 		}
 		if hasB64 {
-			return tr.UploadBytes(ctx, remotePath, data, perm)
+			if err := tr.UploadBytes(ctx, remotePath, data, perm); err != nil {
+				if isRemoteNoSpaceError(err.Error(), "") {
+					return fmt.Errorf("%w: %w", ErrFlashFloor, err)
+				}
+				return err
+			}
+			return nil
 		}
 	}
 
@@ -2086,8 +2099,8 @@ func setupSSHLiteCore(
 						// Explicitly clean hidden .version.tmp / .version.b64 because
 						// POSIX glob `*.tmp` skips dotfiles starting with `.`.
 						if _, _, rc, cleanErr := write.Run(ctx, fmt.Sprintf(
-							"rm -f %s/*.tmp %s/*.b64 %s/*.tmp %s/*.tmp %s/bin/*.tmp %s/bin/.version.tmp %s/bin/.version.b64",
-							LiteSSHDir, LiteSSHDir, LiteDir, LiteHookDir, LiteHookDir, LiteHookDir, LiteHookDir)); cleanErr != nil {
+							"rm -f %s/*.tmp %s/*.b64 %s/*.tmp %s/*.b64 %s/*.tmp %s/*.b64 %s/bin/*.tmp %s/bin/.version.tmp %s/bin/.version.b64",
+							LiteSSHDir, LiteSSHDir, LiteDir, LiteDir, LiteHookDir, LiteHookDir, LiteHookDir, LiteHookDir, LiteHookDir)); cleanErr != nil {
 							return failLiteDeploy(fmt.Errorf("重试前清理临时文件失败: %w", cleanErr))
 						} else if rc != 0 {
 							return failLiteDeploy(fmt.Errorf("重试前清理临时文件失败（rc=%d）", rc))

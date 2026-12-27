@@ -69,19 +69,21 @@ func NewSecGuard(dp GuardPlane, runner CommandRunner, lanCIDR string, now func()
 // always forks the external probes, so callers polling a status page should
 // prefer CheckCached.
 func (s *SecGuard) Check(ctx context.Context) SecurityStatus {
-	// The boot probe runs before the console starts. Share one budget across
-	// the read-only firewall check and the three firmware table reads.
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+	// Bound the firewall check and firmware table reads independently so a
+	// slow cold-boot iptables listing never starves silent-upgrade probing.
 	st := SecurityStatus{ProtectedPorts: []int{}, LanCIDR: s.lan, LastCheck: s.now()}
 	if s.dp != nil {
-		res := s.dp.Check(ctx)
+		dpCtx, dpCancel := context.WithTimeout(ctx, 3*time.Second)
+		res := s.dp.Check(dpCtx)
+		dpCancel()
 		st.SecGuard = res.SecGuard
 		if res.ProtectedPorts != nil {
 			st.ProtectedPorts = res.ProtectedPorts
 		}
 	}
-	st.SilentUpgrade = s.readSwitches(ctx)
+	swCtx, swCancel := context.WithTimeout(ctx, 3*time.Second)
+	st.SilentUpgrade = s.readSwitches(swCtx)
+	swCancel()
 	s.mu.Lock()
 	s.last = st
 	s.mu.Unlock()

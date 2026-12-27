@@ -259,12 +259,27 @@ func TestSwitchScope(t *testing.T) {
 	lan := hwprofile.EthPort{Name: "eth1", Role: "lan"}
 	for _, hw := range []hwprofile.Profile{
 		{BoardType: "SR7100", Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7011", Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7110", Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7310", Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7410", Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR1010", Ports: []hwprofile.EthPort{wan, lan}},
 		{BoardType: "SR7420", Ports: []hwprofile.EthPort{lan}},
 		{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan, {Name: "eth2", Role: "wan"}}},
 	} {
-		if NewZTESwitchStats(hw, cmd) != nil {
+		probeCmd := newCmdFake()
+		if NewZTESwitchStats(hw, probeCmd) != nil {
 			t.Fatalf("unexpected switch mapping for %s: %+v", hw.BoardType, hw.Ports)
 		}
+		if len(probeCmd.calls) != 0 {
+			t.Fatalf("unverified or invalid board %s forked switchtst: %v", hw.BoardType, probeCmd.calls)
+		}
+	}
+	// Verified board with neither native direct reader nor /proc/laninfo/portspeed
+	// must return nil rather than forking /bin/switchtst in 2s/5s hot loops.
+	sr7420Cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
+	if NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan}}, sr7420Cmd) != nil {
+		t.Fatal("SR7420 without native direct reader or portspeed cache must not enable subprocess polling")
 	}
 	sw := testSwitch(cmd)
 	for _, tc := range []struct {

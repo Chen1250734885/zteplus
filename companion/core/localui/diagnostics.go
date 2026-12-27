@@ -225,7 +225,9 @@ func classifyDiagnosticError(err error) string {
 		return "nand_bad_blocks"
 	case strings.Contains(msg, "空间不足") || strings.Contains(msg, "enospc") || strings.Contains(msg, "no space left on device") || strings.Contains(msg, "底线") || strings.Contains(msg, "tmpfs"):
 		return "flash_or_ram_space_low"
-	case strings.Contains(msg, "只读挂载") || strings.Contains(msg, "read-only file system"):
+	case strings.Contains(msg, "只读挂载") || strings.Contains(msg, "read-only file system") ||
+		strings.Contains(msg, "i/o error") || strings.Contains(msg, "input/output error") ||
+		(strings.Contains(msg, "permission denied") && !strings.Contains(msg, "publickey") && !strings.Contains(msg, "password") && !strings.Contains(msg, "auth")):
 		return "remote_command_failed"
 	case strings.Contains(msg, "下载") || strings.Contains(msg, "manifest") || strings.Contains(msg, "镜像") || strings.Contains(msg, "release"):
 		return "cloud_download_failed"

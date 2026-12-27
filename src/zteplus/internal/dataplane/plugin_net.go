@@ -536,7 +536,7 @@ func (m *Manager) checkRedirectsLocked(ctx context.Context) error {
 			}
 			if out == "" {
 				var err error
-				out, err = m.backend.ExecFamily(ctx, tool, "-t", "nat", "-S")
+				out, err = m.listFamily(ctx, tool, "-t", "nat", "-S")
 				if err != nil {
 					return err
 				}

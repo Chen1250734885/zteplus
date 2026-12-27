@@ -663,7 +663,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		a.hwMu.Unlock()
 		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
 		a.links.Switch = a.mon.Switch
-		go a.mon.Switch.WatchPortSpeeds(daemonCtx)
+		if a.mon.Switch != nil {
+			go a.mon.Switch.WatchPortSpeeds(daemonCtx)
+		}
 		go a.recheckStockDevAfterBoot(daemonCtx, 30*time.Second)
 	}
 	// 1. Clock guard first: never start TLS-dependent work on a 1970 clock.

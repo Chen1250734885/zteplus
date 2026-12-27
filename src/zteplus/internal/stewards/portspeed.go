@@ -54,7 +54,7 @@ func (w *wanCache) continuous(prev *wanCache) bool {
 	return w.live.epoch != 0 && w.live.epoch == prev.live.epoch
 }
 
-func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, wanCache, bool) {
+func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, wanCache, time.Time, bool) {
 	s := m.Switch
 	p, _ := s.cached(s.wan, now)
 	w := wanCache{live: p}
@@ -63,14 +63,14 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 	if continuous && now.Truncate(switchCheck).Equal(prev.checked.Truncate(switchCheck)) {
 		w.checked = prev.checked
 		w.pending = p.estimate()
-		return m.lastNet[iface], w, true
+		return m.lastNet[iface], w, now, true
 	}
 	m.mu.Unlock()
 	actual, ok := s.read(s.wan)
 	m.mu.Lock()
 	if !ok {
 		if !continuous {
-			return netCounters{}, wanCache{}, false
+			return netCounters{}, wanCache{}, now, false
 		}
 		// Close this interval with the observed bytes. Differencing the
 		// next hardware read against this estimate reconciles the gap.
@@ -82,7 +82,7 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 	w.checked = m.now()
 	if c := s.cache; c != nil {
 		c.mu.Lock()
-		wan := &c.ports[s.wan[3]-'0']
+		wan := &c.ports[s.wanPort]
 		if ok {
 			// An idle port can legitimately repeat zero forever. Only
 			// distrust it when a whole unchanged interval contradicts
@@ -98,7 +98,7 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 		}
 		c.mu.Unlock()
 	}
-	return actual, w, true
+	return actual, w, w.checked, true
 }
 
 func parsePortSpeed(line []byte) (byte, netCounters, bool) {
@@ -218,9 +218,10 @@ func (s *SwitchStats) cached(iface string, now time.Time) (portSample, bool) {
 
 // The driver uses single_open. Rewinding the same descriptor refreshes all
 // ports without allocating a new file and byte slice every half second.
+// A full Linux seq_file page (4096 B) matches both startup probing and runtime polling.
 type portFile struct {
 	f   *os.File
-	buf [9 * 128]byte // Each port has four uint64 fields including the peaks.
+	buf [4096]byte
 }
 
 func (r *portFile) close() {

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"zteplus/internal/model"
 )
 
 type stalledIPTables struct {
@@ -97,3 +99,56 @@ func TestGuardIPv6TimeoutDoesNotCreateChain(t *testing.T) {
 type ipv6Available struct{ Backend }
 
 func (ipv6Available) HasIPv6(context.Context) bool { return true }
+
+func TestHasIPv6BoundedTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &stalledIPTables{stallAt: 1}
+		b := newIPTablesBackend(r)
+		start := time.Now()
+		if b.HasIPv6(context.Background()) {
+			t.Fatal("stalled ip6tables --version must return false")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second || r.calls != 1 {
+			t.Fatalf("HasIPv6 took %v with %d calls; expected bounded probe timeout", elapsed, r.calls)
+		}
+	})
+}
+
+func TestCheckAndReconcileShortCircuitOnProbeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Allow SEC_GUARD (INPUT + chain) checks to succeed, then stall on the
+		// very first capture-jump listing inside standalone DNS mode.
+		r := &stalledIPTables{stallAt: 3, err: context.DeadlineExceeded}
+		m := New(r, fakeSysctl{newFakeKernel()}, DefaultOptions())
+		m.mu.Lock()
+		m.mode = model.ModeBypass
+		m.policy.StandaloneDNS = true
+		m.mu.Unlock()
+
+		// Check must surface the probe deadline rather than falsely reporting
+		// missing ZTEPLUS_DNS / ZTEPLUS_FWD_GUARD chains.
+		res := m.Check(context.Background())
+		if res.OK {
+			t.Fatal("expected Check to report not OK on probe timeout")
+		}
+		for _, iss := range res.Issues {
+			if iss == "empty or missing "+ChainDNSRedir || iss == "missing or drifted "+ChainFwdGuard {
+				t.Fatalf("Check misclassified probe timeout as missing chain: %v", res.Issues)
+			}
+		}
+
+		// Reconcile must also abort on probe timeout without running applyLocked.
+		r2 := &stalledIPTables{stallAt: 1, err: context.DeadlineExceeded}
+		m2 := New(r2, fakeSysctl{newFakeKernel()}, DefaultOptions())
+		m2.mu.Lock()
+		m2.mode = model.ModeBypass
+		m2.policy.StandaloneDNS = true
+		m2.mu.Unlock()
+		if err := m2.Reconcile(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Reconcile err = %v, want deadline exceeded", err)
+		}
+		if r2.calls != 1 {
+			t.Fatalf("Reconcile executed %d commands after probe timeout; must not rebuild", r2.calls)
+		}
+	})
+}

@@ -61,7 +61,9 @@ func (b iptablesBackend) VerifyVersion(ctx context.Context) error {
 }
 
 func (b iptablesBackend) HasIPv6(ctx context.Context) bool {
-	return b.verifyFamily(ctx, "ip6tables") == nil
+	probeCtx, cancel := context.WithTimeout(ctx, firewallProbeTimeout)
+	defer cancel()
+	return b.verifyFamily(probeCtx, "ip6tables") == nil
 }
 
 func (b iptablesBackend) ExecTable(ctx context.Context, table string, args ...string) (string, error) {

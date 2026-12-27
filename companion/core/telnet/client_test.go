@@ -1008,3 +1008,41 @@ func TestPOSIXShellSubshellPreventsSpecialBuiltinRedirAbort(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeRemoteHintRedactsSecrets(t *testing.T) {
+	cases := []struct {
+		in      string
+		forbid  string
+		wantSub string
+	}{
+		{
+			in:      `error password=SuperSecret123 failed`,
+			forbid:  "SuperSecret123",
+			wantSub: "[REDACTED]",
+		},
+		{
+			in:      `<DM name="TS_UPwd" val="MyWifiPass99"/>`,
+			forbid:  "MyWifiPass99",
+			wantSub: "[REDACTED]",
+		},
+		{
+			in:      "-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef",
+			forbid:  "abcdef",
+			wantSub: "[redacted private key output]",
+		},
+		{
+			in:      "chunk " + strings.Repeat("QUJDREVGR0hJ", 6) + " end",
+			forbid:  "QUJDREVGR0hJ",
+			wantSub: "[REDACTED]",
+		},
+	}
+	for _, tc := range cases {
+		got := sanitizeRemoteHint(tc.in, 120)
+		if strings.Contains(got, tc.forbid) {
+			t.Errorf("sanitizeRemoteHint(%q) leaked %q: %q", tc.in, tc.forbid, got)
+		}
+		if !strings.Contains(got, tc.wantSub) {
+			t.Errorf("sanitizeRemoteHint(%q) = %q, want %q", tc.in, got, tc.wantSub)
+		}
+	}
+}

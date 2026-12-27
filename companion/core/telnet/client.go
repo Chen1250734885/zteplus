@@ -575,6 +575,12 @@ func formatTelnetCmdErr(prefix, out string) error {
 	return errors.New(prefix)
 }
 
+var (
+	remoteSecretKVRE  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|ts_upwd|wpa_psk|passphrase|token|secret|authorization)\b(\s*[:=]\s*|\s+)(\S+)`)
+	remoteXMLSecretRE = regexp.MustCompile(`(?i)(name="(?:[^"]*(?:pwd|pass|key|secret|token)[^"]*)"\s+val=")([^"]*)(")`)
+	remoteLongBlobRE  = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
+)
+
 func sanitizeRemoteHint(raw string, maxRunes int) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -597,6 +603,12 @@ func sanitizeRemoteHint(raw string, maxRunes int) string {
 		prevSpace = r == ' '
 	}
 	clean := strings.TrimSpace(b.String())
+	if strings.Contains(clean, "BEGIN OPENSSH PRIVATE KEY") || strings.Contains(clean, "BEGIN RSA PRIVATE KEY") || strings.Contains(clean, "BEGIN PRIVATE KEY") {
+		return "[redacted private key output]"
+	}
+	clean = remoteXMLSecretRE.ReplaceAllString(clean, "${1}[REDACTED]${3}")
+	clean = remoteSecretKVRE.ReplaceAllString(clean, "${1}${2}[REDACTED]")
+	clean = remoteLongBlobRE.ReplaceAllString(clean, "[REDACTED]")
 	if maxRunes > 0 {
 		runes := []rune(clean)
 		if len(runes) > maxRunes {

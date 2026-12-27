@@ -14,25 +14,43 @@ type portReader func(port byte) (netCounters, bool)
 // SwitchStats reads the physical port counters, including hardware-forwarded
 // packets. The WAN and device samplers share the mapping and stock cache.
 type SwitchStats struct {
-	cmd    CommandRunner
-	wan    string
-	lan    uint16 // One bit per physical LAN port.
-	direct portReader
-	cache  *portCache
+	cmd     CommandRunner
+	wan     string
+	wanPort byte
+	lan     uint16 // One bit per physical LAN port.
+	direct  portReader
+	cache   *portCache
 }
 
-// NewZTESwitchStats requires a usable stock counter, not a particular model.
-// Preserve the BE5100 baseline until its port mapping has been validated.
+// verifiedSwitchBoards strictly allowlists router models whose switch port
+// numbering, 64-bit hardware byte counters, and /proc/laninfo/portspeed
+// semantics have been real-device validated. Other models stay on standard
+// /proc/net/dev counters until individually verified to avoid port mismatches,
+// 32-bit wraparound misreads, or subprocess fork storms on compact hardware.
+var verifiedSwitchBoards = map[string]bool{
+	"SR7420": true,
+}
+
+// NewZTESwitchStats enables hardware switch stats only for real-device-verified
+// models with a usable fast counter source (either the verified read-only ioctl
+// reader or /proc/laninfo/portspeed cache). If neither fast source is available,
+// return nil rather than repeatedly forking /bin/switchtst in hot 2s/5s loops.
 func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
-	if hw.BoardType == "SR7100" || cmd == nil {
+	if !verifiedSwitchBoards[hw.BoardType] || cmd == nil {
 		return nil
 	}
 	s := probeSwitch(hw.Ports, cmd, nativeSwitchReader())
-	if s != nil {
-		c := new(portCache)
-		if c.poll(OSProcReader{}, time.Now()) {
-			s.cache = c
-		}
+	if s == nil {
+		return nil
+	}
+	var pf portFile
+	c := new(portCache)
+	if c.poll(&pf, time.Now()) {
+		s.cache = c
+	}
+	pf.close()
+	if s.direct == nil && s.cache == nil {
+		return nil
 	}
 	return s
 }
@@ -78,6 +96,7 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 				return nil
 			}
 			s.wan = p.Name
+			s.wanPort = n
 		case "lan":
 			s.lan |= 1 << n
 		}
@@ -89,12 +108,19 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 }
 
 func (s *SwitchStats) read(iface string) (netCounters, bool) {
+	n, ok := ethIndex(iface)
+	if !ok {
+		return netCounters{}, false
+	}
 	if s.direct != nil {
-		return s.direct(iface[3] - '0')
+		return s.direct(n)
+	}
+	if s.cmd == nil {
+		return netCounters{}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	port := iface[3:]
+	port := strconv.Itoa(int(n))
 	out, _, err := s.cmd.Run(ctx, "/bin/switchtst", "-gpstatics", port)
 	if err != nil {
 		return netCounters{}, false

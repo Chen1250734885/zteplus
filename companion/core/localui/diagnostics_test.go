@@ -106,6 +106,8 @@ func TestSanitizeDiagnosticTextAndErrorClassification(t *testing.T) {
 		{errors.New("workflow: 自动固化 Lite SSH 失败: telnet: cannot create /owdptsplugin/bin/owdpts/bin/.version.b64 (rc=2): No space left on device"), "flash_or_ram_space_low"},
 		{errors.New("workflow: 自启挂钩分区 /owdptsplugin/bin 当前为只读挂载（ro），无法写入"), "remote_command_failed"},
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: workflow: 初始化临时文件失败（rc=2：Read-only file system）"), "remote_command_failed"},
+		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: telnet: cannot create /owdptsplugin/bin/owdpts/bin/.version.b64 (rc=1): Permission denied"), "remote_command_failed"},
+		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: telnet: base64 write failed (rc=1): Input/output error"), "remote_command_failed"},
 		{errors.New("检测到当前处于 AP/桥接/Slave 模式"), "bridge_or_slave_mode"},
 	}
 	for _, tc := range cases {

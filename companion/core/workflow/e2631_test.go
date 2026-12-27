@@ -266,7 +266,7 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 		}
 		return fmt.Sprintf("Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/mtdblock10 640 %d %d 60%% /owdptsplugin/bin\n",
 			usedKB, freeKB), "", 0, nil
-	case strings.Contains(cmd, `awk '$2=="/owdptsplugin/bin"||$2=="/"{print $2,$4}' /proc/mounts`):
+	case strings.Contains(cmd, `awk '$2=="/owdptsplugin/bin"||$2=="/owdptsplugin"||$2=="/"{print $2,$4}' /proc/mounts`):
 		if s.hookMountLine != "" {
 			return s.hookMountLine, "", 0, nil
 		}

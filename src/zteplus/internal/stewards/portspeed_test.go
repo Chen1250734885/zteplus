@@ -463,3 +463,73 @@ func TestPortFileReads(t *testing.T) {
 	write(a)
 	check(a)
 }
+
+func TestTickSingleTimestampAcrossMinuteBoundary(t *testing.T) {
+	// If Tick calls m.now() twice on a cache-hit tick, the second read can
+	// cross 12:01:00 after sampleSwitchLocked already skipped calibration at
+	// 12:00:59.999, double-counting pending bytes into both minute buckets.
+	t0 := time.Date(2026, 12, 27, 12, 0, 58, 0, time.UTC)
+	cur := t0
+	armBoundaryJump := false
+	tickNowCalls := 0
+	clock := func() time.Time {
+		v := cur
+		if armBoundaryJump {
+			tickNowCalls++
+			// Call 1 is refreshDualWANMetaLocked, call 2 is Tick's single
+			// sampling timestamp; any 3rd call inside the same cache-hit tick
+			// jumps across the 12:01:00 minute boundary.
+			if tickNowCalls >= 2 {
+				cur = t0.Add(2*time.Second + time.Millisecond)
+			}
+		}
+		return v
+	}
+	proc := &fakeProc{files: map[string]string{"/proc/net/dev": netdevLine(100, 100)}}
+	m := NewMonitor(proc, "", clock, nil)
+	s := testSwitch(nil)
+	s.cache = new(portCache)
+	hw := netCounters{Rx: 10000, Tx: 20000}
+	s.direct = func(byte) (netCounters, bool) { return hw, true }
+	m.Switch = s
+
+	proc.set(portSpeedPath, speedRows(0, 0))
+	s.cache.poll(proc, t0)
+	m.Tick()
+
+	// Keep the 500ms/1s portspeed series continuous inside the same [12:00:30, 12:01:00) window.
+	tMid := t0.Add(time.Second)
+	s.cache.poll(proc, tMid)
+
+	// Cache-hit tick right before 12:01:00: a second post-sample m.now() call
+	// would observe 12:01:00.001 and roll the minute prematurely.
+	t1 := t0.Add(time.Second + 999*time.Millisecond)
+	cur = t1
+	armBoundaryJump = true
+	proc.set(portSpeedPath, speedRows(5000, 1000))
+	s.cache.poll(proc, t1)
+	m.Tick()
+	armBoundaryJump = false
+	if tickNowCalls != 2 {
+		t.Fatalf("cache-hit tick called m.now() %d times, want 2 (dualWAN meta + single sample)", tickNowCalls)
+	}
+	if len(m.History()) != 1 {
+		t.Fatalf("cache-hit tick rolled minute early: history=%+v", m.History())
+	}
+
+	// Next tick crosses 12:01:00 and triggers hardware calibration with exact total.
+	t2 := t0.Add(2*time.Second + 500*time.Millisecond)
+	cur = t2
+	hw.Rx += 5000
+	hw.Tx += 1000
+	s.cache.poll(proc, t2)
+	m.Tick()
+	var sumRx, sumTx uint64
+	for _, b := range m.History() {
+		sumRx += b.RxBytes
+		sumTx += b.TxBytes
+	}
+	if sumRx != 5000 || sumTx != 1000 {
+		t.Fatalf("minute-boundary double count/loss: history sum rx=%d tx=%d, want 5000/1000 (history=%+v)", sumRx, sumTx, m.History())
+	}
+}
