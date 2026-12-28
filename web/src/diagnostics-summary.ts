@@ -32,10 +32,10 @@ const IPV6_RE = /\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/
 const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
 const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi
 const JSON_SECRET_RE =
-  /("(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|cookie|authorization|session[_-]?id|ssid|host|hostname)"\s*:\s*)"[^"]*"/gi
-const COOKIE_HDR_RE = /\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"[^"]*"|[^;\s,]+)(?:\s*;\s*)?)+/gi
+  /("(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|cookie|authorization|session[_-]?id|ssid|host|hostname)"\s*:\s*)"(?:\\.|[^"\\])*"/gi
+const COOKIE_HDR_RE = /\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+/gi
 const SECRET_KV_RE =
-  /\b(password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|pppoe[_-]?(?:user|pass|pwd)|cookie|authorization|session[_-]?id|ssid|host|hostname)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi
+  /\b(password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|pppoe[_-]?(?:user|pass|pwd)|cookie|authorization|session[_-]?id|ssid|host|hostname)\s*([=:])\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi
 const SAFE_IFACE_RE = /^[a-zA-Z0-9_.:-]{1,20}$/
 
 export function redactDiagnosticText(input?: string, maxLen = 160): string {
@@ -50,7 +50,7 @@ export function redactDiagnosticText(input?: string, maxLen = 160): string {
     .replace(SECRET_KV_RE, '$1$2<redacted>')
     .replace(MAC_RE, '<mac>')
     .replace(IPV4_RE, '<ip>')
-    .replace(IPV6_RE, (m) => (m.includes('::') || m.split(':').length >= 3 ? '<ipv6>' : m))
+    .replace(IPV6_RE, (m) => (m.includes('::') || m.split(':').length >= 4 ? '<ipv6>' : m))
   if (maxLen > 0 && text.length > maxLen) {
     return `${text.slice(0, maxLen - 1)}…`
   }

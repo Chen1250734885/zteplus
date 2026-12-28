@@ -401,18 +401,38 @@
     return String(raw || "")
       .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
       .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 <redacted>")
-      .replace(/(["']?(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|cookie|authorization|session[_-]?id|serial|sn)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;)\]]+)/gi, "$1<redacted>")
+      .replace(/\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+/gi, "$1: <redacted>")
+      .replace(/(["']?(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|cookie|authorization|session[_-]?id|serial|sn)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]]+)/gi, "$1<redacted>")
       .replace(/(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/g, "<mac>")
       .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, "<ip>")
       .replace(/\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g, function (m) {
-        return (m.indexOf("::") !== -1 || m.split(":").length >= 3) ? "<ipv6>" : m;
+        return (m.indexOf("::") !== -1 || m.split(":").length >= 4) ? "<ipv6>" : m;
       })
       .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")
       .replace(/\b(?:ZTE|ZX)[A-Z0-9]{8,}\b/g, "<serial>")
       .replace(/["'`][A-Za-z]:\\[^"'`]+["'`]/g, "<path>")
       .replace(/["'`]\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)[^"'`]*["'`]/g, "<path>")
       .replace(/[A-Za-z]:\\(?:[^\s"'`,;)\]]| (?=[A-Za-z0-9_.-]+(?:\\|\/)))+/g, "<path>")
-      .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)(?:\/[^\s"'`,;)\]]+| Application Support)*/g, "<path>");
+      .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)(?:\/[^\s"'`,;)\]]+| [A-Za-z0-9_.-]+(?=\/|\\|\.[A-Za-z0-9]{1,6}\b))*/g, "<path>");
+  }
+
+  function buildSafeEnvHeader() {
+    var meta = readBootMeta();
+    var parts = [];
+    var verLabel = meta.version ? ("v" + String(meta.version).replace(/^v/i, "")) : "";
+    parts.push("工具箱" + (verLabel ? " " + verLabel : "") + (meta.platform ? " (" + meta.platform + ")" : ""));
+    var ins = state.lastInspect;
+    if (ins) {
+      var safeModel = sanitizeClientModel(ins.model) || ins.profile_id || "";
+      if (safeModel) { parts.push(safeModel); }
+      var safeFw = sanitizeClientFirmware(ins.firmware);
+      if (safeFw) { parts.push(safeFw); }
+      if (typeof ins.plugin_free_bytes === "number" && ins.plugin_free_bytes > 0) {
+        var mount = (ins.support_tier === "lite_beta") ? "/status" : "/Plugin";
+        parts.push(mount + " 余 " + (ins.plugin_free_bytes / (1024 * 1024)).toFixed(2) + " MiB");
+      }
+    }
+    return parts.join(" · ");
   }
 
   function buildLocalFallbackDiagnostics(extraErr, extraCode) {
@@ -4963,7 +4983,7 @@
     $("btn-copy-log").addEventListener("click", function () {
       var text = $("log") ? $("log").textContent : "";
       if (!text) { return; }
-      var header = "# " + buildEnvStampText() + (state.lastErrorCode ? " [" + state.lastErrorCode + "]" : "") + "\n";
+      var header = "# " + buildSafeEnvHeader() + (state.lastErrorCode ? " [" + state.lastErrorCode + "]" : "") + "\n";
       copyTextToClipboard(redactClientText(header + text), "脱敏日志已复制到剪贴板");
     });
     if ($("btn-gate-copy-diag")) {

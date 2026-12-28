@@ -70,14 +70,14 @@ test('formatApiError appends concise machine code and HTTP status without duplic
 test('redactDiagnosticText strips IPs, MACs, URL credentials, tokens, and secrets', async () => {
   const { redactDiagnosticText } = await diagModPromise
   const raw =
-    'dial https://user:topsecret@192.168.5.1/api {"access_token":"tok_json_99"} Cookie: a=1; b=2 token=abc123456 Bearer secret_bearer_tok AA:BB:CC:DD:EE:FF [2001:db8::21] ::1\npassword=my_wifi_pwd ssid=Lab-Net host=nas.lan'
+    '[10:05:01] dial https://user:topsecret@192.168.5.1/api {"access_token":"tok_json_\\"escaped_99\\""} Cookie: a=; sid=secret_cookie_2 token=abc123456 Bearer secret_bearer_tok AA:BB:CC:DD:EE:FF [2001:db8::21] ::1\npassword=my_wifi_pwd ssid=Lab-Net host=nas.lan'
   const clean = redactDiagnosticText(raw, 400)
   for (const forbidden of [
     'topsecret',
     '192.168.5.1',
-    'tok_json_99',
-    'a=1',
-    'b=2',
+    'tok_json_',
+    'escaped_99',
+    'secret_cookie_2',
     'abc123456',
     'secret_bearer_tok',
     'AA:BB:CC:DD:EE:FF',
@@ -89,6 +89,7 @@ test('redactDiagnosticText strips IPs, MACs, URL credentials, tokens, and secret
   ]) {
     assert.equal(clean.includes(forbidden), false, `should redact ${forbidden}, got: ${clean}`)
   }
+  assert.ok(clean.includes('[10:05:01]'), `timestamps must not be redacted as IPv6: ${clean}`)
   assert.equal(clean.includes('\n'), false)
   assert.ok(clean.includes('<ip>'))
   assert.ok(clean.includes('<mac>'))

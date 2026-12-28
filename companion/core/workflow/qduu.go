@@ -187,6 +187,7 @@ LOG=/var/log/ssh-boot.log
 PIDFILE=/var/run/dropbear.pid
 WATCHFILE=/var/run/ssh32-watch
 IPFILE=/var/run/ssh32-ip
+LOCKDIR=/var/run/ssh32.lock
 
 [ -d /var/log ] || mkdir -p /var/log
 [ -x "$BASE/dropbear" ] || { echo "dropbear: missing" >>"$LOG" 2>&1; exit 1; }
@@ -198,30 +199,78 @@ detect_lan_ip() {
     printf '%s' "$_ip"
 }
 
+is_dropbear_pid() {
+    p="$1"
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && return 1
+    [ -r "/proc/$p/cmdline" ] || return 1
+    _args=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null)
+    arg0=$(printf '%s\n' "$_args" | sed -n 1p)
+    case "$arg0" in
+        "$BASE/dropbear"|*/dropbear|dropbear)
+            printf '%s\n' "$_args" | grep -Eq '^-P$'
+            return $?
+            ;;
+    esac
+    return 1
+}
+
+proc_starttime() {
+    [ -r "/proc/$1/stat" ] || return 0
+    _rest=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null)
+    set -- $_rest
+    shift 19 2>/dev/null && printf '%s' "$1"
+}
+
+acquire_lock() {
+    _lk=0
+    while ! mkdir "$LOCKDIR" 2>/dev/null; do
+        _lpid=$(cat "$LOCKDIR/pid" 2>/dev/null)
+        case "$_lpid" in
+            ''|*[!0-9]*) ;;
+            *) [ -d /proc ] && [ ! -d "/proc/$_lpid" ] && rm -rf "$LOCKDIR" 2>/dev/null ;;
+        esac
+        _lk=$((_lk + 1))
+        [ "$_lk" -ge 10 ] && return 1
+        sleep 1
+    done
+    echo "$$" >"$LOCKDIR/pid" 2>/dev/null
+    return 0
+}
+
+release_lock() {
+    rm -rf "$LOCKDIR" 2>/dev/null
+}
+
 check_watcher() {
     if [ "$(cat "$WATCHFILE" 2>/dev/null)" != "$1" ] ||
        [ ! -x "$BASE/dropbear" ] || [ ! -s "$BASE/dbd/authorized_keys" ]; then
-        exit 0
+        return 1
     fi
+    return 0
 }
 
 stop_listener() {
     if [ -r "$PIDFILE" ]; then
         pid=$(cat "$PIDFILE" 2>/dev/null)
-        case "$pid" in
-            ''|*[!0-9]*) ;;
-            *)
-                if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && [ -d "/proc/$pid" ]; then
-                    kill "$pid" 2>/dev/null
-                    _w=0
-                    while [ "$_w" -lt 5 ] && [ -d "/proc/$pid" ]; do
-                        sleep 1
-                        _w=$((_w + 1))
-                    done
-                    [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null && sleep 1
+        if is_dropbear_pid "$pid"; then
+            _st=$(proc_starttime "$pid")
+            kill "$pid" 2>/dev/null
+            _w=0
+            while [ "$_w" -lt 5 ] && is_dropbear_pid "$pid"; do
+                _cur_st=$(proc_starttime "$pid")
+                [ -n "$_st" ] && [ -n "$_cur_st" ] && [ "$_cur_st" != "$_st" ] && break
+                sleep 1
+                _w=$((_w + 1))
+            done
+            if is_dropbear_pid "$pid"; then
+                _cur_st=$(proc_starttime "$pid")
+                if [ -z "$_st" ] || [ -z "$_cur_st" ] || [ "$_cur_st" = "$_st" ]; then
+                    kill -9 "$pid" 2>/dev/null
+                    sleep 1
                 fi
-                ;;
-        esac
+            fi
+        fi
     fi
     rm -f "$PIDFILE"
 }
@@ -248,32 +297,29 @@ if [ "$1" = "--watch-lan" ]; then
     ROUND=0
     while [ "$ROUND" -lt 72 ]; do
         sleep 5
-        check_watcher "$TOKEN"
+        check_watcher "$TOKEN" || exit 0
         CUR=$(detect_lan_ip)
         if [ -n "$CUR" ] && [ "$CUR" != "$BOUND" ]; then
-            echo "[$(date)] dropbear: br0 IPv4 changed ($BOUND -> $CUR); rebinding" >>"$LOG" 2>&1
-            stop_listener
-            check_watcher "$TOKEN"
-            start_dropbear "$CUR" >>"$LOG" 2>&1
-            BOUND="$CUR"
+            if acquire_lock; then
+                if ! check_watcher "$TOKEN"; then
+                    release_lock
+                    exit 0
+                fi
+                CUR=$(detect_lan_ip)
+                if [ -n "$CUR" ] && [ "$CUR" != "$BOUND" ]; then
+                    echo "[$(date)] dropbear: br0 IPv4 changed ($BOUND -> $CUR); rebinding" >>"$LOG" 2>&1
+                    stop_listener
+                    start_dropbear "$CUR" >>"$LOG" 2>&1
+                    BOUND="$CUR"
+                fi
+                release_lock
+            fi
         fi
         ROUND=$((ROUND + 1))
     done
     [ "$(cat "$WATCHFILE" 2>/dev/null)" = "$TOKEN" ] && rm -f "$WATCHFILE"
     exit 0
 fi
-
-is_dropbear_pid() {
-    p="$1"
-    case "$p" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && return 1
-    [ -r "/proc/$p/cmdline" ] || return 1
-    arg0=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | sed -n 1p)
-    case "$arg0" in
-        "$BASE/dropbear"|*/dropbear|dropbear) return 0 ;;
-    esac
-    return 1
-}
 
 running() {
     if [ -r "$PIDFILE" ]; then
@@ -345,29 +391,34 @@ sync_dev_nodes() (
     fi
     chmod 600 "$BASE/host_ed25519" 2>/dev/null
 
-    if running; then
-        CUR=$(detect_lan_ip)
-        OLDIP=$(cat "$IPFILE" 2>/dev/null)
-        if [ -n "$CUR" ] && [ -n "$OLDIP" ] && [ "$OLDIP" != "$CUR" ]; then
-            echo "dropbear: br0 IPv4 changed ($OLDIP -> $CUR); rebinding"
-            stop_listener
-            start_dropbear "$CUR"
-            spawn_watcher "$CUR"
+    if acquire_lock; then
+        if running; then
+            CUR=$(detect_lan_ip)
+            OLDIP=$(cat "$IPFILE" 2>/dev/null)
+            if [ -n "$CUR" ] && [ -n "$OLDIP" ] && [ "$OLDIP" != "$CUR" ]; then
+                echo "dropbear: br0 IPv4 changed ($OLDIP -> $CUR); rebinding"
+                stop_listener
+                start_dropbear "$CUR"
+                spawn_watcher "$CUR"
+            else
+                echo "dropbear: already running"
+            fi
         else
-            echo "dropbear: already running"
+            WAIT=0
+            LANIP=""
+            while [ "$WAIT" -lt 60 ]; do
+                LANIP=$(detect_lan_ip)
+                [ -n "$LANIP" ] && break
+                WAIT=$((WAIT + 1))
+                sleep 1
+            done
+            [ -n "$LANIP" ] || LANIP=192.168.5.1
+            start_dropbear "$LANIP"
+            spawn_watcher "$LANIP"
         fi
+        release_lock
     else
-        WAIT=0
-        LANIP=""
-        while [ "$WAIT" -lt 60 ]; do
-            LANIP=$(detect_lan_ip)
-            [ -n "$LANIP" ] && break
-            WAIT=$((WAIT + 1))
-            sleep 1
-        done
-        [ -n "$LANIP" ] || LANIP=192.168.5.1
-        start_dropbear "$LANIP"
-        spawn_watcher "$LANIP"
+        echo "dropbear: start lock busy; skipped"
     fi
 } >>"$LOG" 2>&1
 exit 0
@@ -381,25 +432,43 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 
 BASE=/Plugin/ssh32
 PIDFILE=/var/run/dropbear.pid
+LOCKDIR=/var/run/ssh32.lock
+
+_lk=0
+while ! mkdir "$LOCKDIR" 2>/dev/null; do
+    _lpid=$(cat "$LOCKDIR/pid" 2>/dev/null)
+    case "$_lpid" in
+        ''|*[!0-9]*) ;;
+        *) [ -d /proc ] && [ ! -d "/proc/$_lpid" ] && rm -rf "$LOCKDIR" 2>/dev/null ;;
+    esac
+    _lk=$((_lk + 1))
+    [ "$_lk" -ge 10 ] && break
+    sleep 1
+done
+echo "$$" >"$LOCKDIR/pid" 2>/dev/null
 rm -f /var/run/ssh32-watch /var/run/ssh32-ip
+
+is_dropbear_pid() {
+    p="$1"
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && return 1
+    [ -r "/proc/$p/cmdline" ] || return 1
+    arg0=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | sed -n 1p)
+    case "$arg0" in
+        "$BASE/dropbear"|*/dropbear|dropbear) return 0 ;;
+    esac
+    return 1
+}
 
 signal_dropbear() {
     sig="$1"
     if [ -r "$PIDFILE" ]; then
         pid=$(cat "$PIDFILE" 2>/dev/null)
-        case "$pid" in
-            ''|*[!0-9]*) ;;
-            *) [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && kill "$sig" "$pid" 2>/dev/null || true ;;
-        esac
+        is_dropbear_pid "$pid" && kill "$sig" "$pid" 2>/dev/null || true
     fi
     for p in /proc/[0-9]*; do
         pid=${p#/proc/}
-        [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue
-        [ -r "$p/cmdline" ] || continue
-        arg0=$(tr '\000' '\n' < "$p/cmdline" 2>/dev/null | sed -n 1p)
-        case "$arg0" in
-            "$BASE/dropbear"|*/dropbear|dropbear) kill "$sig" "$pid" 2>/dev/null || true ;;
-        esac
+        is_dropbear_pid "$pid" && kill "$sig" "$pid" 2>/dev/null || true
     done
 }
 
@@ -407,6 +476,7 @@ signal_dropbear -TERM
 sleep 1
 signal_dropbear -KILL
 rm -f "$PIDFILE"
+rm -rf "$LOCKDIR" 2>/dev/null
 echo "dropbear stopped"
 
 if [ "$1" = "--restore-dev" ]; then
@@ -1453,8 +1523,8 @@ func setupStaticARM64SSH(
 	if res.PreExistingDir && startup.ready &&
 		opts.DropbearPath == "" && opts.DropbearURL == "" &&
 		!opts.ReplaceAllKeys && !opts.ForceReinstall {
-		probeCmd := fmt.Sprintf("test -x %s/dropbear && test -x %s/start.sh && grep 'sync_dev_nodes' %s/start.sh >/dev/null 2>&1 && echo ready || echo missing",
-			SSH32Dir, SSH32Dir, SSH32Dir)
+		probeCmd := fmt.Sprintf("test -x %s/dropbear && test -x %s/start.sh && grep 'sync_dev_nodes' %s/start.sh >/dev/null 2>&1 && grep 'ssh32-watch' %s/start.sh >/dev/null 2>&1 && echo ready || echo missing",
+			SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir)
 		if !profile.UsesQDUUAutostart() {
 			probeCmd = "test -x " + SSH32AppDir + "/start.sh && " + probeCmd
 		}

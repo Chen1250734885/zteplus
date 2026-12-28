@@ -403,8 +403,8 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 		!opts.ReplaceAllKeys && !opts.ForceReinstall {
 		probeCmd := fastPathProbeCmd
 		if startup.qduu {
-			probeCmd = fmt.Sprintf("test -x %s/dropbear && test -x %s/start.sh && grep 'sync_dev_nodes' %s/start.sh >/dev/null 2>&1 && echo ready || echo missing",
-				SSH32Dir, SSH32Dir, SSH32Dir)
+			probeCmd = fmt.Sprintf("test -x %s/dropbear && test -x %s/start.sh && grep 'sync_dev_nodes' %s/start.sh >/dev/null 2>&1 && grep 'ssh32-watch' %s/start.sh >/dev/null 2>&1 && echo ready || echo missing",
+				SSH32Dir, SSH32Dir, SSH32Dir, SSH32Dir)
 		}
 		if probeOut, _, probeCode, probeErr := write.Run(ctx, probeCmd); probeErr == nil && probeCode == 0 && strings.TrimSpace(probeOut) == "ready" {
 			fastPathReady = true

@@ -1622,7 +1622,7 @@ func readLocalInstallRecordFallbackForIdentity(workDir, host, hostKeyFP, profile
 // Uses double quotes only so it can be embedded safely inside `sh -c '...'`,
 // and stays compact (~420 B) to sit comfortably under embedded telnetd line limits.
 func stopDropbearBody() string {
-	return `rm -f /var/run/ssh32-wait /var/run/ssh32-watch /var/run/ssh32-ip; B=` + BusyBox + `; ` +
+	return `rm -f /var/run/ssh32-wait; rm -rf /var/run/ssh32*; B=` + BusyBox + `; ` +
 		`k() { [ -r /var/run/dropbear.pid ] && kill $1 $(cat /var/run/dropbear.pid 2>/dev/null) 2>/dev/null || true; ` +
 		`for p in /proc/[0-9]*; do $B tr "\000" "\n" < "$p/cmdline" 2>/dev/null | $B grep -Eq "(^|/)dropbear$" && kill $1 "${p#/proc/}" 2>/dev/null || true; done; }; ` +
 		`k; $B killall dropbear 2>/dev/null || true; sleep 1; ` +

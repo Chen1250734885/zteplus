@@ -19,7 +19,7 @@ public enum AppIdentity {
                 return trimmed
             }
         }
-        return "2.3.6"
+        return "2.3.7"
     }
 
     /// Computes a monotonic integer build number from MAJOR.MINOR.PATCH.

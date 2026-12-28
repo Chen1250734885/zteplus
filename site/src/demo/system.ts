@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 新功能\n\n- 联网设备页展示有线口号、Wi-Fi 频段、Mesh 所属节点及链路详情\n- 已安装插件页新增手动检查更新与升级角标，插件市场接入官方加速源\n- 新增官方「组播转单播」插件，并开放公共组件底座供社区插件共用\n\n### 体验优化与修复\n\n- 工具箱首次固化 SSH 优先走局域网高速拉取，BE7200 Max 改用交换芯片精准测速\n- 修复 AX3000 轻量版开 SSH 超时、桥接开机探测卡顿与 EasyMesh 子路由误报离线问题'
+const updateNotes = '### 体验优化\n\n- 路由面板新增一键复制脱敏文字诊断摘要，报错同步附带错误码方便反馈定位\n- 工具箱登录页与报错卡片自动显示版本和机型指纹，支持报错现场一键复制脱敏信息\n\n### 问题修复\n\n- 修复 AP/桥接模式开机切换局域网 IP 后，SSH 仍绑定旧地址导致断连的问题\n- 修复单个设备连接数异常偏高和估算网速严重失真的问题\n- 加固轻量版 DoH 长时间运行的内存与重连稳定性，并修正重装空间不足时的操作指引'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {

@@ -124,6 +124,21 @@ func TestSSH32RebindScriptPortable(t *testing.T) {
 			t.Fatalf("%s sh -n failed: %v %s", name, err, out)
 		}
 	}
+
+	// Verify QDUU/ARM64 fast-path probe rejects legacy start.sh lacking ssh32-watch.
+	qduuProbe := fmt.Sprintf("test -x ./dropbear && test -x ./start.sh && grep 'sync_dev_nodes' ./start.sh >/dev/null 2>&1 && grep 'ssh32-watch' ./start.sh >/dev/null 2>&1 && echo ready || echo missing")
+	for _, tc := range []struct{ script, want string }{
+		{"sync_dev_nodes() ( true )\nLANIP=192.168.5.1\n", "missing"},
+		{ssh32StartScriptARM64, "ready"},
+	} {
+		writeFile("start.sh", tc.script)
+		pCmd := exec.Command(sh, "-c", qduuProbe)
+		pCmd.Dir = dir
+		got, err := pCmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(got)) != tc.want {
+			t.Fatalf("qduu probe = %q (%v), want %s", got, err, tc.want)
+		}
+	}
 }
 
 func seedPreExistingHealthySSH32(t *testing.T, sh *fakeShell, existingKeyLine string) {

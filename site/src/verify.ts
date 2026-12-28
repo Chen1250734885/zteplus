@@ -41,7 +41,7 @@ for (const file of readdirSync('dist', { recursive: true, encoding: 'utf8' }).fi
     for (const link of ghFallbacks)
       assert.equal(link.href, `${github}/releases/download/${latestRelease}/` + link.dataset.githubAsset)
 
-    const full = { tag_name: 'v2.3.6', assets: downloads.map(link => ({ name: link.dataset.asset! })) }
+    const full = { tag_name: 'v2.3.7', assets: downloads.map(link => ({ name: link.dataset.asset! })) }
     const older = { tag_name: 'v2.3.3', assets: full.assets.filter(a => !a.name.endsWith('.ipa')) }
     for (const first of [full, older, { ...full, assets: full.assets.filter(a => a.name !== 'SHA256SUMS.txt') },
       { ...full, assets: [{ name: 'SHA256SUMS.txt' }] }, { ...full, tag_name: 'bad' }, { ...full, assets: null }]) {
