@@ -133,6 +133,13 @@
     profiles: [],
     backups: [],
     gateway: null,
+    gateHostUserEdited: false,
+    lastGateHost: "",
+    gatewayProbeSeq: 0,
+    gatewayAutoFillSeq: 0,
+    connecting: false,
+    lanScanning: false,
+    gatewayCustomHint: "",
     about: null,
     updateInfo: null,
     updateStatus: "unchecked", // "unchecked" | "source_unreachable" | "up_to_date" | "update_available"
@@ -282,6 +289,10 @@
         id === "mob-tab-files" || id === "btn-mob-progress-open" || id === "btn-mob-progress-close" ||
         id === "btn-dismiss-net-change" || id === "btn-cancel-auto-connect" || id === "btn-cloud-fallback-close" ||
         (buttons[i].closest && buttons[i].closest("dialog"));
+      if (id === "btn-scan-lan" && state.lanScanning) {
+        buttons[i].disabled = true;
+        continue;
+      }
       buttons[i].disabled = busy && !keep;
     }
     if (busy) {
@@ -1087,31 +1098,230 @@
     hintBox.hidden = false;
   }
 
+  function setGatewayHint(msg) {
+    var el = $("gateway-hint");
+    if (!el) { return; }
+    var text = msg ? String(msg).trim() : "";
+    el.textContent = text;
+    el.hidden = !text;
+  }
+
   function renderGatewayChips() {
     var box = $("gateway-chips");
     if (!box) { return; }
     var gw = state.gateway;
     var cands = (gw && Array.isArray(gw.candidates)) ? gw.candidates : [];
-    if (!cands.length || (cands.length === 1 && cands[0] === "192.168.5.1" && (!gw || !gw.detected))) {
+    var zteList = (gw && Array.isArray(gw.zte_routers)) ? gw.zte_routers : [];
+    var zteMap = {};
+    zteList.forEach(function (ip) { zteMap[ip] = true; });
+    if (!cands.length || (!(gw && gw.probed) && cands.length === 1 && cands[0] === "192.168.5.1" && (!gw || !gw.detected))) {
       box.hidden = true;
       box.textContent = "";
+    } else {
+      box.textContent = "";
+      box.hidden = false;
+      var cur = $("gateHost").value.trim();
+      cands.forEach(function (ip) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        var isZTE = !!zteMap[ip];
+        btn.className = "chip" + (isZTE ? " zte" : "") + (cur === ip ? " active" : "");
+        if (isZTE) {
+          btn.textContent = "已识别中兴 " + ip;
+        } else if (gw && gw.detected === ip) {
+          btn.textContent = (gw.gateway_is_zte === false)
+            ? ("当前网关 " + ip + "（非中兴）")
+            : ("当前网关 " + ip);
+        } else if (ip === "192.168.5.1") {
+          btn.textContent = "默认 192.168.5.1";
+        } else {
+          btn.textContent = ip;
+        }
+        btn.addEventListener("click", function () {
+          state.gateHostUserEdited = true;
+          state.gatewayAutoFillSeq++;
+          state.gatewayCustomHint = "";
+          setGateHostValue(ip);
+          renderGatewayChips();
+        });
+        box.appendChild(btn);
+      });
+    }
+
+    if (state.lanScanning) {
+      setGatewayHint("正在扫描当前局域网内的中兴路由器（约 1–3 秒）…");
       return;
     }
-    box.textContent = "";
-    box.hidden = false;
-    var cur = $("gateHost").value.trim();
-    cands.forEach(function (ip) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chip" + (cur === ip ? " active" : "");
-      btn.textContent = (gw && gw.detected === ip) ? ("当前网关 " + ip) : ip;
-      btn.addEventListener("click", function () {
-        $("gateHost").value = ip;
-        syncGatePasswordPlaceholder();
+    if (state.gatewayCustomHint) {
+      setGatewayHint(state.gatewayCustomHint);
+      return;
+    }
+    if (!gw || !gw.probed) {
+      setGatewayHint("");
+      return;
+    }
+    var scanned = !!(gw.scanned || (Array.isArray(gw.scanned_subnets) && gw.scanned_subnets.length > 0));
+    if (scanned) {
+      var subnetText = (Array.isArray(gw.scanned_subnets) && gw.scanned_subnets.length > 0)
+        ? gw.scanned_subnets.join("、")
+        : "";
+      if (zteList.length === 1) {
+        setGatewayHint("扫描完成：已发现中兴路由器 " + zteList[0] + (subnetText ? ("（已查 " + subnetText + "）") : "") + "。");
+      } else if (zteList.length > 1) {
+        setGatewayHint("扫描完成：发现 " + zteList.length + " 台中兴路由器（" + zteList.join("、") + "），请点击上方地址选择。");
+      } else if (subnetText) {
+        setGatewayHint("扫描完成（已查 " + subnetText + "），未发现中兴路由器。若中兴接在软路由下且处于路由模式，请先将本机连到中兴自身 Wi-Fi 再连接 192.168.5.1。");
+      } else {
+        setGatewayHint("扫描完成，未检测到可用的局域网网段或中兴路由器。请确认本机已连上路由器 Wi-Fi 或网线，并检查系统「本地网络」权限。");
+      }
+      return;
+    }
+    if (zteList.length > 0 && gw.gateway_is_zte === false && gw.detected) {
+      setGatewayHint("已自动识别中兴路由器 " + (gw.recommended || zteList[0]) + "（已跳过非中兴网关 " + gw.detected + "）。");
+      return;
+    }
+    if (zteList.length === 0 && gw.gateway_is_zte === false && gw.detected) {
+      setGatewayHint("当前网关 " + gw.detected + " 不是中兴路由器（可能是软路由/主路由/光猫），已默认回退 192.168.5.1。若中兴为有线 AP 模式，可点击「扫描局域网」查找其地址，或直连中兴 Wi-Fi 后重试。");
+      return;
+    }
+    setGatewayHint("");
+  }
+
+  function setGateHostValue(nextHost) {
+    var hostEl = $("gateHost");
+    if (!hostEl) { return false; }
+    var target = String(nextHost || "").trim();
+    var prev = hostEl.value.trim();
+    hostEl.value = target;
+    state.lastGateHost = target;
+    if (prev !== target) {
+      var pwEl = $("gatePassword");
+      if (pwEl) { pwEl.value = ""; }
+    }
+    syncGatePasswordPlaceholder();
+    return prev !== target;
+  }
+
+  function syncGateHostFromInput(clearCustomHint) {
+    state.gateHostUserEdited = true;
+    state.gatewayAutoFillSeq++;
+    if (clearCustomHint) { state.gatewayCustomHint = ""; }
+    var hostEl = $("gateHost");
+    var cur = hostEl ? hostEl.value.trim() : "";
+    if (cur !== state.lastGateHost) {
+      state.lastGateHost = cur;
+      var pwEl = $("gatePassword");
+      if (pwEl) { pwEl.value = ""; }
+    }
+    syncGatePasswordPlaceholder();
+    renderGatewayChips();
+  }
+
+  function canAutoFillGateHost(autoFillSeq, initialHost) {
+    if (autoFillSeq !== state.gatewayAutoFillSeq) { return false; }
+    if (state.connected || state.connecting) { return false; }
+    if (state.gateHostUserEdited) { return false; }
+    var pwEl = $("gatePassword");
+    if (pwEl && String(pwEl.value || "").trim().length > 0) { return false; }
+    var hostEl = $("gateHost");
+    if (!hostEl) { return false; }
+    if (typeof initialHost === "string") {
+      var cur = hostEl.value.trim();
+      if (cur !== initialHost && cur !== "") { return false; }
+    }
+    return true;
+  }
+
+  function probeGatewayQuiet() {
+    var seq = ++state.gatewayProbeSeq;
+    var autoFillSeq = state.gatewayAutoFillSeq;
+    var initialHost = $("gateHost") ? $("gateHost").value.trim() : "";
+    return apiFetch("/api/gateway/probe")
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (seq !== state.gatewayProbeSeq) { return; }
+        if (!res || !res.ok || !res.data || !res.data.probed) { return; }
+        if (state.connected) { return; }
+        state.gateway = res.data;
+        var hasSaved = !!(state.profile && state.profile.has_saved_profile);
+        if (!hasSaved && res.data.recommended && canAutoFillGateHost(autoFillSeq, initialHost)) {
+          setGateHostValue(res.data.recommended);
+        }
         renderGatewayChips();
+      })
+      .catch(function () { /* ignore offline/probe errors */ });
+  }
+
+  function switchToLANIP() {
+    var ins = state.lastInspect;
+    var target = ins && ins.lan_ip ? String(ins.lan_ip).trim() : "";
+    if (!target || state.busy) { return Promise.resolve(); }
+    state.gatewayCustomHint = (ins && ins.lan_ip_reachable)
+      ? ("已检测到本机可直接访问路由器 LAN 地址 " + target + "；为防跨设备误用密码，请重新输入原厂密码后点击「连接路由器」。")
+      : ("已预填路由器 LAN 地址 " + target + "。请先将本机切到中兴自身 Wi-Fi，再输入原厂密码点击「连接路由器」。");
+    showGate("");
+    state.gateHostUserEdited = true;
+    state.gatewayAutoFillSeq++;
+    setGateHostValue(target);
+    if ($("gatePassword")) { $("gatePassword").value = ""; }
+    syncGatePasswordPlaceholder();
+    renderGatewayChips();
+    if ($("gatePassword") && !$("gatePassword").disabled) { $("gatePassword").focus(); }
+    return Promise.resolve();
+  }
+
+  function scanLANRouters() {
+    if (state.lanScanning || state.busy) { return Promise.resolve(); }
+    var seq = ++state.gatewayProbeSeq;
+    var autoFillSeq = state.gatewayAutoFillSeq;
+    var initialHost = $("gateHost") ? $("gateHost").value.trim() : "";
+    var btn = $("btn-scan-lan");
+    state.lanScanning = true;
+    state.gatewayCustomHint = "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "扫描中…";
+    }
+    renderGatewayChips();
+    return apiFetch("/api/gateway/scan")
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (seq !== state.gatewayProbeSeq) { return; }
+        if (!res || !res.ok || !res.data) {
+          throw new Error((res && res.error) || "局域网扫描失败");
+        }
+        if (state.connected) {
+          state.lanScanning = false;
+          return;
+        }
+        state.gateway = res.data;
+        var zteList = Array.isArray(res.data.zte_routers) ? res.data.zte_routers : [];
+        var hostEl = $("gateHost");
+        if (hostEl && zteList.length > 0 && canAutoFillGateHost(autoFillSeq, initialHost)) {
+          var cur = hostEl.value.trim();
+          if (zteList.indexOf(cur) < 0) {
+            setGateHostValue(res.data.recommended || zteList[0]);
+          }
+        }
+        state.lanScanning = false;
+        renderGatewayChips();
+      })
+      .catch(function (err) {
+        if (seq !== state.gatewayProbeSeq || state.connected) {
+          state.lanScanning = false;
+          return;
+        }
+        state.lanScanning = false;
+        state.gatewayCustomHint = "局域网扫描未完成：" + (err && err.message ? err.message : "请重试");
+        renderGatewayChips();
+      })
+      .then(function () {
+        state.lanScanning = false;
+        if (btn) {
+          btn.disabled = !!state.busy;
+          btn.textContent = "扫描局域网";
+        }
       });
-      box.appendChild(btn);
-    });
   }
 
   function syncGatePasswordPlaceholder() {
@@ -1138,6 +1348,9 @@
       state.stockUUConflict = false;
       setChainStockUUChecked(false);
       syncChainStockUUVisibility(null);
+      state.gateHostUserEdited = false;
+      state.gatewayAutoFillSeq++;
+      state.connecting = false;
     }
     state.connected = false;
     $("workbench").hidden = true;
@@ -1152,10 +1365,14 @@
       var shouldPopulate = !errorMsg || !initialGateLoaded;
       if (shouldPopulate) {
         var defaultHost = state.profile.host || "192.168.5.1";
-        if (!state.profile.has_saved_profile && state.gateway && state.gateway.detected) {
-          defaultHost = state.gateway.detected;
+        if (!state.profile.has_saved_profile) {
+          if (state.gateway && state.gateway.probed && state.gateway.recommended) {
+            defaultHost = state.gateway.recommended;
+          } else {
+            defaultHost = "192.168.5.1";
+          }
         }
-        $("gateHost").value = defaultHost;
+        setGateHostValue(defaultHost);
         if ($("gateProfile") && state.profile.profile_id) {
           $("gateProfile").value = state.profile.profile_id;
         }
@@ -1169,7 +1386,13 @@
         if ($("gateWorkDir")) { $("gateWorkDir").placeholder = "默认 " + state.profile.effective_work_dir; }
       }
     }
+    if ($("gateHost")) {
+      state.lastGateHost = $("gateHost").value.trim();
+    }
     renderGatewayChips();
+    if (!errorMsg && !state.lanScanning) {
+      probeGatewayQuiet();
+    }
     showGateError(errorMsg || "", hints, code);
     setTimeout(function () {
       var pw = $("gatePassword");
@@ -1180,6 +1403,7 @@
   function showWorkbench(host) {
     moveRescue("rescue-workbench");
     state.connected = true;
+    state.connecting = false;
     $("connect-gate").hidden = true;
     $("workbench").hidden = false;
     $("conn-pill").hidden = false;
@@ -2384,6 +2608,25 @@
       quickStockBtn.hidden = true;
     }
 
+    var lanMismatchBanner = $("lan-mismatch-banner");
+    var lanMismatchDetail = $("lan-mismatch-detail");
+    var lanSwitchBtn = $("btn-switch-lan-ip");
+    if (lanMismatchBanner && lanMismatchDetail) {
+      var hasLanMismatch = !!(data && data.lan_ip_mismatch && data.lan_ip);
+      lanMismatchBanner.hidden = !hasLanMismatch;
+      if (hasLanMismatch) {
+        var curAddr = data.host || $("gateHost").value.trim() || "";
+        var realLan = data.lan_ip;
+        if (data.lan_ip_reachable) {
+          lanMismatchDetail.textContent = "当前填的是 " + curAddr + "，但路由器处于路由模式、自身 LAN 地址为 " + realLan + "（SSH 仅监听 LAN，用当前地址安装会失败）。已检测到本机可直接访问 " + realLan + "，点击右侧切换地址后重新输入原厂密码登录即可正常安装。";
+          if (lanSwitchBtn) { lanSwitchBtn.textContent = "切换到 " + realLan + " 登录"; }
+        } else {
+          lanMismatchDetail.textContent = "当前填的是 " + curAddr + "，但路由器处于路由模式、自身 LAN 地址为 " + realLan + "。为防止公网暴露，SSH 不会监听 WAN 口（直接安装会在 SSH 验通失败）。请先把本机连到中兴路由器自身的 Wi-Fi，再点击右侧切换为 " + realLan + " 并重新输入原厂密码登录（或先在原厂后台切为有线 AP 模式）。";
+          if (lanSwitchBtn) { lanSwitchBtn.textContent = "切换地址为 " + realLan; }
+        }
+      }
+    }
+
     var netHintsBanner = $("net-hints-banner");
     var netHintsList = $("net-hints-list");
     if (netHintsBanner && netHintsList) {
@@ -2647,6 +2890,8 @@
   function connectRouter(useSaved) {
     if (state.busy) { return Promise.resolve(); }
     var mySeq = ++autoConnectSeq;
+    state.gateHostUserEdited = true;
+    state.gatewayAutoFillSeq++;
     var host = $("gateHost").value.trim() || "192.168.5.1";
     var pw = $("gatePassword").value;
     if (!pw && !useSaved) {
@@ -2654,6 +2899,7 @@
       $("gatePassword").focus();
       return Promise.resolve();
     }
+    state.connecting = true;
     syncSharedInputs(true);
     showGateError("");
     resetRun();
@@ -2718,6 +2964,7 @@
       })
       .then(function () {
         if (mySeq !== autoConnectSeq) { return; }
+        state.connecting = false;
         setBusy(false);
       });
   }
@@ -4146,7 +4393,11 @@
         if (!res.ok || !res.data) { return null; }
         var p = res.data;
         state.profile = p;
-        $("gateHost").value = p.host || "192.168.5.1";
+        if (!state.gateHostUserEdited) {
+          setGateHostValue(p.host || "192.168.5.1");
+        } else if ($("gateHost")) {
+          state.lastGateHost = $("gateHost").value.trim();
+        }
         if ($("gateProfile")) { $("gateProfile").value = p.profile_id || "auto"; }
         if (p.effective_work_dir) {
           if ($("gateWorkDir")) { $("gateWorkDir").placeholder = "默认 " + p.effective_work_dir; }
@@ -4971,18 +5222,36 @@
       connectRouter(hasSaved && !$("gatePassword").value);
     });
     if ($("gateHost")) {
+      state.lastGateHost = $("gateHost").value.trim();
       $("gateHost").addEventListener("input", function () {
-        syncGatePasswordPlaceholder();
-        renderGatewayChips();
+        syncGateHostFromInput(true);
       });
       $("gateHost").addEventListener("change", function () {
-        syncGatePasswordPlaceholder();
-        renderGatewayChips();
+        syncGateHostFromInput(false);
+      });
+    }
+    if ($("gatePassword")) {
+      $("gatePassword").addEventListener("input", function () {
+        state.gatewayAutoFillSeq++;
+      });
+      $("gatePassword").addEventListener("change", function () {
+        state.gatewayAutoFillSeq++;
+      });
+    }
+    if ($("btn-scan-lan")) {
+      $("btn-scan-lan").addEventListener("click", function () {
+        scanLANRouters();
+      });
+    }
+    if ($("btn-switch-lan-ip")) {
+      $("btn-switch-lan-ip").addEventListener("click", function () {
+        switchToLANIP();
       });
     }
     if ($("btn-cancel-auto-connect")) {
       $("btn-cancel-auto-connect").addEventListener("click", function () {
         autoConnectSeq++;
+        state.connecting = false;
         if ($("gate-auto")) { $("gate-auto").hidden = true; }
         if ($("connect-form")) { $("connect-form").hidden = false; }
         setBusy(false);
@@ -4997,7 +5266,10 @@
         if ($("network-change")) { $("network-change").hidden = true; }
       });
     }
-    $("btn-switch-conn").addEventListener("click", function () { showGate(""); });
+    $("btn-switch-conn").addEventListener("click", function () {
+      state.gatewayCustomHint = "";
+      showGate("");
+    });
     $("btn-forget-saved").addEventListener("click", function () { forgetSavedPassword(false); });
     $("btn-forget-top").addEventListener("click", function () { forgetSavedPassword(true); });
 

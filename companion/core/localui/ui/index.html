@@ -56,8 +56,12 @@
     <form id="connect-form" class="gate-form">
       <label class="field">
         <span>路由器地址</span>
-        <input id="gateHost" type="text" value="192.168.5.1" autocomplete="off" spellcheck="false" required>
+        <div class="input-row">
+          <input id="gateHost" type="text" value="192.168.5.1" autocomplete="off" spellcheck="false" required>
+          <button id="btn-scan-lan" type="button" class="ghost small" title="扫描当前局域网内的中兴路由器（适合接在软路由下或有线 AP 模式）">扫描局域网</button>
+        </div>
         <div id="gateway-chips" class="chips" hidden></div>
+        <p id="gateway-hint" class="muted gateway-hint" hidden></p>
       </label>
 
       <label class="field">
@@ -213,6 +217,16 @@
           <p id="ssh-hostkey-detail" class="muted">当前路由器提供的 SSH 主机指纹与本机已固定记录不一致。如路由器刚重刷或恢复原厂，可点击右侧重新信任当前主机指纹。</p>
         </div>
         <button id="btn-reset-hostkey" type="button" class="primary small">信任新主机指纹</button>
+      </div>
+
+      <div id="lan-mismatch-banner" class="inline-banner warn" hidden>
+        <div class="inline-banner-body">
+          <strong>当前连接地址疑似路由器 WAN 口地址，直接安装 SSH 会失败</strong>
+          <p id="lan-mismatch-detail" class="muted"></p>
+        </div>
+        <div class="row tight">
+          <button id="btn-switch-lan-ip" type="button" class="primary small">切换到 LAN 地址重连</button>
+        </div>
       </div>
 
       <div id="net-hints-banner" class="inline-banner info" hidden>

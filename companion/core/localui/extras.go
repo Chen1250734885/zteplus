@@ -1,6 +1,7 @@
 package localui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,87 @@ func (s *server) gatewayInfo() GatewayInfo {
 		return GatewayInfo{Candidates: []string{"192.168.5.1"}}
 	}
 	return probe()
+}
+
+func (s *server) extraGatewayHosts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	if h := strings.TrimSpace(s.profile.Host); h != "" {
+		out = append(out, h)
+	}
+	if h := strings.TrimSpace(s.cfg.Host); h != "" {
+		out = append(out, h)
+	}
+	return out
+}
+
+func (s *server) handleGatewayProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	base := s.gatewayInfo()
+	s.mu.Lock()
+	zteProbe := s.zteHostProbe
+	s.mu.Unlock()
+	res := probeGatewayCandidates(r.Context(), base, s.extraGatewayHosts(), zteProbe)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"data": res,
+	})
+}
+
+func (s *server) handleGatewayScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.scanMu.Lock()
+	if s.scanningLAN {
+		s.scanMu.Unlock()
+		writeError(w, http.StatusConflict, errors.New("正在扫描局域网，请稍候…"))
+		return
+	}
+	s.scanningLAN = true
+	s.scanMu.Unlock()
+	defer func() {
+		s.scanMu.Lock()
+		s.scanningLAN = false
+		s.scanMu.Unlock()
+	}()
+
+	base := s.gatewayInfo()
+	s.mu.Lock()
+	zteProbe := s.zteHostProbe
+	tcpProbe := s.lanTCPProbe
+	subnetsFn := s.lanScanSubnets
+	s.mu.Unlock()
+
+	var subnets []lanScanSubnet
+	if subnetsFn != nil {
+		subnets = subnetsFn(base.Detected)
+	}
+	res := scanLANForZTERouters(r.Context(), base, s.extraGatewayHosts(), subnets, tcpProbe, zteProbe)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"data": res,
+	})
+}
+
+func (s *server) enrichLANIPReachability(ctx context.Context, res *workflow.InspectResult) {
+	if res == nil || !res.LANIPMismatch || res.LANIPReachable || strings.TrimSpace(res.LANIP) == "" {
+		return
+	}
+	s.mu.Lock()
+	zteProbe := s.zteHostProbe
+	s.mu.Unlock()
+	if zteProbe == nil {
+		return
+	}
+	if zteProbe(ctx, res.LANIP, 700*time.Millisecond) {
+		res.LANIPReachable = true
+	}
 }
 
 func (s *server) setLastInspect(res *workflow.InspectResult) {

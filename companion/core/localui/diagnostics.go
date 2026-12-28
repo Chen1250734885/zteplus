@@ -436,6 +436,9 @@ func classifyEnvironmentFlags(ins *workflow.InspectResult) []string {
 	if ins.BadBlocks > 0 {
 		add("nand_bad_blocks_present")
 	}
+	if ins.LANIPMismatch {
+		add("lan_ip_mismatch")
+	}
 	return flags
 }
 

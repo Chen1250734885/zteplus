@@ -68,11 +68,13 @@ type Config struct {
 
 // DeviceInfo is the subset of stock identity fields the companion displays.
 type DeviceInfo struct {
-	Model    string            `json:"model"`
-	Firmware string            `json:"firmware"`
-	Hardware string            `json:"hardware"`
-	Serial   string            `json:"-"`
-	Fields   map[string]string `json:"-"`
+	Model             string            `json:"model"`
+	Firmware          string            `json:"firmware"`
+	Hardware          string            `json:"hardware"`
+	Serial            string            `json:"-"`
+	LANIP             string            `json:"lan_ip,omitempty"`
+	DHCPServerEnabled *bool             `json:"dhcp_server_enabled,omitempty"`
+	Fields            map[string]string `json:"-"`
 }
 
 // Client is a stock web admin session.
@@ -458,6 +460,15 @@ func (c *Client) DeviceInfo(ctx context.Context) (DeviceInfo, error) {
 	info.Firmware = firstField(info.Fields, "SoftwareVer", "SoftVersion", "SoftVer", "Version", "SWVersion", "CfgVersion")
 	info.Hardware = firstField(info.Fields, "HardwareVer", "HardVersion", "HWVersion", "HwVersion")
 	info.Serial = firstField(info.Fields, "SerialNumber", "SN", "SerialNo")
+
+	// Best-effort read of the router's own LAN (br0) IPv4 and DHCP server state.
+	// Never fails DeviceInfo on firmware or mocks that omit addr_manager_data.
+	if lanResp, lanErr := c.get(ctx, "vueData", "addr_manager_data"); lanErr == nil && lanResp.status == http.StatusOK {
+		if lanIP, dhcpOn, parseErr := extractLANManagerInfo(lanResp.body); parseErr == nil {
+			info.LANIP = lanIP
+			info.DHCPServerEnabled = dhcpOn
+		}
+	}
 	return info, nil
 }
 

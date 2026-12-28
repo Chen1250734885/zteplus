@@ -38,11 +38,13 @@ func (w *Web) DeviceInfo(ctx context.Context) (workflow.WebDeviceInfo, error) {
 		return workflow.WebDeviceInfo{}, err
 	}
 	return workflow.WebDeviceInfo{
-		Model:    info.Model,
-		Firmware: info.Firmware,
-		Hardware: info.Hardware,
-		Serial:   info.Serial,
-		Fields:   info.Fields,
+		Model:             info.Model,
+		Firmware:          info.Firmware,
+		Hardware:          info.Hardware,
+		Serial:            info.Serial,
+		LANIP:             info.LANIP,
+		DHCPServerEnabled: info.DHCPServerEnabled,
+		Fields:            info.Fields,
 	}, nil
 }
 

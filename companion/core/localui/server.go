@@ -117,6 +117,9 @@ func Start(opts Options) (*Instance, error) {
 			OnSSHHostKey: srv.rememberSSHHostKey,
 		})
 		srv.gatewayProbe = detectGatewayInfo
+		srv.zteHostProbe = probeZTEHostFast
+		srv.lanTCPProbe = dialTCPFast
+		srv.lanScanSubnets = activePrivateScanSubnets
 	}
 
 	workOverride := strings.TrimSpace(opts.WorkDir)
@@ -252,6 +255,13 @@ type server struct {
 	volatileChange []byte
 	// gatewayProbe optionally detects the local router gateway (nil in offline unit tests).
 	gatewayProbe func() GatewayInfo
+	// zteHostProbe / lanTCPProbe / lanScanSubnets power ZTE fingerprint verification
+	// and user-initiated LAN scanning (nil in offline unit tests).
+	zteHostProbe   zteHostProbeFunc
+	lanTCPProbe    func(ctx context.Context, host string, port int, timeout time.Duration) bool
+	lanScanSubnets func(preferredGateway string) []lanScanSubnet
+	scanMu         sync.Mutex
+	scanningLAN    bool
 	// selfUpdateExePath optionally overrides os.Executable in unit tests.
 	selfUpdateExePath func() (string, error)
 	// releasePublicKeys optionally overrides BuiltinReleasePublicKey in unit tests.
@@ -635,6 +645,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/app.css", s.handleStatic("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("/app.js", s.handleStatic("app.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/gateway/probe", s.handleGatewayProbe)
+	mux.HandleFunc("/api/gateway/scan", s.handleGatewayScan)
 	mux.HandleFunc("/api/capabilities", s.handleCapabilities)
 	mux.HandleFunc("/api/profile", s.handleProfile)
 	mux.HandleFunc("/api/profile/forget", s.handleForgetProfile)
@@ -701,6 +713,8 @@ func (s *server) routes() http.Handler {
 func isReadOnlyAPIPath(p string) bool {
 	switch p {
 	case "/api/status",
+		"/api/gateway/probe",
+		"/api/gateway/scan",
 		"/api/capabilities",
 		"/api/profile",
 		"/api/events",
@@ -1156,6 +1170,11 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	password := body.WebPassword
 	usedSaved := false
 	if password == "" && body.UseSavedPassword {
+		savedHost := strings.TrimSpace(curCfg.Host)
+		if curCfg.WebPassword != "" && savedHost != "" && !strings.EqualFold(savedHost, host) {
+			writeError(w, http.StatusUnauthorized, errors.New("路由器地址已变更，请重新输入该路由器的原厂管理员密码"))
+			return
+		}
 		password = curCfg.WebPassword
 		usedSaved = password != ""
 	}
@@ -1310,8 +1329,9 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	activeProfileID := firstNonEmpty(detectedProfileID, res.ProfileID)
 	if !pinned && activeProfileID != "" && res != nil {
 		res.ProfileID = activeProfileID
-		s.setLastInspect(res)
 	}
+	s.enrichLANIPReachability(r.Context(), res)
+	s.setLastInspect(res)
 
 	// Password verified against the router: save active config & encrypted profile.
 	nextCfg := curCfg
@@ -1547,13 +1567,17 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pw := prev.WebPassword
-	if body.WebPassword != nil && *body.WebPassword != "" {
-		pw = *body.WebPassword
-	}
 	nextHost := firstNonEmpty(prev.Host, "192.168.5.1")
 	if body.Host != nil {
 		nextHost = firstNonEmpty(strings.TrimSpace(*body.Host), prev.Host, "192.168.5.1")
+	}
+	hostChanged := strings.TrimSpace(prev.Host) != "" && !strings.EqualFold(strings.TrimSpace(prev.Host), nextHost)
+	pw := prev.WebPassword
+	hasNewPassword := body.WebPassword != nil && *body.WebPassword != ""
+	if hasNewPassword {
+		pw = *body.WebPassword
+	} else if hostChanged {
+		pw = ""
 	}
 	hostKey := s.hostKeyFor(nextHost)
 	if body.ResetHostKey || body.TrustNewHostKey {
@@ -1621,18 +1645,28 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		MirrorMode:    mirrorMode,
 		MirrorPrefix:  mirrorPrefix,
 	}
-	s.setConfig(next)
+	persistedSSHKeyPath := s.persistSSHKeyPath(next.SSHKeyPath)
 
 	s.mu.Lock()
 	p := s.profile
+	if p.SSHHostKeys != nil {
+		cp := make(map[string]string, len(p.SSHHostKeys))
+		for k, v := range p.SSHHostKeys {
+			cp[k] = v
+		}
+		p.SSHHostKeys = cp
+	}
 	p.Host = next.Host
+	if hostChanged && !hasNewPassword {
+		p.ProtectedPassword = ""
+	}
 	if next.ProfilePinned {
 		p.ProfileID = next.ProfileID
 	} else {
 		p.ProfileID = ""
 	}
 	p.WorkDir = next.WorkDir
-	p.SSHKeyPath = s.persistSSHKeyPath(next.SSHKeyPath)
+	p.SSHKeyPath = persistedSSHKeyPath
 	p.Dropbear = next.Dropbear
 	p.MirrorMode = next.MirrorMode
 	p.MirrorPrefix = next.MirrorPrefix
@@ -1654,12 +1688,17 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		p.AutoCheckUpdate = &v
 	}
 	dir := s.profileDir
+	if dir != "" {
+		if err := saveProfileToDisk(dir, p, next.WebPassword); err != nil {
+			s.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("保存本机配置失败: %w", err))
+			return
+		}
+	}
+	s.cfg = next
 	s.profile = p
 	s.mu.Unlock()
 
-	if dir != "" {
-		_ = saveProfileToDisk(dir, p, next.WebPassword)
-	}
 	// Never echo the password back.
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": s.profileSnapshot()})
 }
@@ -2011,6 +2050,7 @@ func (s *server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 	}
+	s.enrichLANIPReachability(r.Context(), res)
 	s.setLastInspect(res)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": res, "reconnect": review})
 }

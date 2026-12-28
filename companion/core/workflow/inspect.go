@@ -40,6 +40,10 @@ type InspectResult struct {
 	Firmware          string              `json:"firmware"`
 	Hardware          string              `json:"hardware"`
 	Serial            string              `json:"-"`
+	LANIP             string              `json:"lan_ip,omitempty"`
+	DHCPServerEnabled *bool               `json:"dhcp_server_enabled,omitempty"`
+	LANIPMismatch     bool                `json:"lan_ip_mismatch,omitempty"`
+	LANIPReachable    bool                `json:"lan_ip_reachable,omitempty"`
 	WebOK             bool                `json:"web_ok"`
 	WebDetail         string              `json:"web_detail,omitempty"`
 	Ports             []PortState         `json:"ports"`
@@ -234,6 +238,13 @@ func Inspect(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*I
 			res.Firmware = w.info.Firmware
 			res.Hardware = w.info.Hardware
 			res.Serial = w.info.Serial
+			if w.info.LANIP != "" {
+				res.LANIP = w.info.LANIP
+			}
+			if w.info.DHCPServerEnabled != nil {
+				v := *w.info.DHCPServerEnabled
+				res.DHCPServerEnabled = &v
+			}
 			if autoProfile {
 				if matched, ok := ztecfg.ProfileByBoardOrModel(w.info.Model, ""); ok {
 					profile = matched
@@ -358,6 +369,7 @@ func Inspect(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*I
 	if !res.WebOK || (res.ZTEPlus.Installed && !res.ZTEPlus.ConsoleOpen) {
 		res.NetworkHints = detectNetworkHintsFunc(host)
 	}
+	evaluateLANIPMismatch(res)
 
 	Emit(emit, StepDone, TotalSteps, "检测完成", fmt.Sprintf("%d 条提示", len(res.Warnings)), LevelDone, 100)
 	return res, nil
@@ -528,6 +540,97 @@ func collectConfigBinFacts(xmlDoc []byte, profile ztecfg.DeviceProfile, res *Ins
 			recordThirdPartyPlugins(rows, res)
 		}
 	}
+	if res.LANIP == "" || res.DHCPServerEnabled == nil {
+		lanIP, dhcpOn := extractConfigBinLANInfo(xmlDoc)
+		if res.LANIP == "" && lanIP != "" {
+			res.LANIP = lanIP
+		}
+		if res.DHCPServerEnabled == nil && dhcpOn != nil {
+			res.DHCPServerEnabled = dhcpOn
+		}
+	}
+	evaluateLANIPMismatch(res)
+}
+
+func isPrivateRFC1918IPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil || v4.IsUnspecified() || v4.IsLoopback() || v4.IsMulticast() || v4.IsLinkLocalUnicast() {
+		return false
+	}
+	return v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168)
+}
+
+// extractConfigBinLANInfo reads the stock router's configured LAN (br0) IPv4
+// address from IPv4Address (Alias="LAN_IPADDR" or ViewName="DEV.IP.IF1.V4ADDR1")
+// and DHCP server state from DHCP4sPool row 0 as a fallback when the live Web
+// addr_manager_data tag was unavailable.
+func extractConfigBinLANInfo(xmlDoc []byte) (lanIP string, dhcpEnabled *bool) {
+	if tbl := extractXMLTable(xmlDoc, "IPv4Address"); tbl != "" {
+		for _, row := range switchRowRE.FindAllString(tbl, -1) {
+			fields := parseDMFields(row)
+			isLAN := strings.EqualFold(strings.TrimSpace(fields["Alias"]), "LAN_IPADDR") ||
+				strings.EqualFold(strings.TrimSpace(fields["ViewName"]), "DEV.IP.IF1.V4ADDR1")
+			if !isLAN {
+				continue
+			}
+			if ip := net.ParseIP(strings.TrimSpace(fields["IPAddress"])).To4(); ip != nil && isPrivateRFC1918IPv4(ip) {
+				lanIP = ip.String()
+				break
+			}
+		}
+	}
+	if tbl := extractXMLTable(xmlDoc, "DHCP4sPool"); tbl != "" {
+		for _, row := range switchRowRE.FindAllStringSubmatch(tbl, -1) {
+			if row[1] != "0" {
+				continue
+			}
+			fields := parseDMFields(row[0])
+			switch strings.TrimSpace(fields["Enable"]) {
+			case "1":
+				b := true
+				dhcpEnabled = &b
+			case "0":
+				b := false
+				dhcpEnabled = &b
+			}
+			break
+		}
+	}
+	return lanIP, dhcpEnabled
+}
+
+// evaluateLANIPMismatch flags the common double-router pitfall where a user
+// connects to a ZTE router in Router mode (LAN DHCP server enabled) via its
+// upstream WAN IP (e.g. assigned by a soft router) instead of its own br0 LAN
+// address. AP/Bridge mode (DHCP server disabled), explicit host:port tunnels,
+// and hosts where SSH (:22) is already reachable are excluded to prevent false
+// positives.
+func evaluateLANIPMismatch(res *InspectResult) {
+	if res == nil || !res.WebOK || res.SSH.Open {
+		return
+	}
+	if res.DHCPServerEnabled == nil || !*res.DHCPServerEnabled {
+		return
+	}
+	host := strings.TrimSpace(res.Host)
+	if host == "" || strings.Contains(host, ":") {
+		// Explicit host:port (for example, lab/SSH port forwarding) or IPv6.
+		return
+	}
+	hostIP := net.ParseIP(host).To4()
+	lanIP := net.ParseIP(strings.TrimSpace(res.LANIP)).To4()
+	if hostIP == nil || lanIP == nil || !isPrivateRFC1918IPv4(lanIP) || hostIP.Equal(lanIP) {
+		return
+	}
+	res.LANIPMismatch = true
+	warn := fmt.Sprintf("当前连接地址 %s 与路由器本机 LAN 地址 %s 不一致（疑似通过上级路由访问了中兴 WAN 口）；SSH 仅监听 LAN 地址，建议直连中兴 Wi-Fi 后改用 %s 操作",
+		hostIP.String(), lanIP.String(), lanIP.String())
+	for _, existing := range res.Warnings {
+		if strings.Contains(existing, "与路由器本机 LAN 地址") {
+			return
+		}
+	}
+	res.Warnings = append(res.Warnings, warn)
 }
 
 func thirdPartyPluginIDs(rows []PluginInfoRow) []string {

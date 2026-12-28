@@ -102,7 +102,7 @@ companion/
 
 ### 2.3 `core/mcpclient` 与路由器原生 MCP 协同
 
-- **协议对接**：直连路由器局域网 Streamable HTTP MCP 服务端 `/api/v1/mcp`（Bearer 令牌鉴权，覆盖 **32 个路由器工具** = 18 只读含原厂 Wi-Fi/FFE/CSP 遥测 + 6 标准写 + 6 默认锁定的 Level-3 原厂底层调优工具 + 2 默认锁定的原厂网页 `:80` 接口工具、3 个资源与运维提示词，完整遵循路由器 Web UI「管理 → AI 与 MCP」的分工具/分组开关）。
+- **协议对接**：直连路由器局域网 Streamable HTTP MCP 服务端 `/api/v1/mcp`（Bearer 令牌鉴权，覆盖 **33 个路由器工具** = 19 只读［含 `router_digest` 与原厂 Wi-Fi/FFE/CSP/进程/套接字/路由遥测］ + 6 标准写 + 6 默认锁定的 Level-3 原厂底层调优工具 + 2 默认锁定的原厂网页 `:80` 接口工具、3 个资源与运维提示词，完整遵循路由器 Web UI「管理 → AI 与 MCP」的分工具/分组开关）。
 - **凭据解析优先级**：CLI 参数（`--url` / `--token`）> 环境变量（`ZTEPLUS_URL` / `ZTEPLUS_AI_TOKEN`）> `<ProfileDir>/ai-profile.json`（原子写入且权限严格锁定 `0600`）> 默认端点 `http://192.168.5.1:9099/api/v1/mcp`。
 - **双模式复用**：
   - `zteplus-tool mcp` 仅转接到路由器。旧客户端提交本机操作时提示机主手动处理，包含旧操作的批量请求整体拒绝。
