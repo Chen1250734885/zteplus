@@ -141,13 +141,14 @@ type Device struct {
 	IsMeshNode     bool      `json:"is_mesh_node,omitempty"`
 	MeshName       string    `json:"mesh_name,omitempty"`
 	IPv6           string    `json:"ipv6,omitempty"`
+	IPv6Addrs      []string  `json:"ipv6_addrs,omitempty"`
 	UptimeSeconds  int64     `json:"uptime_seconds,omitempty"`
 	UUCoexist      bool      `json:"uu_coexist"`
 	SmartHome      bool      `json:"smart_home"`
 	Paused         bool      `json:"internet_paused"`
 	PauseUntil     int64     `json:"pause_until,omitempty"`
 	ConnCount      int       `json:"conn_count"`
-	RateSource     string    `json:"rate_source,omitempty"`
+	RateSource     string    `json:"rate_source,omitempty"` // "wifi" | "port" | "laninfo" | "" (empty = conntrack estimate)
 	RxBps          int64     `json:"rx_bps"`
 	TxBps          int64     `json:"tx_bps"`
 	Signal         int       `json:"signal_dbm,omitempty"`
@@ -207,6 +208,11 @@ type TrafficSample struct {
 	TxBps        int64           `json:"tx_bps"`
 	RxTotal      uint64          `json:"rx_bytes_total"`
 	TxTotal      uint64          `json:"tx_bytes_total"`
+	RxDelta      uint64          `json:"-"`
+	TxDelta      uint64          `json:"-"`
+	PrevDeltaTS  time.Time       `json:"-"`
+	PrevRxDelta  uint64          `json:"-"`
+	PrevTxDelta  uint64          `json:"-"`
 	MemTotal     uint64          `json:"mem_total_bytes"`
 	MemAvailable uint64          `json:"mem_available_bytes"`
 	CPUPercent   float64         `json:"cpu_percent"`

@@ -2993,3 +2993,365 @@ func TestUSBQuarantineStopsService(t *testing.T) {
 		})
 	}
 }
+
+func TestEjectUSBAccountsForFlashPluginUSBDataDirActionAndSeparatesEjecting(t *testing.T) {
+	usbMount := t.TempDir()
+	const volID = "34343434343434343434343434343434"
+	writeTestVolumeMarker(t, usbMount, volID)
+	usb := &mockUSBState{mountPoint: usbMount, volumeID: volID, execCapable: true, freeBytes: 256 << 20}
+
+	m, err := New(Options{
+		Root:            t.TempDir(),
+		Runtime:         t.TempDir(),
+		LANIP:           netip.MustParseAddr("127.0.0.1"),
+		USBActiveVolume: usb.active,
+		USBFree:         usb.free,
+		DisableCgroup:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = m.StopAll(context.Background())
+		_ = m.Close()
+	}()
+
+	flashPkg := packTestPluginWithFiles(t, rpkg.Manifest{
+		Format:   1,
+		ID:       "flash-usb-data",
+		Requires: &rpkg.Requirements{Storage: rpkg.StorageUSBPreferred},
+		Name:     "Flash USB Data",
+		Version:  "1.0.0",
+		Arch:     rpkg.ArchAny,
+		Kind:     rpkg.KindService,
+		Entry:    "bin/run.sh",
+		Actions:  []rpkg.ActionSpec{{ID: "hold", Label: "Hold", Command: "bin/hold.sh", Timeout: 5}},
+	}, map[string]string{
+		"bin/run.sh":  "#!/bin/sh\nexec sleep 30\n",
+		"bin/hold.sh": "#!/bin/sh\necho ok > \"$RPKG_USB_DATA_DIR/act.started\"\nsleep 0.4\necho done\n",
+	}, false)
+	if _, err := m.Install(t.Context(), bytes.NewReader(flashPkg), int64(len(flashPkg)), nil, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(t.Context(), "flash-usb-data"); err != nil {
+		t.Fatal(err)
+	}
+
+	actDone := make(chan error, 1)
+	go func() {
+		_, aerr := m.RunAction(context.Background(), "flash-usb-data", "hold")
+		actDone <- aerr
+	}()
+	startedFlag := filepath.Join(usbMount, "plugin-data", "flash-usb-data", "act.started")
+	waitForCondition(t, 2*time.Second, "flash-usb-data action started", func() bool {
+		_, serr := os.Stat(startedFlag)
+		return serr == nil
+	})
+
+	ejectDone := make(chan error, 1)
+	go func() {
+		shortCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+		ejectDone <- m.EjectUSB(shortCtx)
+	}()
+	waitForCondition(t, 100*time.Millisecond, "ejecting latched while waiting", func() bool {
+		return m.IsVolumeEjecting(volID)
+	})
+	if m.IsVolumeEjected(volID) {
+		t.Fatal("IsVolumeEjected must remain false while EjectUSB is still in progress")
+	}
+	if err := <-ejectDone; !errors.Is(err, ErrBusy) {
+		t.Fatalf("EjectUSB during flash USB-data action got %v, want ErrBusy", err)
+	}
+	if m.IsVolumeEjected(volID) || m.IsVolumeEjecting(volID) {
+		t.Fatal("failed EjectUSB must clear ejecting and leave volume not ejected")
+	}
+
+	// Ample timeout waits for active RPKG_USB_DATA_DIR action and completes eject cleanly.
+	if err := m.EjectUSB(context.Background()); err != nil {
+		t.Fatalf("EjectUSB wait: %v", err)
+	}
+	if aerr := <-actDone; aerr != nil {
+		t.Fatalf("flash-usb-data action failed: %v", aerr)
+	}
+	if !m.IsVolumeEjected(volID) {
+		t.Fatal("expected IsVolumeEjected true after completed EjectUSB")
+	}
+	// Round-4 P1 #16: once flash-usb-data's RPKG_USB_DATA_DIR is non-empty, EjectUSB
+	// stops it before returning so it cannot continue writing after eject.
+	if it, _ := findItem(t, m, "flash-usb-data"); it.Running || it.State != "usb_detached" {
+		t.Fatalf("expected flash-usb-data (non-empty RPKG_USB_DATA_DIR) stopped on EjectUSB, got %+v", it)
+	}
+}
+
+func TestRound4EjectStopsFlashPluginWritingUSBDataDir(t *testing.T) {
+	usbMount := t.TempDir()
+	const volID = "56565656565656565656565656565656"
+	writeTestVolumeMarker(t, usbMount, volID)
+	usb := &mockUSBState{mountPoint: usbMount, volumeID: volID, execCapable: true, freeBytes: 256 << 20}
+
+	m, err := New(Options{
+		Root:            t.TempDir(),
+		Runtime:         t.TempDir(),
+		LANIP:           netip.MustParseAddr("127.0.0.1"),
+		USBActiveVolume: usb.active,
+		USBFree:         usb.free,
+		DisableCgroup:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = m.StopAll(context.Background())
+		_ = m.Close()
+	}()
+
+	writerPkg := packTestPluginWithFiles(t, rpkg.Manifest{
+		Format:   1,
+		ID:       "flash-writer",
+		Requires: &rpkg.Requirements{Storage: rpkg.StorageUSBPreferred},
+		Name:     "Flash Writer",
+		Version:  "1.0.0",
+		Arch:     rpkg.ArchAny,
+		Kind:     rpkg.KindService,
+		Entry:    "bin/run.sh",
+	}, map[string]string{
+		"bin/run.sh": "#!/bin/sh\nwhile true; do\n  if [ -n \"$RPKG_USB_DATA_DIR\" ]; then\n    echo tick >> \"$RPKG_USB_DATA_DIR/out.log\"\n  fi\n  sleep 0.05\ndone\n",
+	}, false)
+	idlePkg := packTestPluginWithFiles(t, rpkg.Manifest{
+		Format:  1,
+		ID:      "flash-idle",
+		Name:    "Flash Idle",
+		Version: "1.0.0",
+		Arch:    rpkg.ArchAny,
+		Kind:    rpkg.KindService,
+		Entry:   "bin/run.sh",
+	}, map[string]string{
+		"bin/run.sh": "#!/bin/sh\nexec sleep 30\n",
+	}, false)
+	for _, b := range [][]byte{writerPkg, idlePkg} {
+		if _, err := m.Install(t.Context(), bytes.NewReader(b), int64(len(b)), nil, "", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Start(t.Context(), "flash-writer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(t.Context(), "flash-idle"); err != nil {
+		t.Fatal(err)
+	}
+
+	outLog := filepath.Join(usbMount, "plugin-data", "flash-writer", "out.log")
+	waitForCondition(t, 2*time.Second, "flash-writer out.log created", func() bool {
+		fi, serr := os.Stat(outLog)
+		return serr == nil && fi.Size() > 0
+	})
+
+	if err := m.EjectUSB(context.Background()); err != nil {
+		t.Fatalf("EjectUSB: %v", err)
+	}
+	fiAfter, err := os.Stat(outLog)
+	if err != nil {
+		t.Fatalf("stat out.log after eject: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	fiLater, err := os.Stat(outLog)
+	if err != nil {
+		t.Fatalf("stat out.log later: %v", err)
+	}
+	if fiLater.Size() != fiAfter.Size() {
+		t.Fatalf("flash-writer kept writing to RPKG_USB_DATA_DIR after EjectUSB: before=%d after=%d", fiAfter.Size(), fiLater.Size())
+	}
+	if it, _ := findItem(t, m, "flash-writer"); it.Running || it.State != "usb_detached" {
+		t.Fatalf("expected flash-writer stopped as usb_detached, got %+v", it)
+	}
+	if it, _ := findItem(t, m, "flash-idle"); !it.Running {
+		t.Fatalf("expected unrelated flash-idle kept running, got %+v", it)
+	}
+	idleDir := filepath.Join(usbMount, "plugin-data", "flash-idle")
+	if _, serr := os.Stat(idleDir); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("expected no RPKG_USB_DATA_DIR for flash-idle, got err=%v", serr)
+	}
+
+	// While the volume stays attached in ejected state, Tick must keep flash-writer stopped.
+	m.Tick(t.Context())
+	if it, _ := findItem(t, m, "flash-writer"); it.Running || it.State != "usb_detached" {
+		t.Fatalf("expected flash-writer to stay usb_detached while volume remains ejected, got %+v", it)
+	}
+
+	// Physical detach clears the eject latch and Tick recovers Autostart flash-writer
+	// cleanly out of usb_detached -> running without touching the old USB file.
+	usb.set("", "", false, 0)
+	m.Tick(t.Context())
+	waitForCondition(t, 2*time.Second, "flash-writer recovered to running after USB removal", func() bool {
+		it, ok := findItem(t, m, "flash-writer")
+		return ok && it.Running && it.State == "running"
+	})
+	fiPostDetach, err := os.Stat(outLog)
+	if err != nil {
+		t.Fatalf("stat out.log after detach: %v", err)
+	}
+	if fiPostDetach.Size() != fiAfter.Size() {
+		t.Fatalf("flash-writer wrote to detached USB out.log after recovery: before=%d after=%d", fiAfter.Size(), fiPostDetach.Size())
+	}
+}
+
+func TestEjectUSBDelayedWriter(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readOnly=%t", readOnly), func(t *testing.T) {
+			mount := t.TempDir()
+			const vol = "78787878787878787878787878787878"
+			writeTestVolumeMarker(t, mount, vol)
+			var ro, forced, unknown atomic.Bool
+			m, err := New(Options{
+				Root: t.TempDir(), Runtime: t.TempDir(), DisableCgroup: true,
+				LANIP:   netip.MustParseAddr("127.0.0.1"),
+				USBFree: func(string) (int64, error) { return 256 << 20, nil },
+				USBVolumeProbe: func(force bool) (string, string, bool, bool, bool, bool) {
+					if force {
+						forced.Store(true)
+					}
+					if unknown.Load() {
+						return "", "", false, false, false, false
+					}
+					return mount, vol, true, ro.Load(), true, true
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = m.StopAll(context.Background()); _ = m.Close() }()
+			for _, id := range []string{"flash-delayed", "flash-idle"} {
+				manifest := rpkg.Manifest{Format: 1, ID: id, Name: id, Version: "1.0.0", Arch: rpkg.ArchAny, Kind: rpkg.KindService, Entry: "bin/run.sh"}
+				if id == "flash-delayed" {
+					manifest.Requires = &rpkg.Requirements{Storage: rpkg.StorageUSBPreferred}
+				}
+				raw := packTestPluginWithFiles(t, manifest, map[string]string{"bin/run.sh": `#!/bin/sh
+echo "${RPKG_USB_DATA_DIR:-UNSET}" > "$RPKG_DATA_DIR/ready"
+while [ ! -f "$RPKG_DATA_DIR/trigger" ]; do sleep 0.02; done
+if [ -n "$RPKG_USB_DATA_DIR" ]; then
+  mkdir -p "$RPKG_USB_DATA_DIR"
+  echo late > "$RPKG_USB_DATA_DIR/late"
+fi
+echo done > "$RPKG_DATA_DIR/ack"
+exec sleep 30
+`}, false)
+				if _, err := m.Install(t.Context(), bytes.NewReader(raw), int64(len(raw)), nil, "", 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.Start(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				want := "UNSET"
+				if id == "flash-delayed" {
+					want = filepath.Join(mount, "plugin-data", id)
+				}
+				waitForCondition(t, 2*time.Second, id+" ready", func() bool {
+					b, err := os.ReadFile(filepath.Join(m.dataDir(id), "ready"))
+					return err == nil && strings.TrimSpace(string(b)) == want
+				})
+			}
+			dir := filepath.Join(mount, "plugin-data", "flash-delayed")
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("expected empty directory: %v %v", entries, err)
+			}
+			if _, err := os.Stat(filepath.Join(mount, "plugin-data", "flash-idle")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected idle directory: %v", err)
+			}
+			ro.Store(readOnly)
+			if err := m.EjectUSB(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !forced.Load() || !m.IsVolumeEjected(vol) {
+				t.Fatal("eject did not force discovery and latch the attached volume")
+			}
+			m.Tick(t.Context())
+			if !m.IsVolumeEjected(vol) {
+				t.Fatal("attached volume lost latch")
+			}
+			unknown.Store(true)
+			m.Tick(t.Context())
+			unknown.Store(false)
+			ro.Store(false)
+			m.Tick(t.Context())
+			if !m.IsVolumeEjected(vol) {
+				t.Fatal("writable transition lost latch")
+			}
+			if it, _ := findItem(t, m, "flash-delayed"); it.Running || it.State != "usb_detached" {
+				t.Fatalf("writer still active: %+v", it)
+			}
+			if it, _ := findItem(t, m, "flash-idle"); !it.Running {
+				t.Fatalf("idle service stopped: %+v", it)
+			}
+			for _, id := range []string{"flash-delayed", "flash-idle"} {
+				if err := os.WriteFile(filepath.Join(m.dataDir(id), "trigger"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForCondition(t, 2*time.Second, "idle service answered after eject", func() bool { _, err := os.Stat(filepath.Join(m.dataDir("flash-idle"), "ack")); return err == nil })
+			if _, err := os.Stat(filepath.Join(dir, "late")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("delayed write after eject: %v", err)
+			}
+		})
+	}
+}
+
+func TestUSBProbeLatchBeforeFirstTick(t *testing.T) {
+	const vol = "89898989898989898989898989898989"
+	mount := t.TempDir()
+	var present, unknown, latch atomic.Bool
+	m, err := New(Options{
+		Root: t.TempDir(), Runtime: t.TempDir(), DisableCgroup: true,
+		USBVolumeProbe: func(bool) (string, string, bool, bool, bool, bool) {
+			if !present.Load() || unknown.Load() {
+				return "", "", false, false, false, !unknown.Load()
+			}
+			return mount, vol, true, false, true, true
+		},
+		USBIsVolumeEjected: func(id string) bool { return id == vol && latch.Load() },
+		USBSetVolumeEjected: func(id string, b bool) {
+			if id == vol {
+				latch.Store(b)
+			}
+		},
+		USBClearEjected: func(keep string) {
+			if keep != vol {
+				latch.Store(false)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	present.Store(true)
+	if err := m.EjectUSB(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !latch.Load() {
+		t.Fatal("external latch not set")
+	}
+	present.Store(false)
+	m.Tick(t.Context())
+	present.Store(true)
+	if m.IsVolumeEjected(vol) {
+		t.Fatal("known detach before first observation left volume ejected")
+	}
+	m.Tick(t.Context())
+	if err := m.EjectUSB(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	unknown.Store(true)
+	m.Tick(t.Context())
+	if err := m.EjectUSB(t.Context()); err == nil {
+		t.Fatal("eject succeeded with unknown discovery")
+	}
+	if !m.IsVolumeEjected(vol) || m.observedUSBVolID != vol {
+		t.Fatal("discovery error dropped attachment or latch")
+	}
+	unknown.Store(false)
+	latch.Store(false) // Explicit app rebind clears the authoritative latch.
+	if m.IsVolumeEjected(vol) {
+		t.Fatal("local latch masked external rebind")
+	}
+}

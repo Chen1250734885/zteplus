@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,12 +48,18 @@ type hostEvent struct {
 }
 
 type hostBridgeConfig struct {
-	deliver         func(ctx context.Context, msg PluginNotifyMessage) error
-	devicesSnapshot func() any
-	networkSnapshot func() any
-	pluginsSnapshot func() any
-	onSummary       func(pluginID, token string, sum RuntimeSummary)
-	now             func() time.Time
+	deliver                func(ctx context.Context, msg PluginNotifyMessage) error
+	devicesSnapshot        func() any
+	networkSnapshot        func() any
+	pluginsSnapshot        func() any
+	trafficSummarySnapshot func() any
+	deviceTrafficSnapshot  func(days int, includeDaily bool) any
+	// dnsStatsSnapshot MUST supply privacy-safe aggregate statistics only,
+	// never raw browsing query logs.
+	dnsStatsSnapshot     func() any
+	systemHealthSnapshot func() any
+	onSummary            func(pluginID, token string, sum RuntimeSummary)
+	now                  func() time.Time
 }
 
 type notifyBridge struct {
@@ -95,6 +102,10 @@ func newNotifyBridge(cfg hostBridgeConfig) (*notifyBridge, error) {
 	mux.HandleFunc("/v1/devices", b.handleDevices)
 	mux.HandleFunc("/v1/network", b.handleNetwork)
 	mux.HandleFunc("/v1/plugins", b.handlePlugins)
+	mux.HandleFunc("/v1/traffic/summary", b.handleTrafficSummary)
+	mux.HandleFunc("/v1/traffic/devices", b.handleTrafficDevices)
+	mux.HandleFunc("/v1/dns/stats", b.handleDNSStats)
+	mux.HandleFunc("/v1/system/health", b.handleSystemHealth)
 	mux.HandleFunc("/v1/events", b.handleEvents)
 	mux.HandleFunc("/v1/summary", b.handleSummary)
 	b.srv = &http.Server{
@@ -410,6 +421,76 @@ func (b *notifyBridge) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeNotifyJSON(w, http.StatusOK, map[string]any{"ok": true, "plugins": plugins})
+}
+
+func (b *notifyBridge) handleTrafficSummary(w http.ResponseWriter, r *http.Request) {
+	if _, ok := b.requireScope(w, r, http.MethodGet, rpkg.ScopeTrafficRead); !ok {
+		return
+	}
+	var traffic any = map[string]any{}
+	if b.cfg.trafficSummarySnapshot != nil {
+		if snap := b.cfg.trafficSummarySnapshot(); snap != nil {
+			traffic = snap
+		}
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{"ok": true, "traffic": traffic})
+}
+
+func (b *notifyBridge) handleTrafficDevices(w http.ResponseWriter, r *http.Request) {
+	if _, ok := b.requireScope(w, r, http.MethodGet, rpkg.ScopeTrafficRead); !ok {
+		return
+	}
+	days := 7
+	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			days = n
+		}
+	}
+	if days < 1 {
+		days = 1
+	} else if days > 30 {
+		days = 30
+	}
+	includeDaily := false
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("daily"))) {
+	case "1", "true":
+		includeDaily = true
+	}
+	var report any = map[string]any{}
+	if b.cfg.deviceTrafficSnapshot != nil {
+		if snap := b.cfg.deviceTrafficSnapshot(days, includeDaily); snap != nil {
+			report = snap
+		}
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{"ok": true, "report": report})
+}
+
+// handleDNSStats exposes strictly privacy-safe DNS aggregate statistics only.
+// The host callback MUST never return raw browsing query logs or per-client domain histories.
+func (b *notifyBridge) handleDNSStats(w http.ResponseWriter, r *http.Request) {
+	if _, ok := b.requireScope(w, r, http.MethodGet, rpkg.ScopeDNSRead); !ok {
+		return
+	}
+	var dns any = map[string]any{}
+	if b.cfg.dnsStatsSnapshot != nil {
+		if snap := b.cfg.dnsStatsSnapshot(); snap != nil {
+			dns = snap
+		}
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{"ok": true, "dns": dns})
+}
+
+func (b *notifyBridge) handleSystemHealth(w http.ResponseWriter, r *http.Request) {
+	if _, ok := b.requireScope(w, r, http.MethodGet, rpkg.ScopeSystemRead); !ok {
+		return
+	}
+	var health any = map[string]any{}
+	if b.cfg.systemHealthSnapshot != nil {
+		if snap := b.cfg.systemHealthSnapshot(); snap != nil {
+			health = snap
+		}
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{"ok": true, "health": health})
 }
 
 func (b *notifyBridge) handleSummary(w http.ResponseWriter, r *http.Request) {

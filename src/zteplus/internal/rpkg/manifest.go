@@ -45,6 +45,9 @@ const (
 	ScopeEventsSub    = "events:sub"
 	ScopeSummaryWrite = "summary:write"
 	ScopePluginsRead  = "plugins:read"
+	ScopeTrafficRead  = "traffic:read"
+	ScopeDNSRead      = "dns:read"
+	ScopeSystemRead   = "system:read"
 
 	MaxPackage      = 32 << 20 // 32 MiB full host upload cap
 	MaxExpanded     = 64 << 20 // 64 MiB full host extracted cap
@@ -511,7 +514,7 @@ func (m *Manifest) NormalizeAndValidate() error {
 		for _, raw := range m.HostAPI {
 			sc := strings.ToLower(strings.TrimSpace(raw))
 			switch sc {
-			case ScopeNotify, ScopeDevicesRead, ScopeNetworkRead, ScopeEventsSub, ScopeSummaryWrite, ScopePluginsRead:
+			case ScopeNotify, ScopeDevicesRead, ScopeNetworkRead, ScopeEventsSub, ScopeSummaryWrite, ScopePluginsRead, ScopeTrafficRead, ScopeDNSRead, ScopeSystemRead:
 			default:
 				return fmt.Errorf("rpkg: unsupported host_api scope %q", raw)
 			}

@@ -99,6 +99,8 @@ type managedPlugin struct {
 	ports           activePorts
 	depDir          string
 	depBin          string
+	usbDataVolID    string
+	usbDataDir      string
 	entryXZDigest   string
 	startDone       chan bool
 	cancelStart     context.CancelFunc
@@ -130,24 +132,25 @@ type managedPlugin struct {
 
 // Manager supervises installed .rpkg plugins on disk and in memory.
 type Manager struct {
-	mu                 sync.Mutex
-	o                  Options
-	plugins            map[string]*managedPlugin
-	order              []string
-	quarantined        int
-	ejectedVolumes     map[string]bool
-	ejectingVolumes    map[string]bool
-	observedUSBVolID   string
-	pendingUSBCleanup  map[string][]string
-	activeActions      map[string]int
-	activeActionVols   map[string]int
-	actionWaitCh       chan struct{}
-	activeCacheDigests map[string]int
-	logStart           int
-	snapshot           atomic.Pointer[model.PluginSummary]
-	adminHosts         atomic.Pointer[[]string]
-	hostPlugins        atomic.Pointer[[]HostPluginSummary]
-	notify             *notifyBridge
+	mu                  sync.Mutex
+	o                   Options
+	plugins             map[string]*managedPlugin
+	order               []string
+	quarantined         int
+	ejectedVolumes      map[string]bool
+	ejectingVolumes     map[string]bool
+	observedUSBVolID    string
+	observedUSBWritable bool
+	pendingUSBCleanup   map[string][]string
+	activeActions       map[string]int
+	activeActionVols    map[string]int
+	actionWaitCh        chan struct{}
+	activeCacheDigests  map[string]int
+	logStart            int
+	snapshot            atomic.Pointer[model.PluginSummary]
+	adminHosts          atomic.Pointer[[]string]
+	hostPlugins         atomic.Pointer[[]HostPluginSummary]
+	notify              *notifyBridge
 }
 
 // New initializes a Manager rooted at opts.Root with ephemeral runtime under opts.Runtime.
@@ -193,11 +196,17 @@ func New(o Options) (*Manager, error) {
 		actionWaitCh:       make(chan struct{}),
 		activeCacheDigests: map[string]int{},
 	}
-	if o.Notify != nil || o.DevicesSnapshot != nil || o.NetworkSnapshot != nil || o.EnableHostBridge {
+	if o.Notify != nil || o.DevicesSnapshot != nil || o.NetworkSnapshot != nil ||
+		o.TrafficSummarySnapshot != nil || o.DeviceTrafficSnapshot != nil ||
+		o.DNSStatsSnapshot != nil || o.SystemHealthSnapshot != nil || o.EnableHostBridge {
 		nb, err := newNotifyBridge(hostBridgeConfig{
-			deliver:         o.Notify,
-			devicesSnapshot: o.DevicesSnapshot,
-			networkSnapshot: o.NetworkSnapshot,
+			deliver:                o.Notify,
+			devicesSnapshot:        o.DevicesSnapshot,
+			networkSnapshot:        o.NetworkSnapshot,
+			trafficSummarySnapshot: o.TrafficSummarySnapshot,
+			deviceTrafficSnapshot:  o.DeviceTrafficSnapshot,
+			dnsStatsSnapshot:       o.DNSStatsSnapshot,
+			systemHealthSnapshot:   o.SystemHealthSnapshot,
 			pluginsSnapshot: func() any {
 				if m.mu.TryLock() {
 					defer m.mu.Unlock()
@@ -231,10 +240,9 @@ func New(o Options) (*Manager, error) {
 		_ = m.Close()
 		return nil, err
 	}
-	if o.USBActiveVolume != nil {
-		if mnt, vid, _ := o.USBActiveVolume(); strings.TrimSpace(mnt) != "" && strings.TrimSpace(vid) != "" {
-			m.observedUSBVolID = strings.TrimSpace(vid)
-		}
+	if mnt, vid, _, ro, present, known := m.probeUSBVolumeLocked(false); known && present && vid != "" {
+		m.observedUSBVolID = vid
+		m.observedUSBWritable = !ro && mnt != ""
 	}
 	m.publishLocked()
 	return m, nil
@@ -288,20 +296,57 @@ func (m *Manager) usbPluginRoot(mountPoint, id string) string {
 	return filepath.Join(filepath.Clean(mountPoint), ".zteplus", "plugins", id)
 }
 
-func (m *Manager) usbActiveForLocked(rec *pluginRecord) (mountPoint, volID string, execCapable, ok bool) {
-	if m.o.USBActiveVolume == nil {
-		return "", "", false, false
+func (m *Manager) prepareUSBDataDirLocked(rec *pluginRecord) string {
+	dir, _ := m.prepareUSBDataDirWithVolumeLocked(rec)
+	return dir
+}
+
+func wantsUSBDataDir(rec *pluginRecord) bool {
+	if rec == nil {
+		return false
 	}
-	mnt, vid, execCap := m.o.USBActiveVolume()
-	mnt = strings.TrimSpace(mnt)
-	vid = strings.TrimSpace(vid)
-	if mnt == "" {
+	req := rec.Manifest.Requires
+	return isUSBRecord(rec) || rec.Manifest.Kind == rpkg.KindTask ||
+		(req != nil && (req.Storage == rpkg.StorageUSBPreferred || req.Storage == rpkg.StorageUSBRequired))
+}
+
+func (m *Manager) prepareUSBDataDirWithVolumeLocked(rec *pluginRecord) (string, string) {
+	if !wantsUSBDataDir(rec) || !rpkg.ValidID(rec.ID) {
+		return "", ""
+	}
+	var mnt, vid string
+	var ok bool
+	if isUSBRecord(rec) {
+		mnt, vid, _, ok = m.usbActiveForLocked(rec)
+	} else {
+		mnt, vid, _, ok = m.currentUSBVolumeLocked()
+	}
+	if !ok || vid == "" || m.isVolumeEjectedLocked(vid) || m.isVolumeEjectingLocked(vid) {
+		return "", ""
+	}
+	if m.o.USBFree == nil {
+		return "", ""
+	}
+	free, err := m.o.USBFree(mnt)
+	if err != nil || free <= USBFloorBytes {
+		return "", ""
+	}
+	dir, err := prepareUSBDataDir(mnt, vid, rec.ID)
+	if err != nil {
+		return "", ""
+	}
+	return dir, vid
+}
+
+func (m *Manager) usbActiveForLocked(rec *pluginRecord) (mountPoint, volID string, execCapable, ok bool) {
+	mnt, vid, execCap, ok := m.currentUSBVolumeLocked()
+	if !ok {
 		return "", "", false, false
 	}
 	if rec != nil && rec.USBVolumeID != "" && vid != rec.USBVolumeID {
 		return "", "", false, false
 	}
-	return filepath.Clean(mnt), vid, execCap, true
+	return mnt, vid, execCap, true
 }
 
 func (m *Manager) heavyRootForLocked(rec *pluginRecord) (string, bool) {
@@ -364,17 +409,33 @@ func (m *Manager) pluginDirsLocked(rec *pluginRecord) pluginRuntimeDirs {
 	}
 }
 
+// Only a known observation can distinguish a detach from a discovery failure.
+func (m *Manager) probeUSBVolumeLocked(force bool) (mountPoint, volID string, execCapable, readOnly, present, known bool) {
+	if m.o.USBVolumeProbe != nil {
+		mountPoint, volID, execCapable, readOnly, present, known = m.o.USBVolumeProbe(force)
+		mountPoint = strings.TrimSpace(mountPoint)
+		if mountPoint != "" {
+			mountPoint = filepath.Clean(mountPoint)
+		}
+		volID = strings.TrimSpace(volID)
+		return
+	}
+	if m.o.USBActiveVolume != nil {
+		mnt, vid, execCap := m.o.USBActiveVolume()
+		mnt, vid = strings.TrimSpace(mnt), strings.TrimSpace(vid)
+		if mnt != "" && vid != "" {
+			return filepath.Clean(mnt), vid, execCap, false, true, true
+		}
+	}
+	return "", "", false, false, false, true
+}
+
 func (m *Manager) currentUSBVolumeLocked() (mountPoint, volID string, execCapable, ok bool) {
-	if m.o.USBActiveVolume == nil {
+	mnt, vid, execCap, ro, present, known := m.probeUSBVolumeLocked(false)
+	if !known || !present || ro || mnt == "" || vid == "" {
 		return "", "", false, false
 	}
-	mnt, vid, execCap := m.o.USBActiveVolume()
-	mnt = strings.TrimSpace(mnt)
-	vid = strings.TrimSpace(vid)
-	if mnt == "" || vid == "" {
-		return "", "", false, false
-	}
-	return filepath.Clean(mnt), vid, execCap, true
+	return mnt, vid, execCap, true
 }
 
 func (m *Manager) isUSBVolumeMountedLocked(volID string) bool {
@@ -400,14 +461,24 @@ func (m *Manager) dependentUSBVolumeLocked(p *managedPlugin) string {
 	return ""
 }
 
-// IsVolumeEjected reports whether volID is currently ejecting or latched as ejected.
+// IsVolumeEjected reports whether volID has completed eject and is latched as ejected.
 func (m *Manager) IsVolumeEjected(volID string) bool {
 	if volID == "" {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.ejectedVolumes[volID] || m.ejectingVolumes[volID]
+	return m.isVolumeEjectedLocked(volID)
+}
+
+// IsVolumeEjecting reports whether an eject operation for volID is currently in progress.
+func (m *Manager) IsVolumeEjecting(volID string) bool {
+	if volID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ejectingVolumes[volID]
 }
 
 func (m *Manager) pluginActiveDepUsesUSBVolumeLocked(p *managedPlugin, volID, mountPoint string) bool {
@@ -445,7 +516,43 @@ func (m *Manager) pluginActiveDepUsesUSBVolumeLocked(p *managedPlugin, volID, mo
 }
 
 func (m *Manager) isVolumeEjectedLocked(volID string) bool {
-	return volID != "" && m.ejectedVolumes[volID]
+	if volID == "" {
+		return false
+	}
+	if m.o.USBIsVolumeEjected != nil {
+		return m.o.USBIsVolumeEjected(volID)
+	}
+	return m.ejectedVolumes[volID]
+}
+
+func (m *Manager) setVolumeEjectedLocked(volID string, ejected bool) {
+	if volID == "" {
+		return
+	}
+	if ejected {
+		m.ejectedVolumes[volID] = true
+	} else {
+		delete(m.ejectedVolumes, volID)
+	}
+	if m.o.USBSetVolumeEjected != nil {
+		m.o.USBSetVolumeEjected(volID, ejected)
+	}
+}
+
+func (m *Manager) clearEjectedExceptLocked(keepVolID string) {
+	for id := range m.ejectedVolumes {
+		if id != keepVolID {
+			delete(m.ejectedVolumes, id)
+		}
+	}
+	if m.o.USBClearEjected != nil {
+		m.o.USBClearEjected(keepVolID)
+	}
+}
+
+func (m *Manager) canRecoverFlashLocked() bool {
+	_, vid, _, _, present, known := m.probeUSBVolumeLocked(false)
+	return known && (!present || (!m.isVolumeEjectedLocked(vid) && !m.isVolumeEjectingLocked(vid)))
 }
 
 func (m *Manager) isVolumeEjectingLocked(volID string) bool {
@@ -2716,7 +2823,7 @@ func (m *Manager) Start(ctx context.Context, id string) (Item, error) {
 	}
 	p.crashes = nil
 	p.retryAt = time.Time{}
-	delete(m.ejectedVolumes, depVolID)
+	m.setVolumeEjectedLocked(depVolID, false)
 	err := m.startLocked(ctx, p)
 	if err == nil && p.rec.Manifest.Kind != rpkg.KindPage && !p.rec.Autostart {
 		p.rec.Autostart = true
@@ -2860,6 +2967,8 @@ func (m *Manager) startLocked(ctx context.Context, p *managedPlugin) error {
 		notifyToken = m.notify.issue(p.rec.ID, p.rec.Manifest.Name, p.rec.Manifest.HostAPI)
 		p.notifyToken = notifyToken
 	}
+	usbDataDir, usbDataVolID := m.prepareUSBDataDirWithVolumeLocked(p.rec)
+	dirs.usbDataDir = usbDataDir
 	vars := m.pluginVarsWithDirs(p.rec.Manifest, notifyToken, ap, depDir, depBin, dirs)
 	targets := pluginListeners(p.rec.Manifest, vars["RPKG_LAN_IP"], ap)
 	for _, target := range targets {
@@ -2884,6 +2993,7 @@ func (m *Manager) startLocked(ctx context.Context, p *managedPlugin) error {
 	}
 	p.gen++
 	p.proc, p.ports, p.depDir, p.depBin = rp, ap, depDir, depBin
+	p.usbDataDir, p.usbDataVolID = usbDataDir, usbDataVolID
 	p.healthFails, p.healthState, p.healthProbing = 0, "", false
 	p.runtimeSummary = nil
 	p.state, p.lastErr, p.etag = "starting", "", newNonce()
@@ -3235,6 +3345,8 @@ func (m *Manager) stopLocked(ctx context.Context, p *managedPlugin) error {
 	p.ports = activePorts{}
 	p.depDir = ""
 	p.depBin = ""
+	p.usbDataDir = ""
+	p.usbDataVolID = ""
 	if depBin != "" {
 		m.pruneExecCacheLocked()
 	}
@@ -3280,7 +3392,7 @@ func (m *Manager) Restart(ctx context.Context, id string) (Item, error) {
 	}
 	p.crashes = nil
 	p.retryAt = time.Time{}
-	delete(m.ejectedVolumes, depVolID)
+	m.setVolumeEjectedLocked(depVolID, false)
 	err := m.startLocked(ctx, p)
 	m.publishLocked()
 	return m.itemLocked(p), err
@@ -3638,8 +3750,12 @@ func (m *Manager) Autostart(ctx context.Context) {
 // ErrBusy if ctx expires first).
 func (m *Manager) EjectUSB(ctx context.Context) error {
 	m.mu.Lock()
-	curMnt, volID, _, hasActiveVol := m.currentUSBVolumeLocked()
-	if hasActiveVol && volID != "" {
+	curMnt, volID, _, _, hasAttachedVol, known := m.probeUSBVolumeLocked(true)
+	if !known || (hasAttachedVol && volID == "") {
+		m.mu.Unlock()
+		return ErrUSBUnavailable
+	}
+	if hasAttachedVol {
 		m.ejectingVolumes[volID] = true
 		waitCtx := ctx
 		var cancel context.CancelFunc
@@ -3674,16 +3790,16 @@ func (m *Manager) EjectUSB(ctx context.Context) error {
 			continue
 		}
 		depVol := m.dependentUSBVolumeLocked(p)
-		if hasActiveVol && depVol != volID {
-			if !isUSBRecord(p.rec) && m.pluginActiveDepUsesUSBVolumeLocked(p, volID, curMnt) {
+		if !isUSBRecord(p.rec) {
+			hardDep := depVol != "" && (!hasAttachedVol || depVol == volID)
+			// An injected path remains usable even when the plugin has yet to write its first file.
+			dataDep := hasAttachedVol && p.usbDataVolID == volID && p.usbDataDir != ""
+			if hardDep || dataDep || (hasAttachedVol && m.pluginActiveDepUsesUSBVolumeLocked(p, volID, curMnt)) {
 				dependents = append(dependents, p)
 			}
 			continue
 		}
-		if !isUSBRecord(p.rec) {
-			if depVol != "" || (hasActiveVol && m.pluginActiveDepUsesUSBVolumeLocked(p, volID, curMnt)) {
-				dependents = append(dependents, p)
-			}
+		if hasAttachedVol && depVol != volID {
 			continue
 		}
 		residents = append(residents, p)
@@ -3725,7 +3841,7 @@ func (m *Manager) EjectUSB(ctx context.Context) error {
 				cancel()
 			}
 			if timedOut {
-				if hasActiveVol && volID != "" {
+				if hasAttachedVol {
 					delete(m.ejectingVolumes, volID)
 				}
 				m.publishLocked()
@@ -3757,9 +3873,9 @@ func (m *Manager) EjectUSB(ctx context.Context) error {
 			}
 		}
 	}
-	if hasActiveVol && volID != "" {
+	if hasAttachedVol {
 		// H6: volume-level latch covers ALL plugins on this volume (running, stopped, idle scheduled, waiting_usb, dependents).
-		m.ejectedVolumes[volID] = true
+		m.setVolumeEjectedLocked(volID, true)
 		delete(m.ejectingVolumes, volID)
 	}
 	m.publishLocked()
@@ -3774,41 +3890,42 @@ type pendingHostEvent struct {
 }
 
 func (m *Manager) syncUSBStateLocked() (events []pendingHostEvent, changed bool) {
-	curMnt, curVolID, curExec, curOK := m.currentUSBVolumeLocked()
-	if !curOK {
-		curVolID = ""
-		curMnt = ""
-		curExec = false
+	curMnt, curVolID, curExec, curRO, curPresent, curKnown := m.probeUSBVolumeLocked(false)
+	if !curKnown {
+		return nil, false
 	}
+	physVolID := ""
+	if curPresent {
+		physVolID = curVolID
+	}
+	m.clearEjectedExceptLocked(physVolID)
+	curOK := curPresent && !curRO && curVolID != "" && curMnt != ""
 	prevVolID := m.observedUSBVolID
-	if curVolID != prevVolID {
-		if prevVolID != "" {
-			// H6: clear volume eject latch ONLY when volume is genuinely observed absent.
-			delete(m.ejectedVolumes, prevVolID)
-			events = append(events, pendingHostEvent{
-				kind:    "usb_detached",
-				payload: map[string]any{"volume_id": prevVolID},
-			})
-		}
-		if curVolID != "" {
-			events = append(events, pendingHostEvent{
-				kind: "usb_mounted",
-				payload: map[string]any{
-					"volume_id":    curVolID,
-					"mount_point":  curMnt,
-					"exec_capable": curExec,
-				},
-			})
-		}
-		m.observedUSBVolID = curVolID
-		changed = true
+	becameWritable := curOK && (physVolID != prevVolID || !m.observedUSBWritable)
+	if physVolID != prevVolID && prevVolID != "" {
+		events = append(events, pendingHostEvent{
+			kind:    "usb_detached",
+			payload: map[string]any{"volume_id": prevVolID},
+		})
 	}
+	if becameWritable {
+		events = append(events, pendingHostEvent{
+			kind: "usb_mounted",
+			payload: map[string]any{
+				"volume_id":    curVolID,
+				"mount_point":  curMnt,
+				"exec_capable": curExec,
+			},
+		})
+	}
+	changed = physVolID != prevVolID || curOK != m.observedUSBWritable
+	m.observedUSBVolID, m.observedUSBWritable = physVolID, curOK
 	if curOK && !m.isVolumeEjectingLocked(curVolID) && !m.isVolumeEjectedLocked(curVolID) {
 		if m.flushPendingUSBCleanupLocked(curMnt, curVolID) {
 			changed = true
 		}
 		// M19 + H4: on volume reattach, verify & refresh schema for ALL plugins bound to this volume (including stopped ones).
-		if curVolID != prevVolID {
+		if becameWritable {
 			for _, id := range m.order {
 				p := m.plugins[id]
 				if p == nil || !isUSBRecord(p.rec) || p.rec.USBVolumeID != curVolID {
@@ -3848,12 +3965,11 @@ func (m *Manager) Tick(ctx context.Context) {
 		}
 		depVolID := m.dependentUSBVolumeLocked(p)
 		if isUSBRecord(p.rec) || depVolID != "" {
-			var usbOK bool
-			if isUSBRecord(p.rec) {
-				_, _, _, usbOK = m.usbActiveForLocked(p.rec)
-			} else {
-				usbOK = m.isUSBVolumeMountedLocked(depVolID)
+			mnt, vid, _, ro, present, known := m.probeUSBVolumeLocked(false)
+			if !known {
+				continue
 			}
+			usbOK := present && !ro && mnt != "" && vid != "" && vid == depVolID
 			if !usbOK {
 				if p.proc != nil || p.startDone != nil || p.state == "running" || p.state == "starting" || p.state == "backoff" {
 					_ = m.stopLocked(ctx, p)
@@ -3925,6 +4041,51 @@ func (m *Manager) Tick(ctx context.Context) {
 				}(id, p, depVolID)
 				continue
 			}
+		}
+		if p.state == "usb_detached" && !isUSBRecord(p.rec) && depVolID == "" {
+			if !m.canRecoverFlashLocked() {
+				continue
+			}
+			if !p.rec.Autostart {
+				p.state = "stopped"
+				p.lastErr = ""
+				p.etag = newNonce()
+				changed = true
+				continue
+			}
+			if p.rec.Manifest.Kind == rpkg.KindPage {
+				p.state = "running"
+				p.lastErr = ""
+				p.etag = newNonce()
+				changed = true
+				continue
+			}
+			if p.rec.Manifest.Kind == rpkg.KindTask && p.rec.Manifest.Schedule != "" {
+				if sched, err := rpkg.ParseSchedule(p.rec.Manifest.Schedule); err == nil {
+					p.nextRunAt = sched.Next(now)
+				}
+				p.state = "stopped"
+				p.lastErr = ""
+				p.etag = newNonce()
+				changed = true
+				continue
+			}
+			if p.usbStarting || p.startDone != nil || p.proc != nil {
+				continue
+			}
+			p.usbStarting = true
+			changed = true
+			go func(plugID string, target *managedPlugin) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				target.usbStarting = false
+				if m.plugins[plugID] != target || !target.rec.Autostart || !m.canRecoverFlashLocked() || target.state != "usb_detached" || ctx.Err() != nil || m.guardErr() != nil {
+					return
+				}
+				_ = m.startLocked(ctx, target)
+				m.publishLocked()
+			}(id, p)
+			continue
 		}
 		if p.rec.Manifest.Kind == rpkg.KindPage {
 			continue
@@ -4435,7 +4596,13 @@ func (m *Manager) RunAction(ctx context.Context, id, actionID string) (ActionRes
 		}
 		m.pinCacheDigestLocked(cacheDigest)
 	}
-	// H7: track in-flight action against the plugin and its resolved USB volume.
+	var usbDataVolID string
+	dirs.usbDataDir, usbDataVolID = m.prepareUSBDataDirWithVolumeLocked(p.rec)
+	if actionVolID == "" && usbDataVolID != "" {
+		actionVolID = usbDataVolID
+	}
+	// H7: track in-flight action against the plugin and its resolved USB volume
+	// (including any active RPKG_USB_DATA_DIR bound by a flash plugin).
 	m.activeActions[id]++
 	if actionVolID != "" {
 		m.activeActionVols[actionVolID]++

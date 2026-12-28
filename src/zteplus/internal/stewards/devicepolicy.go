@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type DeviceRegistry struct {
 	now        func() time.Time
 	overrides  map[string]config.DeviceOverride
 	devices    map[string]*model.Device
+	stockIPv6  map[string]string
 }
 
 // NewDeviceRegistry creates a registry.  Paths may be empty to disable a source.
@@ -310,10 +312,15 @@ func (r *DeviceRegistry) mergeLocked(mac string, arp model.Device, meta dhcpInfo
 	}
 }
 
+func cloneDevice(d model.Device) model.Device {
+	d.IPv6Addrs = slices.Clone(d.IPv6Addrs)
+	return d
+}
+
 func (r *DeviceRegistry) listLocked() []model.Device {
 	out := make([]model.Device, 0, len(r.devices))
 	for _, d := range r.devices {
-		out = append(out, *d)
+		out = append(out, cloneDevice(*d))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Online != out[j].Online {
@@ -343,7 +350,7 @@ func (r *DeviceRegistry) Get(mac string) (model.Device, bool) {
 	if !ok {
 		return model.Device{}, false
 	}
-	return *d, true
+	return cloneDevice(*d), true
 }
 
 // Update writes a policy override and returns the new state.  The caller
@@ -370,7 +377,7 @@ func (r *DeviceRegistry) Update(mac string, patch config.DeviceOverride) (config
 	dev.Known = patch.Known
 	dev.UUCoexist = patch.UUCoexist
 	dev.SmartHome, dev.Paused = patch.SmartHome, patch.Paused
-	out := *dev
+	out := cloneDevice(*dev)
 	r.mu.Unlock()
 	return patch, out, nil
 }
@@ -473,6 +480,59 @@ func isWirelessDeviceIface(iface string) bool {
 	return false
 }
 
+// SetStockIPv6 records stock LaninfoDev IPv6 addresses separately from neighbor-
+// derived IPv6Addrs so rotated neighbor addresses clear cleanly without
+// lingering in d.IPv6. Passing nil preserves existing stock IPv6 entries.
+func (r *DeviceRegistry) SetStockIPv6(stock map[string]string) {
+	if stock == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[string]string, len(stock))
+	for mac, raw := range stock {
+		norm, err := util.NormalizeMAC(mac)
+		if err != nil {
+			continue
+		}
+		if c, ok := canonicalGlobalOrULAIPv6(raw); ok {
+			next[norm] = c
+		}
+	}
+	r.stockIPv6 = next
+}
+
+// SetIPv6Neighbors replaces each device's IPv6Addrs from a successful
+// ParseIPv6Neigh snapshot. Passing nil preserves existing addresses so transient
+// command failures do not wipe known neighbor mappings.
+func (r *DeviceRegistry) SetIPv6Neighbors(neigh map[string][]string) {
+	if neigh == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for mac, d := range r.devices {
+		if d.Internal {
+			continue
+		}
+		stock := r.stockIPv6[mac]
+		if addrs := neigh[mac]; len(addrs) > 0 {
+			merged := mergeUniqueIPv6(addrs)
+			d.IPv6Addrs = merged
+			if stock != "" {
+				d.IPv6 = stock
+			} else if len(merged) > 0 {
+				d.IPv6 = merged[0]
+			} else {
+				d.IPv6 = ""
+			}
+		} else {
+			d.IPv6Addrs = nil
+			d.IPv6 = stock
+		}
+	}
+}
+
 // SetTraffic applies net-monitor estimates to the device snapshot.
 func (r *DeviceRegistry) SetTraffic(devices []model.Device) {
 	r.mu.Lock()
@@ -482,6 +542,12 @@ func (r *DeviceRegistry) SetTraffic(devices []model.Device) {
 			if e.Interface != "" && (d.Interface == "" || d.Interface == "br0" || d.Interface == "br-lan" || strings.HasPrefix(d.Interface, "br-") || isWirelessDeviceIface(e.Interface)) {
 				d.Interface = e.Interface
 			}
+			if e.IPv6 != "" {
+				d.IPv6 = e.IPv6
+			}
+			if len(e.IPv6Addrs) > 0 {
+				d.IPv6Addrs = mergeUniqueIPv6(e.IPv6Addrs)
+			}
 			d.ConnCount = e.ConnCount
 			d.RateSource, d.RxBps, d.TxBps = e.RateSource, e.RxBps, e.TxBps
 			d.Signal, d.LinkMbps, d.WiFiMode = e.Signal, e.LinkMbps, e.WiFiMode
@@ -489,6 +555,142 @@ func (r *DeviceRegistry) SetTraffic(devices []model.Device) {
 			d.TxBpsEst = e.TxBpsEst
 			d.RxBytesEst = e.RxBytesEst
 			d.TxBytesEst = e.TxBytesEst
+		}
+	}
+}
+
+func canonicalGlobalOrULAIPv6(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.IndexByte(s, ':') < 0 {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" {
+		return "", false
+	}
+	if addr.Is4() || addr.Is4In6() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsLoopback() || addr.IsUnspecified() {
+		return "", false
+	}
+	return addr.String(), true
+}
+
+func mergeUniqueIPv6(existing []string, extra ...string) []string {
+	if len(existing) == 0 && len(extra) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(existing)+len(extra))
+	out := make([]string, 0, len(existing)+len(extra))
+	add := func(raw string) {
+		c, ok := canonicalGlobalOrULAIPv6(raw)
+		if !ok {
+			return
+		}
+		if _, dup := seen[c]; dup {
+			return
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	for _, s := range existing {
+		add(s)
+	}
+	for _, s := range extra {
+		add(s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseIPv6Neigh parses `ip -6 neigh` output into deduplicated, sorted global
+// unicast and ULA IPv6 addresses per normalized unicast MAC. Link-local (fe80::),
+// multicast, loopback, unspecified, IPv4-mapped, FAILED, and INCOMPLETE rows
+// are skipped. Returns nil when no usable entries are found.
+func ParseIPv6Neigh(raw []byte) map[string][]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	grouped := make(map[string]map[string]struct{})
+	sc := bufio.NewScanner(strings.NewReader(string(raw)))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 4 {
+			continue
+		}
+		state := strings.ToUpper(f[len(f)-1])
+		if state == "FAILED" || state == "INCOMPLETE" {
+			continue
+		}
+		ip, ok := canonicalGlobalOrULAIPv6(f[0])
+		if !ok {
+			continue
+		}
+		macRaw := ""
+		for i := 1; i+1 < len(f); i++ {
+			if strings.EqualFold(f[i], "lladdr") {
+				macRaw = f[i+1]
+				break
+			}
+		}
+		if macRaw == "" {
+			continue
+		}
+		mac, err := util.NormalizeMAC(macRaw)
+		if err != nil {
+			continue
+		}
+		set := grouped[mac]
+		if set == nil {
+			set = make(map[string]struct{}, 2)
+			grouped[mac] = set
+		}
+		set[ip] = struct{}{}
+	}
+	if len(grouped) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(grouped))
+	for mac, set := range grouped {
+		addrs := make([]string, 0, len(set))
+		for ip := range set {
+			addrs = append(addrs, ip)
+		}
+		sort.Strings(addrs)
+		out[mac] = addrs
+	}
+	return out
+}
+
+// ApplyIPv6Neighbors merges parsed `ip -6 neigh` global/ULA addresses into
+// devices in place, deduplicating and sorting per device. Primary IPv6 is only
+// filled when currently empty.
+func ApplyIPv6Neighbors(devices []model.Device, neigh map[string][]string) {
+	if len(devices) == 0 || len(neigh) == 0 {
+		return
+	}
+	for i := range devices {
+		d := &devices[i]
+		if d.Internal {
+			continue
+		}
+		mac := d.MAC
+		if norm, err := util.NormalizeMAC(mac); err == nil {
+			mac = norm
+		}
+		addrs := neigh[mac]
+		if len(addrs) == 0 {
+			continue
+		}
+		merged := mergeUniqueIPv6(d.IPv6Addrs, append([]string{d.IPv6}, addrs...)...)
+		if len(merged) == 0 {
+			continue
+		}
+		d.IPv6Addrs = merged
+		if d.IPv6 == "" {
+			d.IPv6 = merged[0]
 		}
 	}
 }
@@ -527,6 +729,9 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 			}
 			if meta.IPv6 != "" {
 				d.IPv6 = meta.IPv6
+				if len(d.IPv6Addrs) > 0 {
+					d.IPv6Addrs = mergeUniqueIPv6(d.IPv6Addrs, meta.IPv6)
+				}
 			}
 			if d.Online && !staleWiredConflict {
 				if meta.UptimeSeconds > 0 {

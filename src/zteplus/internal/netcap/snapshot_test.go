@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeCmdRunner struct {
@@ -425,5 +426,108 @@ func TestScrubSecretsRedactsJSONHATokensAndQueryParams(t *testing.T) {
 	}
 	if !strings.Contains(got, "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] markers in %q", got)
+	}
+}
+
+func TestScrubSecretsRedactsAuthCookiesPPPoEWiFiSSHAndFingerprints(t *testing.T) {
+	raw := strings.Join([]string{
+		"Authorization: Basic dXNlcjpzeW50aC1iYXNpYy0xMTE=",
+		"authorization=synth-raw-auth-222",
+		"Cookie: sid=synth-cookie-333; theme=dark",
+		"Set-Cookie: session=synth-setcookie-444; HttpOnly",
+		"pppoe_password=synth-pppoe-555 wifi_key=synth-wifi-666 wpa_passphrase=\"synth wifi phrase 777\" psk=synth-psk-888",
+		"accepted key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticEd25519Key999 operator@local",
+		"loaded ssh-rsa AAAAB3NzaC1yc2EAAAADAQABSyntheticRSAKey000 admin@local",
+		"loaded ecdsa-sha2-nistp256 AAAAE2VjZHNhSyntheticECDSAKey111 host",
+		"dropbear fingerprint sha1!! 01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67",
+		"openssh fingerprint SHA256:SyntheticSHA256FingerprintValue1234567890",
+	}, "\n")
+
+	got := ScrubSecrets(raw)
+	for _, secret := range []string{
+		"dXNlcjpzeW50aC1iYXNpYy0xMTE=",
+		"synth-raw-auth-222",
+		"synth-cookie-333",
+		"synth-setcookie-444",
+		"synth-pppoe-555",
+		"synth-wifi-666",
+		"synth wifi phrase 777",
+		"synth-psk-888",
+		"AAAAC3NzaC1lZDI1NTE5AAAAISyntheticEd25519Key999",
+		"AAAAB3NzaC1yc2EAAAADAQABSyntheticRSAKey000",
+		"AAAAE2VjZHNhSyntheticECDSAKey111",
+		"01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67",
+		"SyntheticSHA256FingerprintValue1234567890",
+	} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("ScrubSecrets leaked %q in:\n%s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "Authorization: Basic [REDACTED]") {
+		t.Fatalf("expected Authorization scheme preserved:\n%s", got)
+	}
+	if !strings.Contains(got, "ssh-ed25519 [REDACTED]") || !strings.Contains(got, "sha1!! [REDACTED]") {
+		t.Fatalf("expected SSH/dropbear redaction markers:\n%s", got)
+	}
+}
+
+func TestTailLogsLevelAndSinceMinutesAndScrubBeforeContains(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 28, 20, 0, 0, 0, time.UTC)
+	lines := []string{
+		"2026-12-28T19:00:00Z WARN old timeout should be excluded",
+		"2026-12-28T19:50:00Z INFO override config applied",
+		"2026-12-28T19:55:00Z WARN upstream refused password=synth-secret-oracle",
+		"2026/12/28 19:56:00 ERR link down",
+		"un-timestamped panic: kernel fault",
+		"2026/12/28 19:58:00 INFO healthy heartbeat",
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "daemon.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := TailLogs(LogTailOpts{RuntimeDir: dir, Source: "daemon", Level: "verbose"}); err == nil {
+		t.Fatal("expected error for unsupported log level")
+	}
+
+	rep, err := TailLogs(LogTailOpts{
+		RuntimeDir:   dir,
+		Source:       "daemon",
+		Level:        "warn_error",
+		SinceMinutes: 15,
+		Now:          now,
+		ScrubSecrets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keeps recent WARN, recent Go-timestamped ERR, and un-timestamped panic.
+	// Excludes old WARN (60m ago), INFO override (must not match "err"), and INFO heartbeat.
+	if len(rep.Lines) != 3 {
+		t.Fatalf("expected 3 lines, got %d: %#v", len(rep.Lines), rep.Lines)
+	}
+	if strings.Contains(rep.Lines[0], "synth-secret-oracle") || !strings.Contains(rep.Lines[0], "[REDACTED]") {
+		t.Fatalf("expected redacted secret in line 0: %q", rep.Lines[0])
+	}
+	if !strings.Contains(rep.Lines[1], "ERR link down") || !strings.Contains(rep.Lines[2], "un-timestamped panic") {
+		t.Fatalf("unexpected filtered lines: %#v", rep.Lines)
+	}
+
+	// Contains must not act as an oracle for redacted secrets when ScrubSecrets is enabled.
+	oracle, err := TailLogs(LogTailOpts{
+		RuntimeDir:   dir,
+		Source:       "daemon",
+		Contains:     "synth-secret-oracle",
+		ScrubSecrets: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oracle.Lines) != 0 {
+		t.Fatalf("contains matched redacted secret: %#v", oracle.Lines)
 	}
 }

@@ -78,12 +78,14 @@ func (a *App) condition(code, message string, bad bool) {
 	case "dns_down":
 		if bad {
 			a.queueTrigger(code)
+			a.publishHealthAlertEvent(code, message)
 		} else {
 			a.queueTrigger("dns_recovered")
 		}
 	case "cpu_high", "memory_low", "plugin_low_space":
 		if bad {
 			a.queueTrigger(code)
+			a.publishHealthAlertEvent(code, message)
 		}
 	}
 	level := "warn"

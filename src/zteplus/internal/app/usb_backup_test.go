@@ -37,6 +37,7 @@ func setupBoundUSBForBackupTest(t *testing.T, a *App, freeBytes int64) (string, 
 		mu.Unlock()
 		a.invalidateUSBCache()
 	}
+	a.usbProbe.mu.Lock()
 	a.usbProbe.discover = func() ([]usbstore.Volume, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -44,6 +45,7 @@ func setupBoundUSBForBackupTest(t *testing.T, a *App, freeBytes int64) (string, 
 		copy(out, vols)
 		return out, nil
 	}
+	a.usbProbe.mu.Unlock()
 	setVols(usbstore.Volume{
 		MountPoint:  volDir,
 		Device:      "/dev/sda1",

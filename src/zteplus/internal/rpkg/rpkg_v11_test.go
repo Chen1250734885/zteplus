@@ -272,6 +272,38 @@ func TestManifestV11ValidationRules(t *testing.T) {
 	}
 }
 
+func TestManifestReadOnlyHostAPIScopes(t *testing.T) {
+	m := Manifest{
+		Format:  1,
+		ID:      "stats-reader",
+		Name:    "Stats Reader",
+		Version: "1.0.0",
+		Arch:    ArchAny,
+		Kind:    KindService,
+		Entry:   "bin/run.sh",
+		HostAPI: []string{" Traffic:Read ", ScopeDNSRead, "SYSTEM:READ", ScopeTrafficRead},
+	}
+	if err := m.NormalizeAndValidate(); err != nil {
+		t.Fatalf("read-only scopes rejected: %v", err)
+	}
+	want := []string{ScopeTrafficRead, ScopeDNSRead, ScopeSystemRead}
+	if len(m.HostAPI) != len(want) {
+		t.Fatalf("HostAPI = %v, want %v", m.HostAPI, want)
+	}
+	for i := range want {
+		if m.HostAPI[i] != want[i] {
+			t.Fatalf("HostAPI[%d] = %q, want %q", i, m.HostAPI[i], want[i])
+		}
+	}
+	for _, bad := range []string{"root:exec", "traffic:write", "dns:write", "system:write", "dns:raw"} {
+		bm := m
+		bm.HostAPI = []string{bad}
+		if err := bm.NormalizeAndValidate(); err == nil {
+			t.Fatalf("expected unknown/mutating scope %q to be rejected", bad)
+		}
+	}
+}
+
 func TestUISchemaSemanticTypesAndValues(t *testing.T) {
 	raw := []byte(`{
 		"fields": [

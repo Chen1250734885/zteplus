@@ -123,24 +123,38 @@ type NetworkHook interface {
 
 // Options configures a Manager.
 type Options struct {
-	Root                string
-	Runtime             string
-	Floor               int64
-	MemoryCapMB         int
-	HostVersion         string
-	HostVendor          string
-	HWTier              string
-	LANIP               netip.Addr
-	LANBridge           string
-	DNSPort             int
-	CAFile              string
-	UpstreamDNS         func() string
-	DevicesSnapshot     func() any
-	NetworkSnapshot     func() any
-	EnableHostBridge    bool
-	Free                func(string) (int64, error)
-	USBFree             func(string) (int64, error)
-	USBActiveVolume     func() (mountPoint, volumeID string, execCapable bool)
+	Root                   string
+	Runtime                string
+	Floor                  int64
+	MemoryCapMB            int
+	HostVersion            string
+	HostVendor             string
+	HWTier                 string
+	LANIP                  netip.Addr
+	LANBridge              string
+	DNSPort                int
+	CAFile                 string
+	UpstreamDNS            func() string
+	DevicesSnapshot        func() any
+	NetworkSnapshot        func() any
+	TrafficSummarySnapshot func() any
+	DeviceTrafficSnapshot  func(days int, includeDaily bool) any
+	// DNSStatsSnapshot supplies privacy-safe aggregate DNS statistics only.
+	// Hosts MUST never expose raw browsing query logs or per-client domain histories.
+	DNSStatsSnapshot     func() any
+	SystemHealthSnapshot func() any
+	EnableHostBridge     bool
+	Free                 func(string) (int64, error)
+	USBFree              func(string) (int64, error)
+	USBActiveVolume      func() (mountPoint, volumeID string, execCapable bool)
+	// USBVolumeProbe (optional) reports the bound USB volume's live attachment
+	// state independently of writability and distinguishes discovery errors
+	// (known=false) from confirmed physical absence (present=false, known=true).
+	USBVolumeProbe func(force bool) (mountPoint, volumeID string, execCapable, readOnly, present, known bool)
+	// Optional shared authoritative eject-latch hooks owned by the host app.
+	USBIsVolumeEjected  func(volID string) bool
+	USBSetVolumeEjected func(volID string, ejected bool)
+	USBClearEjected     func(keepVolID string)
 	BuiltinBoxPath      string
 	BuiltinApplets      []string
 	HostRAMMB           int

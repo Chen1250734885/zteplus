@@ -74,7 +74,7 @@ RPKG v1（`.rpkg`，Router Package，向后兼容 v1.1 与 v1.2 扩展字段）�
 - `schedule`（`v2.1+` 可选，仅限 `kind: "task"`）：声明定时调度规则（支持 `@every 30s`–`168h` 或标准 5 字段 cron 如 `*/5 * * * *`）；启用后由宿主按周期拉起并退出，平时保持 **0 常驻进程与 0 常驻内存**。
 - `reload`（`v2.1+` 可选）：配置保存后的零中断热重载方式，支持 `"sighup"` 或包内相对脚本路径（如 `"scripts/reload.sh"`）；热重载失败时自动回退标准重启。
 - `healthcheck`（`v2.1+` 可选，仅限 `kind: "service"`）：运行期探活配置（`{ "http_path", "interval_s", "timeout_s", "retries" }`），连续探测失败达阈值自动触发自愈重启并计入熔断保护。
-- `host_api`（`v2.1+` / `v2.2+` 可选）：声明需要访问的宿主回环能力桥最小权限集合，可选 `"notify"`（默认向后兼容）、`"devices:read"`、`"network:read"`、`"events:sub"`、`"summary:write"`，以及 **`v2.2 / RPKG v1.2` 新增 `"plugins:read"`**（只读插件拓扑枚举），安装预览醒目展示并在服务端按令牌逐接口强校验。
+- `host_api`（`v2.1+` / `v2.2+` 及后续版本可选）：声明需要访问的宿主回环能力桥最小权限集合，可选 `"notify"`（默认向后兼容）、`"devices:read"`、`"network:read"`、`"events:sub"`、`"summary:write"`、`"plugins:read"`（`v2.2 / RPKG v1.2` 新增只读插件拓扑枚举），以及只读遥测权限 **`"traffic:read"`**、**`"dns:read"`**、**`"system:read"`**；安装预览醒目展示并在服务端按令牌逐接口强校验（未声明或方法不符一律返回 `HTTP 403`）。
 - `memory_mb`：服务插件内存限额（`0–512`，默认 ARM64 32 MiB / ARMv5 16 MiB）。完整版核心进程采用 Go 运行时软限（`GOMEMLIMIT`，未指定时按硬件档位设置）。宿主尝试为每个服务插件单独创建 `cgroup v1` memory 组并加入进程。以 `cgroup_active` 确认硬限是否生效，未生效时 RSS 仅用于观测。Lite 的软看门狗见第 6 节。
 - `cpu_affinity`：可选 CPU 亲和性调度提示（`auto` 默认全核、`non_cpu0` 在多核机型通过原子 `StartPinned` 绑定至 CPU1 以避开 CPU0 软中断核，或指定核编号 `0–15`），面板卡片会在非默认时显示当前绑定策略。
 - `stop`：可选停止清理钩子脚本路径（如 `scripts/down.sh` 或在线脚本插件的 `bin/stop.sh`）；在**手动停止**与**进程崩溃清理（`Tick` 回收）**两种路径下均会以 5 秒超时执行，输出写入插件内存日志环。
@@ -145,7 +145,8 @@ ZTEPlus 社区插件市场完全基于公开 GitHub 仓库的 Topics 与 `/relea
 | `RPKG_HOST_VENDOR` | 宿主路由器平台标识（如 `zte` / `generic`，`v2.1+`） |
 | `RPKG_HW_TIER` | 宿主资源档位（`compact` / `standard` / `pro` / `ultra`，`v2.1+`） |
 | `RPKG_STORAGE_TIER` | 当前插件所处存储层（`flash` / `usb`，`v2.1+`） |
-| `RPKG_USB_DIR` | 当前已绑定且就绪的外置 USB 存储卷挂载点（未绑定或未接入时不注入，`v2.1+`） |
+| `RPKG_USB_DIR` | 当前已绑定且就绪的外置 USB 存储卷挂载点（对 USB 插件为隔离插件根目录，对内置插件为活动卷挂载点；未绑定或未接入时不注入，`v2.1+`） |
+| `RPKG_USB_DATA_DIR` | 当前插件专属的隔离 USB 数据目录（`<usb_mount>/plugin-data/<plugin-id>`，权限 `0700`）。仅在 USB 已绑定、经 `volume-id` 与 `os.OpenRoot` / 同设备 / 无符号链接核验可写且可用空间高于 `64 MiB` 底线时自动注入（适用于 USB 插件、`task` 和声明 `requires.storage: "usb_preferred"` 的闪存 `service`，含其动作）；未绑定、只读、已弹出或空间不足时省略该变量。安全弹出会停止获配该目录的运行中插件，不影响无 USB 依赖的普通闪存服务 |
 | `RPKG_BUILTIN_BOX` | 当宿主以 `zteplus-compact` 形态构建并内嵌纯标准库 applet 时注入的宿主可执行文件路径（薄壳可通过 `"$RPKG_BUILTIN_BOX" --applet --has <name>` 与 `--applet <name>` 调用，`v2.1+`） |
 | `RPKG_DEP_DIR` | 声明 `requires_pkg` 时注入的共享运行时解包目录（`v2.1+`） |
 | `RPKG_DEP_BIN` | 共享运行时声明 `entry` 时注入的就绪可执行路径（含 `xz_runtime` 内容寻址缓存路径，`v2.1+`） |
@@ -169,12 +170,16 @@ ZTEPlus 社区插件市场完全基于公开 GitHub 仓库的 Topics 与 `/relea
 
 - **宿主能力桥（`v2.1+` / `v2.2+`，兼容 `v2.0.2+` 通知桥）**：
   - 所有请求均需携带 `Authorization: Bearer $RPKG_HOST_TOKEN`（或 `X-RPKG-Notify-Token`），未在 `manifest.host_api` 声明的权限一律返回 `HTTP 403`：
-    - `POST $RPKG_NOTIFY_URL`（等价 `$RPKG_HOST_API/notify`，`notify` 默认开放）：向已配置通知渠道投递 JSON `{"title","message","level","key"}`（正文 `≤ 4 KiB`）。
+    - `POST $RPKG_NOTIFY_URL`（等价 `$RPKG_HOST_API/notify`，`notify` 默认开放）：向已配置通知渠道投递纯文本 JSON `{"title","message","level","key"}`（HTTP 请求体严格 `≤ 4 KiB`，正文 `message` 上限 `1,000` 个 Unicode 字符，标题 `title` 上限 `120` 个字符，**不支持附件**）。
     - `GET $RPKG_HOST_API/v1/devices`（需 `devices:read`）：读取宿主跨品牌归一化的在线设备表（脱敏不含凭据）。
     - `GET $RPKG_HOST_API/v1/network`（需 `network:read`）：读取 `lan_ip`、`lan_bridge`、`wan_iface`、`hw_tier`、`vendor` 等只读网络快照。
-    - `GET $RPKG_HOST_API/v1/events`（需 `events:sub`）：订阅宿主实时 SSE 事件流（设备上下线、WAN 变动如 `wan_changed`、USB 挂载/弹出等）。其中 `wan_changed` 标准信封为 `{"type":"wan_changed","time":"...","payload":{"iface":"ppp0","up":true}}`（消费端建议同时兼容扁平字段与 `payload` 嵌套结构）。
+    - `GET $RPKG_HOST_API/v1/events`（需 `events:sub`）：订阅宿主实时 SSE 事件流（30s `: ping` 心跳）。支持事件主题：既有 `device_online`、`device_offline`、`wan_changed`，以及新增 `pcdn_alert`、`device_new`、`health_alert`、`day_rolled`。其中 `wan_changed` 标准信封为 `{"type":"wan_changed","time":"...","payload":{"iface":"ppp0","up":true}}`（消费端建议同时兼容扁平字段与 `payload` 嵌套结构）；时钟未同步（`clock_suspect`）期间宿主自动抑制误报 `day_rolled`。
     - `POST $RPKG_HOST_API/v1/summary`（需 `summary:write`）：上报最多 256 字符的结构化业务摘要与最多 6 项短指标（仅驻留内存，实时展示于插件卡片与只读 MCP `plugin_status_<id>`）。
     - `GET $RPKG_HOST_API/v1/plugins`（`v2.2 / RPKG v1.2` 新增，需 `plugins:read`）：返回 `{"plugins": [...]}`，仅包含严格脱敏的只读拓扑字段：`id`、`name`、`kind`、`running`、`state`、`web_ui_path`、`direct_ui_url`、`active_admin_port`、`lan_ports`；**绝不返回**插件配置、表单值、密钥、令牌或公网 IP（`rpkg dev` 同步提供 Mock 实现；面向 `2.1.x` 宿主的插件遇到 `403`/`404` 应优雅降级）。
+    - `GET $RPKG_HOST_API/v1/traffic/summary`（需 `traffic:read`）：返回 `{"ok": true, "traffic": ...}` 只读全屋流量与负载摘要（宿主未绑定回调时返回 `{}`）。
+    - `GET $RPKG_HOST_API/v1/traffic/devices?days=7&daily=0|1`（需 `traffic:read`）：返回 `{"ok": true, "report": ...}` 分设备流量报表；`days` 默认 `7`、钳制在 `1..30`，`daily=1` 或 `true` 附带按日明细。
+    - `GET $RPKG_HOST_API/v1/dns/stats`（需 `dns:read`）：返回 `{"ok": true, "dns": ...}`（对应 `dnsguard.DNSPublicStats`）。**隐私边界硬约束**：仅返回聚合计数（`day`、`queries_today`、`blocked_today`、`failed_today`、`queries_total`、`blocked_total`、`failed_total`、`block_rate`）、上游健康与分位延迟（`upstreams`：`upstream`、`queries`、`wins`、`failures`、`p50_ms`、`p95_ms`、`samples`）及按设备计数（`top_devices`：`mac`、`queries`、`blocked`、`failed`）；**绝不返回任何域名**（刻意省略 `top_blocked`、`top_queried`、`top_failing` 及单设备查询/拦截域名列表）。
+    - `GET $RPKG_HOST_API/v1/system/health`（需 `system:read`）：返回 `{"ok": true, "health": ...}` 只读系统健康快照（宿主未绑定回调时返回 `{}`；面向旧版宿主时 `traffic:read` / `dns:read` / `system:read` 遇到 `403`/`404` 应优雅降级）。
 
 ---
 

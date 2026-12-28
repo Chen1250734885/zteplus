@@ -30,6 +30,7 @@ import (
 	"zteplus/internal/dnsguard"
 	"zteplus/internal/hwprofile"
 	"zteplus/internal/model"
+	"zteplus/internal/netcap"
 	"zteplus/internal/platform"
 	"zteplus/internal/rpkghost"
 	"zteplus/internal/server"
@@ -152,6 +153,10 @@ type App struct {
 	devTrafficPath string
 	devTrafficMu   sync.Mutex
 	devTrafficSave time.Time
+	telemetry      *stewards.TelemetryStore
+	teleState      telemetryRuntimeState
+	ip6NeighRunner func(context.Context) ([]byte, error)
+	sysCmdRunner   netcap.CmdRunner
 	dualWANDNS     *stewards.DualWANDNSObserver
 	dualWANRouteMu sync.Mutex
 	dualWANRoute   stewards.DualWANDNSRoute
@@ -230,10 +235,12 @@ type App struct {
 		mu                 sync.Mutex
 		primedDevs         bool
 		onlineByMAC        map[string]bool
+		everSeenMAC        map[string]bool
 		primedWAN          bool
 		lastWANIface       string
 		lastWANUp          bool
 		lastPublishedUSBID string
+		lastRolledDay      string
 		wanLinkProbe       func(iface string) bool
 	}
 
@@ -413,13 +420,16 @@ func New(opts Options) (*App, error) {
 	a.wifiDrv = wifi.NewDriver(a.hw.WiFiVendor, commandRunner{})
 	a.links.SetWiFiVendor(a.hw.WiFiVendor)
 	a.devTraffic = stewards.NewDeviceTrafficLedger(a.now, 30)
+	a.devTraffic.SetClockSuspect(a.telemetryClockSuspect)
 	a.devTrafficPath = filepath.Join(filepath.Dir(store.Path()), "device-traffic.json.gz")
 	if err := a.devTraffic.Load(a.devTrafficPath); err != nil {
 		a.log.Printf("device traffic ledger load skipped: %v", err)
 	}
+	a.telemetry = stewards.NewTelemetryStore(a.hw.Tier, a.now)
 	a.links.OnDelta = func(mac string, rxBytes, txBytes uint64, source string, at time.Time) {
 		if a.devTraffic != nil && a.devTraffic.RecordDelta(mac, rxBytes, txBytes, source, at) {
 			go a.saveDeviceTraffic(false)
+			a.publishDayRolledEvent(source)
 		}
 	}
 	plugCapMB := a.hw.EffectivePluginMemoryCapMB(cfg.Plugins.MemoryCapMB)
@@ -496,10 +506,12 @@ func New(opts Options) (*App, error) {
 	a.devs.SetLANBridge(cfg.Dataplane.BrIface)
 	a.devs.SetLANCIDR(cfg.Dataplane.LanCIDR)
 	a.devs.SetCommandRunner(commandRunner{})
-	a.mon = stewards.NewMonitor(stewards.OSProcReader{}, cfg.Dataplane.WanIface, time.Now, func(e model.Event) {
+	a.mon = stewards.NewMonitor(stewards.OSProcReader{}, cfg.Dataplane.WanIface, a.now, func(e model.Event) {
 		a.notifyEvent(e)
 		a.raiseAlert(model.Alert{ID: "pcdn", Level: "warn", Code: "pcdn_ratio", Message: e.Message})
+		a.onPCDNAlert(e)
 	})
+	a.mon.SetClockSuspect(a.telemetryClockSuspect)
 	if opts.Plane == nil {
 		a.mon.SetIfaceIPChecker(stewards.DefaultIfaceHasIP)
 		a.mon.SetDualWANProvider(stewards.NewZTEStockDualWANProvider())
@@ -890,13 +902,16 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		a.modeMu.Unlock()
 		a.mon.Flush()
+		if a.telemetry != nil {
+			a.telemetry.Flush()
+		}
 		a.saveDeviceTraffic(true)
 	})
 	return first
 }
 
 func (a *App) saveDeviceTraffic(force bool) {
-	if a.devTraffic == nil || a.devTrafficPath == "" {
+	if a.devTraffic == nil || a.devTrafficPath == "" || a.telemetryClockSuspect() || !a.devTraffic.Dirty() {
 		return
 	}
 	a.devTrafficMu.Lock()
@@ -914,11 +929,15 @@ func (a *App) saveDeviceTraffic(force bool) {
 }
 
 // DeviceTraffic returns per-MAC cumulative upload/download traffic over the
-// last `days` calendar days (1..30) along with PCDN suspect flags and export
-// reminder metadata.
+// last `days` calendar days (1..30) along with WAN local-transfer cross-checks,
+// PCDN suspect flags, and export reminder metadata.
 func (a *App) DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficReport {
 	cfg := a.store.Get()
-	return a.devTraffic.Report(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily)
+	if days <= 0 {
+		days = 7
+	}
+	wanRx, wanTx, wanComplete := a.windowWANTotals(days)
+	return a.devTraffic.ReportWithWANCoverage(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily, wanRx, wanTx, wanComplete)
 }
 
 // MarkDeviceTrafficExported records a manual export timestamp and persists the
@@ -1437,6 +1456,10 @@ func (a *App) syncLocalDNSLocked(ctx context.Context, cfg config.Config) error {
 func (a *App) discoverDevices() []model.Device {
 	started := time.Now()
 	devs := a.devs.Refresh()
+	if neigh := a.readIPv6Neighbors(); neigh != nil {
+		a.devs.SetIPv6Neighbors(neigh)
+		devs = a.devs.List()
+	}
 	a.dns.ObserveDevices(devs, started)
 	a.publishDeviceEvents(devs)
 	return devs
@@ -1447,21 +1470,39 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 	// its attachment before attributing a physical switch port to it, then
 	// re-apply the same snapshot after Sample so LinkMeter's counter reset
 	// does not wipe wired/Mesh metadata from DeviceRegistry.
-	var meshLinks map[string]stewards.DeviceLinkMeta
+	var (
+		meshLinks     map[string]stewards.DeviceLinkMeta
+		meshFetchedAt time.Time
+		meshSeq       uint64
+	)
+	fetchMesh := func() {
+		if meshLinks == nil && a.mesh != nil {
+			meshLinks, meshFetchedAt, meshSeq = a.mesh.ClientLinksSnapshot()
+			stockV6 := make(map[string]string)
+			for mac, meta := range meshLinks {
+				if meta.IPv6 != "" {
+					stockV6[mac] = meta.IPv6
+				}
+			}
+			a.devs.SetStockIPv6(stockV6)
+		}
+	}
 	if a.links.Switch != nil && a.mesh != nil {
-		meshLinks = a.mesh.ClientLinks()
+		fetchMesh()
 		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	a.links.Sample(devs, commandRunner{})
+	if a.mesh != nil {
+		fetchMesh()
+		a.links.ApplyLaninfoRatesSnapshot(devs, meshLinks, meshFetchedAt, meshSeq, a.now())
+	}
 	// Refresh per-IP connection counts at discovery cadence. Only scan the
 	// full table between discoveries when an online client needs an estimate.
 	appliedPost := false
 	for _, d := range devs {
 		if d.Online && !d.Internal && (discovery || d.RateSource == "") {
 			if a.mesh != nil {
-				if meshLinks == nil {
-					meshLinks = a.mesh.ClientLinks()
-				}
+				fetchMesh()
 				stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 				appliedPost = true
 			}
@@ -1473,9 +1514,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	if a.devTraffic != nil && a.mesh != nil {
-		if meshLinks == nil {
-			meshLinks = a.mesh.ClientLinks()
-		}
+		fetchMesh()
 		now := a.now()
 		dayRolled := false
 		for _, d := range devs {
@@ -1490,6 +1529,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 		}
 		if dayRolled {
 			go a.saveDeviceTraffic(false)
+			a.publishDayRolledEvent("laninfo")
 		}
 	}
 	a.devs.SetTraffic(devs)
@@ -1680,6 +1720,7 @@ func (a *App) raiseAlert(al model.Alert) {
 
 func (a *App) publishTelemetry(s model.TrafficSample) {
 	a.publishWANEvent(a.mon.WAN())
+	a.recordTelemetrySample(s)
 	a.teleMu.Lock()
 	defer a.teleMu.Unlock()
 	for ch := range a.teleSubs {
@@ -1694,18 +1735,24 @@ func (a *App) publishDeviceEvents(devs []model.Device) {
 	type devEvt struct {
 		kind    string
 		payload map[string]any
+		dev     model.Device
 	}
 	var events []devEvt
+	var newIncidents []devEvt
 	seen := make(map[string]bool, len(devs))
 	a.hostEvents.mu.Lock()
 	if !a.hostEvents.primedDevs {
 		a.hostEvents.primedDevs = true
 		a.hostEvents.onlineByMAC = make(map[string]bool, len(devs))
+		a.hostEvents.everSeenMAC = make(map[string]bool, len(devs))
 		for _, d := range devs {
 			if d.Internal || d.MAC == "" {
 				continue
 			}
 			a.hostEvents.onlineByMAC[d.MAC] = d.Online
+			if len(a.hostEvents.everSeenMAC) < maxEverSeenMACs {
+				a.hostEvents.everSeenMAC[d.MAC] = true
+			}
 		}
 		a.hostEvents.mu.Unlock()
 		return
@@ -1713,12 +1760,38 @@ func (a *App) publishDeviceEvents(devs []model.Device) {
 	if a.hostEvents.onlineByMAC == nil {
 		a.hostEvents.onlineByMAC = make(map[string]bool, len(devs))
 	}
+	if a.hostEvents.everSeenMAC == nil {
+		a.hostEvents.everSeenMAC = make(map[string]bool, len(devs))
+	}
 	for _, d := range devs {
 		if d.Internal || d.MAC == "" {
 			continue
 		}
 		seen[d.MAC] = true
 		prev, known := a.hostEvents.onlineByMAC[d.MAC]
+		if d.Online && !a.hostEvents.everSeenMAC[d.MAC] {
+			if len(a.hostEvents.everSeenMAC) >= maxEverSeenMACs {
+				for oldMAC := range a.hostEvents.everSeenMAC {
+					if !a.hostEvents.onlineByMAC[oldMAC] {
+						delete(a.hostEvents.everSeenMAC, oldMAC)
+						break
+					}
+				}
+			}
+			a.hostEvents.everSeenMAC[d.MAC] = true
+			newEvt := devEvt{
+				kind: "device_new",
+				dev:  d,
+				payload: map[string]any{
+					"mac":      d.MAC,
+					"ip":       d.IP,
+					"hostname": rpkghost.SanitizeMCPError(d.Hostname),
+					"online":   true,
+				},
+			}
+			events = append(events, newEvt)
+			newIncidents = append(newIncidents, newEvt)
+		}
 		if (!known && d.Online) || (known && prev != d.Online) {
 			kind := "device_offline"
 			if d.Online {
@@ -1752,6 +1825,21 @@ func (a *App) publishDeviceEvents(devs []model.Device) {
 	}
 	a.hostEvents.mu.Unlock()
 
+	for _, ev := range newIncidents {
+		label := ev.dev.Alias
+		if label == "" {
+			label = ev.dev.Hostname
+		}
+		if label == "" {
+			label = ev.dev.MAC
+		}
+		a.recordIncident(stewards.IncidentSnapshot{
+			Kind:     stewards.IncidentKindDeviceNew,
+			Severity: stewards.IncidentSeverityInfo,
+			Summary:  "新设备上线 " + label,
+			Extra:    map[string]string{"mac": ev.dev.MAC, "ip": ev.dev.IP},
+		})
+	}
 	if len(events) == 0 {
 		return
 	}
@@ -1925,6 +2013,21 @@ func (a *App) publishWANEvent(wan model.WANStatus) {
 	if up {
 		a.maybeRetrySNTP(a.sntpParentCtx(), true)
 	}
+	sev := stewards.IncidentSeverityWarn
+	summary := "WAN 已断开"
+	if up {
+		sev = stewards.IncidentSeverityInfo
+		summary = "WAN 已连接"
+	}
+	if iface != "" {
+		summary += " (" + iface + ")"
+	}
+	a.recordIncident(stewards.IncidentSnapshot{
+		Kind:     stewards.IncidentKindWANChange,
+		Severity: sev,
+		Summary:  summary,
+		Extra:    map[string]string{"iface": iface, "up": strconv.FormatBool(up)},
+	})
 	if m := a.pluginHost.signed.Load(); m != nil {
 		m.PublishHostEvent("wan_changed", map[string]any{
 			"iface": iface,
@@ -2929,7 +3032,17 @@ func (a *App) ResumeAdblock() error {
 func (a *App) AdblockLogs(n int) []dnsguard.LogEntry { return a.dns.Entries(n) }
 
 // ClearAdblockLogs implements server.Backend.
-func (a *App) ClearAdblockLogs() { a.dns.ClearLogs() }
+func (a *App) ClearAdblockLogs() {
+	a.teleState.dnsClearMu.Lock()
+	defer a.teleState.dnsClearMu.Unlock()
+	if a.dns != nil {
+		a.dns.ClearLogs()
+	}
+	a.teleState.dnsClearGen++
+	if a.telemetry != nil {
+		a.telemetry.ClearIncidentDomains()
+	}
+}
 
 func (a *App) ManualRules() ([]string, []string) {
 	a.manualMu.Lock()
@@ -3125,6 +3238,57 @@ func (a *App) HAState() stewards.HAState {
 	}
 	st.Presence.Online = len(st.Presence.MACs) > 0
 	st.Devices = devs
+	hw := a.Hardware()
+	wan := st.WAN
+	_, live := a.mon.Snapshot()
+	tempC, conntrackMax, ffeFlows, _ := a.refreshCachedHWTelemetry(a.now())
+	flashFree, _ := a.flashFree(cfg.Plugins.Dir)
+	st.System = &stewards.HASystemState{
+		CPUPercent:     live.CPUPercent,
+		MemTotalBytes:  live.MemTotal,
+		MemAvailBytes:  live.MemAvailable,
+		TempC:          tempC,
+		Conntrack:      wan.Conntrack,
+		ConntrackMax:   conntrackMax,
+		FFEFlows:       ffeFlows,
+		PluginIssues:   a.pluginIssuesCount(),
+		FlashFreeBytes: flashFree,
+	}
+	usbFree, usbBound := a.ActiveUSBFreeSpace()
+	st.USB = &stewards.HAUSBState{
+		Present:   hw.USB.Present,
+		Bound:     usbBound,
+		FreeBytes: usbFree,
+	}
+	pcdn := &stewards.HAPCDNState{
+		Alert: wan.PCDNAlert,
+		Ratio: wan.Ratio,
+	}
+	if a.devTraffic != nil {
+		wanRx, wanTx, wanComplete := a.windowWANTotals(1)
+		dtRep := a.devTraffic.ReportWithWANCoverage(1, devs, cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, false, wanRx, wanTx, wanComplete)
+		var suspects []stewards.DeviceTrafficItem
+		for _, d := range dtRep.Devices {
+			if d.PCDNSuspect {
+				suspects = append(suspects, d)
+			}
+		}
+		sort.Slice(suspects, func(i, j int) bool {
+			if suspects[i].TxBytes != suspects[j].TxBytes {
+				return suspects[i].TxBytes > suspects[j].TxBytes
+			}
+			return suspects[i].MAC < suspects[j].MAC
+		})
+		pcdn.SuspectCount = len(suspects)
+		for i := 0; i < len(suspects) && i < 5; i++ {
+			label := suspects[i].Name
+			if label == "" {
+				label = suspects[i].MAC
+			}
+			pcdn.TopUploaders = append(pcdn.TopUploaders, label)
+		}
+	}
+	st.PCDN = pcdn
 	st.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	return st
 }

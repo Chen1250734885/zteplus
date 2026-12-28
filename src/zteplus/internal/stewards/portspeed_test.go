@@ -533,3 +533,37 @@ func TestTickSingleTimestampAcrossMinuteBoundary(t *testing.T) {
 		t.Fatalf("minute-boundary double count/loss: history sum rx=%d tx=%d, want 5000/1000 (history=%+v)", sumRx, sumTx, m.History())
 	}
 }
+
+func TestMonitorRound3PrevDeltaSourceSwitchAndMidnightRollover(t *testing.T) {
+	// 1. Midnight rollover attributes previous-minute bytes to previous day via PrevDelta*.
+	t0 := time.Date(2026, 12, 28, 23, 59, 30, 0, time.UTC)
+	p := newPortFixture(t0)
+	p.poll(20*time.Second, speedRows(200, 75))
+	p.mon.Tick() // accumulates pending bytes at 23:59:50
+	prevTS := p.at
+
+	// Advance across midnight to 00:00:10; hardware counter also advances to calibrate.
+	p.poll(20*time.Second, speedRows(0, 0))
+	p.actual = netCounters{Rx: 5000, Tx: 2000}
+	sRoll := p.mon.Tick()
+	if sRoll.PrevRxDelta != 4000 || sRoll.PrevTxDelta != 1500 || !sRoll.PrevDeltaTS.Equal(prevTS) {
+		t.Fatalf("midnight rollover PrevDelta mismatch: got prev=%d/%d ts=%v want 4000/1500 %v", sRoll.PrevRxDelta, sRoll.PrevTxDelta, sRoll.PrevDeltaTS, prevTS)
+	}
+	if sRoll.RxDelta != 0 || sRoll.TxDelta != 0 {
+		t.Fatalf("midnight rollover double-counted current-day delta: %d/%d", sRoll.RxDelta, sRoll.TxDelta)
+	}
+
+	// 2. Source switch (hardware -> netdev fallback) exports settled cache.pending bytes in PrevDelta*.
+	t2 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	p2 := newPortFixture(t2)
+	p2.poll(time.Second, speedRows(300, 120))
+	p2.poll(time.Second, speedRows(600, 240))
+	p2.mon.Tick() // accumulates pending estimates
+	switchPrevTS := p2.at
+	p2.at = p2.at.Add(2 * time.Second)
+	p2.mon.Switch = nil // force switch back to /proc/net/dev
+	sSwitch := p2.mon.Tick()
+	if sSwitch.PrevRxDelta == 0 || sSwitch.PrevTxDelta == 0 || !sSwitch.PrevDeltaTS.Equal(switchPrevTS) {
+		t.Fatalf("source switch did not export settled pending bytes: prev=%d/%d ts=%v want ts=%v", sSwitch.PrevRxDelta, sSwitch.PrevTxDelta, sSwitch.PrevDeltaTS, switchPrevTS)
+	}
+}

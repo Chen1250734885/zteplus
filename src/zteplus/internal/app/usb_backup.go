@@ -38,7 +38,10 @@ func (a *App) verifyActiveUSBVolume() (usbstore.Volume, *os.Root, error) {
 	if boundID == "" {
 		return usbstore.Volume{}, nil, rpkghost.ErrUSBUnavailable
 	}
-	if m := a.pluginHost.signed.Load(); m != nil && m.IsVolumeEjected(boundID) {
+	if a.isUSBVolumeEjected(boundID) {
+		return usbstore.Volume{}, nil, rpkghost.ErrUSBUnavailable
+	}
+	if m := a.pluginHost.signed.Load(); m != nil && m.IsVolumeEjecting(boundID) {
 		return usbstore.Volume{}, nil, rpkghost.ErrUSBUnavailable
 	}
 	vols := a.discoverUSBVolumes(true)
@@ -281,7 +284,7 @@ func (a *App) SyncBackupToUSB(ctx context.Context, includeSecrets bool) (USBBack
 	}
 
 	free := vol.FreeBytes
-	if a.usbProbe.discover == nil {
+	if !a.hasCustomUSBDiscover() {
 		liveFree, err := util.FreeSpace(vol.MountPoint)
 		if err != nil {
 			return USBBackupEntry{}, fmt.Errorf("检查 USB 可用空间失败: %w", err)

@@ -62,7 +62,15 @@ Start with stock_wifi_status(summary_only=true) and stock_hardware_perf(include_
 The second adds network observations. Missing means unknown. A global address on br0 does not prove prefix delegation. IPv6 default route presence does not prove Internet connectivity. station_links counts readable local apcli carriers only. Never infer Mesh node count, outages or wired backhaul. DHCP range totals include configured ranges regardless of enable state. Unique host-table addresses may be stale or static. Never derive free leases. clock.sntp_applied means ZTEPlus moved the clock forward on its last check. False does not prove a clock fault or reveal stock NTP settings. Check the stock home page for uncertain results.
 
 ### Optional plugin tools
-The 32 built-in tools are independent of plugin_status_<id>. Refresh tools/list after a grant change. An approved plugin exposes its read-only diagnostic tool even while stopped, backing off, failed, waiting_usb, or usb_detached so crashes and startup errors can be investigated; call it with optional include_logs=true to retrieve up to the last 30 lines (<= 4 KiB) of secret-redacted in-memory stdout/stderr logs. Distinguish host-observed state, memory, cgroup, CPU affinity, network hook counters, health_state, sanitized runtime_summary, and crash/error fields from plugin logs. No plugin install, control, configuration or author instructions are provided through these tools.
+The 33 built-in tools are independent of plugin_status_<id>. Refresh tools/list after a grant change. An approved plugin exposes its read-only diagnostic tool even while stopped, backing off, failed, waiting_usb, or usb_detached so crashes and startup errors can be investigated; call it with optional include_logs=true to retrieve up to the last 30 lines (<= 4 KiB) of secret-redacted in-memory stdout/stderr logs. Distinguish host-observed state, memory, cgroup, CPU affinity, network hook counters, health_state, sanitized runtime_summary, and crash/error fields from plugin logs. No plugin install, control, configuration or author instructions are provided through these tools.
+
+### Observability & digest shortcuts
+- Start broad triage with router_digest(window="24h") for a compact JSON bundle (health, traffic/telemetry & PCDN suspects with local-transfer caveats, devices/rate-source coverage, DNS totals/top domains/devices, recent incident snapshots, per-band Wi-Fi quality without client IDs, and warn/error log highlights). Pass sections=[...] to narrow payload size.
+- router_logs supports source="kernel" (dmesg) and "boot" (ssh/zteplus boot logs), plus level="warn_error" and since_minutes (1..10080). All lines are secret-scrubbed before filtering.
+- router_iptables_stats supports conntrack_summary=true (conntrack_top_n 1..20) for single-pass protocol/state/client/port aggregation enriched with device MAC & alias.
+- traffic_stats supports include_devices=true (device_days 1..30, include_daily), include_telemetry=true (telemetry_window 24h|72h|7d|30d), and include_incidents=true (incident_limit 1..64).
+- dns_status supports include_analytics=true (analytics_limit 1..25) for bounded top blocked/failing/queried/devices and upstream P50/P95 latencies (admin MCP only; RPKG dns:read exposes privacy-safe aggregates only).
+- stock_hardware_perf supports include_processes=true (stat/status only, never cmdline/environ) and include_routes=true.
 
 ### RPKG v1.1, shared runtimes, USB storage (Beta) & cross-vendor platforms
 - **Shared runtimes & dependencies**: kind="runtime" packages (for example zteplus-box and zteplus-runtime) serve flat 1-level requires_pkg dependents (both strict thin-shell and optional: true soft-reuse). Inspect depended_by and missing_dependency in router_status(include_plugins=true) when diagnosing missing or locked runtimes.
@@ -113,6 +121,7 @@ func (s *Server) buildMCPServer() *mcp.Server {
 
 func (s *Server) registerReadTools(srv *mcp.Server) {
 	// 1. router_status
+	s.registerDigestTool(srv)
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "router_status",
 		Title:       "Router Status",
@@ -198,24 +207,28 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "router_logs",
 		Title:       "Router Logs",
-		Description: "Read secret-scrubbed logs from tmpfs, active alerts, recent AI audit events or a compact combined view ('all'). Request 'timeline' separately for recent host operations and outcomes in newest-first order.",
+		Description: "Read secret-scrubbed logs from tmpfs, kernel (dmesg), boot logs, active alerts, recent AI audit events or a compact combined view ('all'). Request 'timeline' separately for recent host operations and outcomes in newest-first order.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"source":   map[string]any{"type": "string", "enum": []string{"all", "init", "daemon", "alerts", "ai", "timeline"}, "description": "Log source (default 'all'). Timeline scans up to 50 entries per page and filters by kind or result."},
-				"cursor":   map[string]any{"type": "string", "maxLength": 128, "description": "Timeline only. Pass next_cursor to read older operations. Discard earlier pages on a gap."},
-				"lines":    map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Maximum lines/entries to return (default 100)"},
-				"contains": map[string]any{"type": "string", "description": "Case-insensitive substring filter"},
+				"source":        map[string]any{"type": "string", "enum": []string{"all", "init", "daemon", "alerts", "ai", "timeline", "kernel", "boot"}, "description": "Log source (default 'all'). Timeline scans up to 50 entries per page and filters by kind or result."},
+				"cursor":        map[string]any{"type": "string", "maxLength": 128, "description": "Timeline only. Pass next_cursor to read older operations. Discard earlier pages on a gap."},
+				"lines":         map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Maximum lines/entries to return (default 100)"},
+				"contains":      map[string]any{"type": "string", "description": "Case-insensitive substring filter"},
+				"level":         map[string]any{"type": "string", "enum": []string{"all", "warn_error"}, "description": "Optional severity filter ('all' or 'warn_error')"},
+				"since_minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 10080, "description": "Optional lookback window in minutes (1..10080)"},
 			},
 		},
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			args, err := mcp.DecodeArgs[struct {
-				Source   string `json:"source"`
-				Lines    int    `json:"lines"`
-				Contains string `json:"contains"`
-				Cursor   string `json:"cursor"`
+				Source       string `json:"source"`
+				Lines        int    `json:"lines"`
+				Contains     string `json:"contains"`
+				Cursor       string `json:"cursor"`
+				Level        string `json:"level"`
+				SinceMinutes int    `json:"since_minutes"`
 			}](raw)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
@@ -224,16 +237,33 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 			if source == "" {
 				source = "all"
 			}
+			level, err := validateLogLevel(args.Level)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			if args.SinceMinutes < 0 || args.SinceMinutes > 10080 {
+				return mcp.ErrorResult("since_minutes must be 1..10080"), nil
+			}
 			lines := clampInt(args.Lines, 100, 1, 300)
 			needle := strings.ToLower(strings.TrimSpace(args.Contains))
 			if len(args.Cursor) > 128 || args.Cursor != "" && source != "timeline" {
 				return mcp.ErrorResult("invalid timeline cursor"), nil
+			}
+			sinceCutoff := time.Time{}
+			if args.SinceMinutes > 0 {
+				sinceCutoff = time.Now().Add(-time.Duration(args.SinceMinutes) * time.Minute)
 			}
 
 			filterAlerts := func(limit int) []model.Alert {
 				alerts := s.be.Status().Alerts
 				out := make([]model.Alert, 0, len(alerts))
 				for _, al := range alerts {
+					if level == "warn_error" && al.Level != "warn" && al.Level != "error" {
+						continue
+					}
+					if !sinceCutoff.IsZero() && !al.Time.IsZero() && al.Time.Before(sinceCutoff) {
+						continue
+					}
 					if needle != "" && !strings.Contains(strings.ToLower(al.Code+" "+al.Message), needle) {
 						continue
 					}
@@ -248,6 +278,14 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				calls := s.be.AIStatus().RecentCalls
 				out := make([]AIAuditEvent, 0, len(calls))
 				for _, ev := range calls {
+					if level == "warn_error" && ev.OK {
+						continue
+					}
+					if !sinceCutoff.IsZero() && ev.Time != "" {
+						if ts, perr := time.Parse(time.RFC3339, ev.Time); perr == nil && ts.Before(sinceCutoff) {
+							continue
+						}
+					}
 					if needle != "" && !strings.Contains(strings.ToLower(ev.Tool+" "+ev.Summary+" "+ev.Error), needle) {
 						continue
 					}
@@ -257,6 +295,17 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 					out = out[:limit]
 				}
 				return out
+			}
+
+			tailOpts := func(src string, maxLines int) netcap.LogTailOpts {
+				return netcap.LogTailOpts{
+					Source:       src,
+					Lines:        maxLines,
+					Contains:     args.Contains,
+					Level:        level,
+					SinceMinutes: args.SinceMinutes,
+					ScrubSecrets: true,
+				}
 			}
 
 			switch source {
@@ -272,16 +321,31 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				view := timelineReadView(page, needle)
 				return mcp.JSONResult(view, fmt.Sprintf("timeline: %d events", len(view.Events))), nil
 			case "init", "daemon":
-				rep, err := s.be.ReadLogs(ctx, netcap.LogTailOpts{
-					Source:       source,
-					Lines:        lines,
-					Contains:     args.Contains,
-					ScrubSecrets: true,
-				})
+				rep, err := s.be.ReadLogs(ctx, tailOpts(source, lines))
 				if err != nil {
 					return mcp.ErrorResult(err.Error()), nil
 				}
 				return mcp.JSONResult(rep, fmt.Sprintf("%s: %d lines", source, len(rep.Lines))), nil
+			case "kernel":
+				kb, ok := s.be.(kernelLogsBackend)
+				if !ok {
+					return mcp.ErrorResult("kernel logs unavailable"), nil
+				}
+				rep, err := kb.ReadKernelLogs(ctx, tailOpts("kernel", lines))
+				if err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+				return mcp.JSONResult(rep, fmt.Sprintf("kernel: %d lines", len(rep.Lines))), nil
+			case "boot":
+				bb, ok := s.be.(bootLogsBackend)
+				if !ok {
+					return mcp.ErrorResult("boot logs unavailable"), nil
+				}
+				rep, err := bb.ReadBootLogs(tailOpts("boot", lines))
+				if err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+				return mcp.JSONResult(rep, fmt.Sprintf("boot: %d lines", len(rep.Lines))), nil
 			case "alerts":
 				list := filterAlerts(lines)
 				return mcp.JSONResult(map[string]any{"source": "alerts", "count": len(list), "alerts": list}, fmt.Sprintf("alerts: %d", len(list))), nil
@@ -289,8 +353,8 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				list := filterAI(lines)
 				return mcp.JSONResult(map[string]any{"source": "ai", "count": len(list), "recent_calls": list}, fmt.Sprintf("ai calls: %d", len(list))), nil
 			case "all":
-				daemonRep, _ := s.be.ReadLogs(ctx, netcap.LogTailOpts{Source: "daemon", Lines: min(lines, 80), Contains: args.Contains, ScrubSecrets: true})
-				initRep, _ := s.be.ReadLogs(ctx, netcap.LogTailOpts{Source: "init", Lines: min(lines, 40), Contains: args.Contains, ScrubSecrets: true})
+				daemonRep, _ := s.be.ReadLogs(ctx, tailOpts("daemon", min(lines, 80)))
+				initRep, _ := s.be.ReadLogs(ctx, tailOpts("init", min(lines, 40)))
 				alerts := filterAlerts(min(lines, 30))
 				aiCalls := filterAI(min(lines, 20))
 				return mcp.JSONResult(map[string]any{
@@ -301,7 +365,7 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 					"ai_calls": aiCalls,
 				}, fmt.Sprintf("all logs (daemon=%d alerts=%d)", len(daemonRep.Lines), len(alerts))), nil
 			default:
-				return mcp.ErrorResult("source must be one of: all, init, daemon, alerts, ai, timeline"), nil
+				return mcp.ErrorResult("source must be one of: all, init, daemon, alerts, ai, timeline, kernel, boot"), nil
 			}
 		},
 	})
@@ -310,7 +374,7 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "router_iptables_stats",
 		Title:       "iptables & Conntrack Stats",
-		Description: "Inspect packet/byte counters of ZTEPLUS_* iptables/ip6tables chains and optionally query filtered Linux nf_conntrack 5-tuple entries.",
+		Description: "Inspect packet/byte counters of ZTEPLUS_* iptables/ip6tables chains, optionally query filtered Linux nf_conntrack 5-tuple entries, or request a compact device-enriched conntrack summary.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -321,6 +385,8 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				"port":              map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "Filter conntrack entries by port"},
 				"proto":             map[string]any{"type": "string", "enum": []string{"tcp", "udp", "icmp"}, "description": "Filter conntrack entries by protocol"},
 				"conntrack_limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Max conntrack entries (default 100)"},
+				"conntrack_summary": map[string]any{"type": "boolean", "description": "Return compact protocol/state/client/port aggregation enriched with device MAC and alias"},
+				"conntrack_top_n":   map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Top clients/ports count for conntrack_summary (default 10)"},
 			},
 		},
 		ReadOnly:   true,
@@ -334,6 +400,8 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				Port             int      `json:"port"`
 				Proto            string   `json:"proto"`
 				ConntrackLimit   int      `json:"conntrack_limit"`
+				ConntrackSummary bool     `json:"conntrack_summary"`
+				ConntrackTopN    int      `json:"conntrack_top_n"`
 			}](raw)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
@@ -363,6 +431,20 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				} else {
 					out["conntrack"] = ctRep
 					summary = fmt.Sprintf("%d chains, %d/%d conntrack", len(iptRep.Chains), ctRep.Matched, ctRep.Total)
+				}
+			}
+			if args.ConntrackSummary {
+				topN := clampInt(args.ConntrackTopN, 10, 1, 20)
+				if csb, ok := s.be.(conntrackSummaryBackend); ok {
+					cs, csErr := csb.ConntrackSummary(netcap.ConntrackSummaryOpts{TopN: topN})
+					if csErr != nil {
+						out["conntrack_summary_error"] = csErr.Error()
+					} else {
+						out["conntrack_summary"] = cs
+						summary += fmt.Sprintf(", summary=%d/%d", cs.Total, cs.Max)
+					}
+				} else {
+					out["conntrack_summary_error"] = "conntrack summary unavailable"
 				}
 			}
 			return mcp.JSONResult(out, summary), nil
@@ -628,18 +710,22 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "dns_status",
 		Title:       "DNS Optimiser Status",
-		Description: "Read DNS optimiser configuration, upstream health/latency stats, LRU cache stats, LAN hosts, and active DNS scope.",
+		Description: "Read DNS optimiser configuration, upstream health/latency stats, LRU cache stats, LAN hosts, active DNS scope, and optional bounded DNS analytics.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"include_presets": map[string]any{"type": "boolean", "description": "Include the built-in 25-upstream preset catalog (default false)"},
+				"include_presets":   map[string]any{"type": "boolean", "description": "Include the built-in 25-upstream preset catalog (default false)"},
+				"include_analytics": map[string]any{"type": "boolean", "description": "Include bounded top blocked/failing/queried domains, top devices, and upstream P50/P95 latencies (default false)"},
+				"analytics_limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 25, "description": "Max top entries per analytics category (default 10)"},
 			},
 		},
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			args, err := mcp.DecodeArgs[struct {
-				IncludePresets bool `json:"include_presets"`
+				IncludePresets   bool `json:"include_presets"`
+				IncludeAnalytics bool `json:"include_analytics"`
+				AnalyticsLimit   int  `json:"analytics_limit"`
 			}](raw)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
@@ -648,7 +734,18 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 			if !args.IncludePresets {
 				st.Presets = nil
 			}
-			return mcp.JSONResult(st, fmt.Sprintf("strategy=%s scope=%s upstreams=%d", st.Config.Strategy, st.ActiveScope, len(st.Config.Upstreams))), nil
+			summary := fmt.Sprintf("strategy=%s scope=%s upstreams=%d", st.Config.Strategy, st.ActiveScope, len(st.Config.Upstreams))
+			if args.IncludeAnalytics {
+				limit := clampInt(args.AnalyticsLimit, 10, 1, 25)
+				if da, ok := s.be.(dnsAnalyticsBackend); ok {
+					an := da.DNSAnalytics(limit)
+					return mcp.JSONResult(struct {
+						DNSStatus
+						Analytics *dnsguard.DNSAnalytics `json:"analytics,omitempty"`
+					}{st, &an}, summary), nil
+				}
+			}
+			return mcp.JSONResult(st, summary), nil
 		},
 	})
 
@@ -756,23 +853,41 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "traffic_stats",
 		Title:       "WAN Traffic & Resource Trends",
-		Description: "Read live WAN throughput/CPU/RAM/conntrack samples, 24h minute history buckets, and WAN PCDN upload/download ratio to diagnose congestion, memory pressure, or bandwidth bottlenecks.",
+		Description: "Read live WAN throughput/CPU/RAM/conntrack samples, 24h minute history buckets, WAN PCDN upload/download ratio, and optional per-device traffic, 15m telemetry buckets, and incident snapshots.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"live_samples":    map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Number of recent live 2s telemetry samples (default 30)"},
-				"include_history": map[string]any{"type": "boolean", "description": "Include minute-level traffic history buckets (default true)"},
-				"history_limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "Maximum trailing history buckets to return (default 60)"},
+				"live_samples":      map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Number of recent live 2s telemetry samples (default 30)"},
+				"include_history":   map[string]any{"type": "boolean", "description": "Include minute-level traffic history buckets (default true)"},
+				"history_limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "Maximum trailing history buckets to return (default 60)"},
+				"include_devices":   map[string]any{"type": "boolean", "description": "Include per-MAC traffic ledger report with WAN local-transfer cross-check"},
+				"device_days":       map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "description": "Rolling day window for include_devices (default 7)"},
+				"include_daily":     map[string]any{"type": "boolean", "description": "Include per-day breakdown rows when include_devices=true"},
+				"include_telemetry": map[string]any{"type": "boolean", "description": "Include in-memory 15m aggregated telemetry summary and buckets"},
+				"telemetry_window":  map[string]any{"type": "string", "enum": []string{"24h", "72h", "7d", "30d"}, "description": "Telemetry window (default '24h')"},
+				"include_incidents": map[string]any{"type": "boolean", "description": "Include recent anomaly incident snapshots"},
+				"incident_limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 64, "description": "Max incident snapshots to return (default 20)"},
 			},
 		},
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			args, err := mcp.DecodeArgs[struct {
-				LiveSamples    int   `json:"live_samples"`
-				IncludeHistory *bool `json:"include_history"`
-				HistoryLimit   int   `json:"history_limit"`
+				LiveSamples      int    `json:"live_samples"`
+				IncludeHistory   *bool  `json:"include_history"`
+				HistoryLimit     int    `json:"history_limit"`
+				IncludeDevices   bool   `json:"include_devices"`
+				DeviceDays       int    `json:"device_days"`
+				IncludeDaily     bool   `json:"include_daily"`
+				IncludeTelemetry bool   `json:"include_telemetry"`
+				TelemetryWindow  string `json:"telemetry_window"`
+				IncludeIncidents bool   `json:"include_incidents"`
+				IncidentLimit    int    `json:"incident_limit"`
 			}](raw)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			winLabel, winDur, _, err := parseTelemetryWindow(args.TelemetryWindow)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
@@ -833,6 +948,61 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				}
 				out["history"] = hist
 				out["history_count"] = len(hist)
+			}
+			if args.IncludeDevices {
+				if dt, ok := s.be.(deviceTrafficBackend); ok {
+					rep := dt.DeviceTraffic(clampInt(args.DeviceDays, 7, 1, 30), args.IncludeDaily)
+					const maxMCPDailyRows = 500
+					if args.IncludeDaily && len(rep.Daily) > maxMCPDailyRows {
+						total := len(rep.Daily)
+						rep.Daily = rep.Daily[total-maxMCPDailyRows:]
+						out["devices"] = struct {
+							stewards.DeviceTrafficReport
+							DailyTruncated  bool `json:"daily_truncated"`
+							DailyTotalCount int  `json:"daily_total_count"`
+						}{
+							DeviceTrafficReport: rep,
+							DailyTruncated:      true,
+							DailyTotalCount:     total,
+						}
+					} else {
+						out["devices"] = rep
+					}
+				} else {
+					out["devices_error"] = "device traffic unavailable"
+				}
+			}
+			if args.IncludeTelemetry {
+				if tb, ok := s.be.(telemetryBackend); ok {
+					buckets := tb.ReadTelemetryBuckets(winDur, 288)
+					if buckets == nil {
+						buckets = []stewards.TelemetryBucket{}
+					}
+					out["telemetry"] = map[string]any{
+						"window":       winLabel,
+						"summary":      tb.TelemetrySummary(winDur),
+						"bucket_count": len(buckets),
+						"buckets":      buckets,
+					}
+				} else {
+					out["telemetry_error"] = "telemetry unavailable"
+				}
+			}
+			if args.IncludeIncidents {
+				if tb, ok := s.be.(telemetryBackend); ok {
+					incLimit := clampInt(args.IncidentLimit, 20, 1, 64)
+					var since time.Time
+					if args.TelemetryWindow != "" {
+						since = time.Now().UTC().Add(-winDur)
+					}
+					incs := tb.ReadIncidents("", since, incLimit)
+					if incs == nil {
+						incs = []stewards.IncidentSnapshot{}
+					}
+					out["incidents"] = incs
+				} else {
+					out["incidents_error"] = "incidents unavailable"
+				}
 			}
 			return mcp.JSONResult(out, fmt.Sprintf("live=%d peak_rx=%d peak_tx=%d", len(samples), peakRx, peakTx)), nil
 		},
@@ -954,15 +1124,21 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 	srv.RegisterTool(mcp.ToolDef{
 		Name:        "stock_hardware_perf",
 		Title:       "Stock Hardware Acceleration & Thermal Telemetry",
-		Description: "Read-only hardware snapshot including Ethernet carrier, driver-reported speed/duplex, cumulative error/drop counters, IPv4 main-table default route presence, conntrack usage, memory/slab, FFE hardware offload flow counts/overflow/slowpath, per-CPU NET_RX softirq distribution, top IRQs, RPS masks, SoC & Wi-Fi chip temperatures, and NAND/MTD bad block count. Use include_network=true for local DHCP, IPv6, wireless uplink hints and clock evidence.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"include_network": map[string]any{"type": "boolean", "description": "Include IPv6, station carrier, DHCP range observations and ZTEPlus clock state. No active probes."}}},
-		ReadOnly:    true, Idempotent: true,
+		Description: "Read-only hardware snapshot including Ethernet carrier, driver-reported speed/duplex, cumulative error/drop counters, IPv4 main-table default route presence, conntrack usage, memory/slab, FFE hardware offload flow counts/overflow/slowpath, per-CPU NET_RX softirq distribution, top IRQs, RPS masks, SoC & Wi-Fi chip temperatures, and NAND/MTD bad block count. Use include_network=true for local DHCP/IPv6/clock evidence, or include_processes/include_routes for safe proc/iproute2 inspection.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"include_network":   map[string]any{"type": "boolean", "description": "Include IPv6, station carrier, DHCP range observations and ZTEPlus clock state. No active probes."},
+			"include_processes": map[string]any{"type": "boolean", "description": "Include top processes by RSS and CPU ticks (reads /proc/<pid>/{stat,status} only; never cmdline/environ)."},
+			"include_routes":    map[string]any{"type": "boolean", "description": "Include bounded IPv4/IPv6 routes, IPv4 policy rules, table 90, and non-link-local IPv6 neighbors."},
+		}},
+		ReadOnly: true, Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			var args struct {
-				Option bool `json:"include_network"`
+				Option           bool `json:"include_network"`
+				IncludeProcesses bool `json:"include_processes"`
+				IncludeRoutes    bool `json:"include_routes"`
 			}
 			if len(raw) > 0 && json.Unmarshal(raw, &args) != nil {
-				return mcp.ErrorResult("Invalid include_network"), nil
+				return mcp.ErrorResult("Invalid arguments"), nil
 			}
 			rep, err := s.be.InspectStockHardwarePerf(ctx)
 			if err != nil {
@@ -976,7 +1152,45 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 				rep.Network = &n
 				rep.IPv4DefaultRoute = n.IPv4Default
 			}
-			return mcp.JSONResult(rep, fmt.Sprintf("conntrack=%d/%d ffe=%d/%d thermals=%d", rep.ConntrackCount, rep.ConntrackMax, rep.FFE.Current, rep.FFE.MaxFlows, len(rep.Thermals))), nil
+			summary := fmt.Sprintf("conntrack=%d/%d ffe=%d/%d thermals=%d", rep.ConntrackCount, rep.ConntrackMax, rep.FFE.Current, rep.FFE.MaxFlows, len(rep.Thermals))
+			if !args.IncludeProcesses && !args.IncludeRoutes {
+				return mcp.JSONResult(rep, summary), nil
+			}
+			wrapped := struct {
+				stocktune.HardwarePerfReport
+				Processes      *netcap.ProcessTopReport     `json:"processes,omitempty"`
+				NetworkInspect *netcap.NetworkInspectReport `json:"network_inspect,omitempty"`
+				InspectErrors  map[string]string            `json:"inspect_errors,omitempty"`
+			}{HardwarePerfReport: rep}
+			addErr := func(k, msg string) {
+				if wrapped.InspectErrors == nil {
+					wrapped.InspectErrors = map[string]string{}
+				}
+				wrapped.InspectErrors[k] = msg
+			}
+			if args.IncludeProcesses {
+				if pb, ok := s.be.(processTopBackend); ok {
+					if pr, perr := pb.ProcessTop(netcap.ProcessTopOpts{}); perr == nil {
+						wrapped.Processes = &pr
+					} else {
+						addErr("processes", perr.Error())
+					}
+				} else {
+					addErr("processes", "process inspection unavailable")
+				}
+			}
+			if args.IncludeRoutes {
+				if nb, ok := s.be.(networkInspectBackend); ok {
+					if nr, nerr := nb.NetworkInspect(ctx); nerr == nil {
+						wrapped.NetworkInspect = &nr
+					} else {
+						addErr("routes", nerr.Error())
+					}
+				} else {
+					addErr("routes", "network inspect unavailable")
+				}
+			}
+			return mcp.JSONResult(wrapped, summary), nil
 		},
 	})
 

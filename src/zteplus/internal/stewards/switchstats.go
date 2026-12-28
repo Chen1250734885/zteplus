@@ -17,8 +17,8 @@ type portReader func(port byte) (netCounters, bool)
 // +16, outbytes at +112) has been verified on live firmware.
 func isVerifiedSwitchtstSHA256(sum string) bool {
 	switch sum {
-	case "4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 V1.0.0.2B4.8000
-		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0": // SR7420 V1.0.0.3B6.8000
+	case "4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 V1.0.0.2B4.8000 / SR7410 7B4 (identical binary)
+		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0": // SR7420 V1.0.0.3B6.8000 / SR7410 8B4 (identical binary)
 		return true
 	default:
 		return false
@@ -44,6 +44,7 @@ type SwitchStats struct {
 // /proc/net/dev counters until individually verified to avoid port mismatches,
 // 32-bit wraparound misreads, or subprocess fork storms on compact hardware.
 var verifiedSwitchBoards = map[string]bool{
+	"SR7410": true,
 	"SR7420": true,
 }
 

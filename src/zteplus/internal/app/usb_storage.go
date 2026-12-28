@@ -41,6 +41,11 @@ type usbProbeCacheEntry struct {
 }
 
 func (a *App) discoverUSBVolumes(force bool) []usbstore.Volume {
+	vols, _ := a.discoverUSBVolumesWithErr(force)
+	return vols
+}
+
+func (a *App) discoverUSBVolumesWithErr(force bool) ([]usbstore.Volume, error) {
 	c := &a.usbProbe
 	now := a.now()
 	c.mu.Lock()
@@ -48,7 +53,7 @@ func (a *App) discoverUSBVolumes(force bool) []usbstore.Volume {
 		out := make([]usbstore.Volume, len(c.vols))
 		copy(out, c.vols)
 		c.mu.Unlock()
-		return out
+		return out, nil
 	}
 	gen := c.gen
 	discover := c.discover
@@ -64,7 +69,7 @@ func (a *App) discoverUSBVolumes(force bool) []usbstore.Volume {
 		vols, err = usbstore.DiscoverVolumes(nil, nil)
 	}
 	if err != nil {
-		vols = nil
+		return nil, err
 	}
 	done := a.now()
 	out := make([]usbstore.Volume, len(vols))
@@ -75,7 +80,14 @@ func (a *App) discoverUSBVolumes(force bool) []usbstore.Volume {
 		c.checked = done
 	}
 	c.mu.Unlock()
-	return out
+	return out, nil
+}
+
+func (a *App) hasCustomUSBDiscover() bool {
+	a.usbProbe.mu.Lock()
+	custom := a.usbProbe.discover != nil
+	a.usbProbe.mu.Unlock()
+	return custom
 }
 
 func (a *App) invalidateUSBCache() {
@@ -100,6 +112,23 @@ func (a *App) ActiveUSBFreeSpace() (int64, bool) {
 		return 0, false
 	}
 	return max(0, vol.FreeBytes), true
+}
+
+// A failed probe cannot confirm removal or release an eject latch.
+func (a *App) usbVolumeProbe(force bool) (mountPoint, volumeID string, execCapable, readOnly, present, known bool) {
+	boundID := strings.TrimSpace(a.store.Plugins().USBVolumeID)
+	if boundID == "" {
+		return "", "", false, false, false, true
+	}
+	vols, err := a.discoverUSBVolumesWithErr(force)
+	if err != nil {
+		return "", "", false, false, false, false
+	}
+	vol, ok := usbstore.ResolveBoundVolume(vols, boundID)
+	if !ok {
+		return "", "", false, false, false, true
+	}
+	return filepath.Clean(vol.MountPoint), vol.VolumeID, vol.ExecCapable, vol.ReadOnly, true, true
 }
 
 func (a *App) activeUSBVolume() (mountPoint, volumeID string, execCapable bool) {
@@ -133,9 +162,7 @@ func (a *App) USBStorageStatus() USBStorageStatus {
 		a.usbBackupMu.Lock()
 		st.LogError, st.Archived, st.Merged, st.DroppedBytes = a.usbLog.problem, a.usbLog.archived, a.usbLog.merged, a.usbLog.lost
 		a.usbBackupMu.Unlock()
-		if m := a.pluginHost.signed.Load(); m != nil {
-			st.Ejected = m.IsVolumeEjected(boundID)
-		}
+		st.Ejected = a.isUSBVolumeEjected(boundID)
 		if vol, ok := usbstore.ResolveBoundVolume(vols, boundID); ok {
 			cp := vol
 			st.ActiveVolume = &cp
@@ -243,6 +270,7 @@ func (a *App) BindUSBVolume(mountPoint string) (USBStorageStatus, error) {
 	}); err != nil {
 		return USBStorageStatus{}, err
 	}
+	a.clearUSBVolumeEjected(volID)
 	a.invalidateUSBCache()
 	return a.USBStorageStatus(), nil
 }
@@ -254,15 +282,41 @@ func (a *App) ejectUSBVolumeWithWork(ctx context.Context, emitDetached bool) err
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	m := h.signed.Load()
-	if m == nil {
-		return nil
+	boundID := strings.TrimSpace(a.store.Plugins().USBVolumeID)
+	var volID string
+	var readOnlyAttached bool
+	if boundID != "" {
+		vols, err := a.discoverUSBVolumesWithErr(true)
+		if err != nil {
+			return err
+		}
+		if rv, ok := usbstore.ResolveBoundVolume(vols, boundID); ok {
+			if rv.ReadOnly {
+				readOnlyAttached = true
+			} else {
+				volID = rv.VolumeID
+			}
+		}
 	}
-	_, volID, _ := a.activeUSBVolume()
-	alreadyEjected := volID != "" && m.IsVolumeEjected(volID)
+	ejectID := volID
+	if ejectID == "" && readOnlyAttached {
+		ejectID = boundID
+	}
+	alreadyEjected := ejectID != "" && a.isUSBVolumeEjected(ejectID)
 	var vol usbstore.Volume
 	var meta *os.Root
-	if p := a.store.Plugins(); !alreadyEjected && volID != "" && (p.USBEvents || p.USBPluginLogs) {
-		vol, meta, _ = a.verifyActiveUSBVolume()
+	if !alreadyEjected && volID != "" {
+		if p := a.store.Plugins(); p.USBEvents || p.USBPluginLogs {
+			vol, meta, _ = a.verifyActiveUSBVolume()
+		}
+	}
+	if m == nil {
+		if meta != nil {
+			meta.Close()
+		}
+		a.markUSBVolumeEjected(ejectID)
+		a.invalidateUSBCache()
+		return nil
 	}
 	err := m.EjectUSB(ctx)
 	if meta != nil {
@@ -270,14 +324,15 @@ func (a *App) ejectUSBVolumeWithWork(ctx context.Context, emitDetached bool) err
 		meta.Close()
 	}
 	if err == nil {
+		a.markUSBVolumeEjected(ejectID)
 		a.hostEvents.mu.Lock()
 		a.hostEvents.lastPublishedUSBID = ""
 		a.hostEvents.mu.Unlock()
 		if emitDetached && !alreadyEjected {
 			m.PublishHostEvent("usb_detached", map[string]any{"ejected": true})
 		}
+		a.invalidateUSBCache()
 	}
-	a.invalidateUSBCache()
 	return err
 }
 

@@ -60,13 +60,32 @@ type linkReading struct {
 	cacheEpoch uint64
 }
 
+const (
+	laninfoMinInterval   = 5 * time.Second
+	laninfoMaxInterval   = 180 * time.Second
+	laninfoHoldWindow    = 35 * time.Second
+	laninfoSeqHoldWindow = 95 * time.Second
+)
+
+type laninfoReading struct {
+	rx, tx  uint64
+	at      time.Time
+	rxBps   int64
+	txBps   int64
+	rateAt  time.Time
+	hasRate bool
+	seq     uint64
+	hasSeq  bool
+}
+
 // LinkMeter is owned by the monitoring goroutine. Invalidate the baseline on
 // every missed reading, roaming event, counter reset or shared Ethernet port.
 type LinkMeter struct {
-	Switch     *SwitchStats
-	OnDelta    func(mac string, rxBytes, txBytes uint64, source string, at time.Time)
-	previous   map[string]linkReading
-	wifiVendor string
+	Switch      *SwitchStats
+	OnDelta     func(mac string, rxBytes, txBytes uint64, source string, at time.Time)
+	previous    map[string]linkReading
+	laninfoPrev map[string]laninfoReading
+	wifiVendor  string
 }
 
 // SetWiFiVendor pins the Wi-Fi driver ("qualcomm" or "mediatek"); empty uses auto-fallback.
@@ -163,4 +182,176 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 		}
 	}
 	m.previous = next
+}
+
+// ApplyLaninfoRates derives fallback RxBps/TxBps (with RateSource = "laninfo")
+// from stock LaninfoDev cumulative byte counters for online, non-internal
+// devices that did not receive a direct "wifi" or "port" rate on this tick.
+// Call it immediately after Sample. It does not invoke OnDelta because callers
+// record LaninfoDev totals separately via DeviceTrafficLedger.RecordCounter.
+func (m *LinkMeter) ApplyLaninfoRates(devices []model.Device, links map[string]DeviceLinkMeta, now time.Time) {
+	if m == nil {
+		return
+	}
+	if len(devices) == 0 || len(links) == 0 {
+		m.laninfoPrev = nil
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	next := make(map[string]laninfoReading, len(links))
+	for i := range devices {
+		d := &devices[i]
+		if !d.Online || d.Internal || d.MAC == "" || d.RateSource != "" {
+			continue
+		}
+		meta, ok := links[d.MAC]
+		if !ok || (meta.RxBytes == 0 && meta.TxBytes == 0) {
+			continue
+		}
+		prev, hasPrev := m.laninfoPrev[d.MAC]
+		if !hasPrev || now.Before(prev.at) || now.Sub(prev.at) > laninfoMaxInterval || meta.RxBytes < prev.rx || meta.TxBytes < prev.tx {
+			next[d.MAC] = laninfoReading{rx: meta.RxBytes, tx: meta.TxBytes, at: now}
+			continue
+		}
+		rxDelta := meta.RxBytes - prev.rx
+		txDelta := meta.TxBytes - prev.tx
+		dt := now.Sub(prev.at)
+		if rxDelta == 0 && txDelta == 0 {
+			// Keep prev.at unchanged so a cached MeshObserver snapshot does not
+			// collapse the next refresh interval and spike the calculated rate.
+			next[d.MAC] = prev
+			if prev.hasRate {
+				if now.Sub(prev.rateAt) <= laninfoHoldWindow {
+					d.RxBps = prev.rxBps
+					d.TxBps = prev.txBps
+				} else {
+					d.RxBps = 0
+					d.TxBps = 0
+				}
+				d.RateSource = "laninfo"
+			}
+			continue
+		}
+		if dt < laninfoMinInterval {
+			next[d.MAC] = prev
+			if prev.hasRate && now.Sub(prev.rateAt) <= laninfoHoldWindow {
+				d.RxBps = prev.rxBps
+				d.TxBps = prev.txBps
+				d.RateSource = "laninfo"
+			}
+			continue
+		}
+		rxBps := int64(float64(rxDelta) * 8 / dt.Seconds())
+		txBps := int64(float64(txDelta) * 8 / dt.Seconds())
+		if rxBps < 0 {
+			rxBps = 0
+		}
+		if txBps < 0 {
+			txBps = 0
+		}
+		d.RxBps = rxBps
+		d.TxBps = txBps
+		d.RateSource = "laninfo"
+		next[d.MAC] = laninfoReading{
+			rx:      meta.RxBytes,
+			tx:      meta.TxBytes,
+			at:      now,
+			rxBps:   rxBps,
+			txBps:   txBps,
+			rateAt:  now,
+			hasRate: true,
+		}
+	}
+	m.laninfoPrev = next
+}
+
+// ApplyLaninfoRatesSnapshot derives fallback RxBps/TxBps using MeshObserver's
+// actual fetch timestamp and monotonic refresh sequence number. Identical seq
+// values hold the last valid rate across the full 60s standalone cache TTL
+// (up to 95s) without dropping to 0 at 35s; a new seq computes exact
+// dt = fetchedAt.Sub(prev.at) and advances the baseline even when byte delta is
+// 0 so idle clients accurately report 0 bps. When seq == 0 it falls back to
+// ApplyLaninfoRates.
+func (m *LinkMeter) ApplyLaninfoRatesSnapshot(devices []model.Device, links map[string]DeviceLinkMeta, fetchedAt time.Time, seq uint64, now time.Time) {
+	if seq == 0 || fetchedAt.IsZero() {
+		m.ApplyLaninfoRates(devices, links, now)
+		return
+	}
+	if m == nil {
+		return
+	}
+	if len(devices) == 0 || len(links) == 0 {
+		m.laninfoPrev = nil
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	next := make(map[string]laninfoReading, len(links))
+	for i := range devices {
+		d := &devices[i]
+		if !d.Online || d.Internal || d.MAC == "" || d.RateSource != "" {
+			continue
+		}
+		meta, ok := links[d.MAC]
+		if !ok || (meta.RxBytes == 0 && meta.TxBytes == 0) {
+			continue
+		}
+		prev, hasPrev := m.laninfoPrev[d.MAC]
+		if hasPrev && prev.hasSeq && prev.seq == seq {
+			next[d.MAC] = prev
+			if prev.hasRate {
+				if !now.Before(prev.rateAt) && now.Sub(prev.rateAt) <= laninfoSeqHoldWindow {
+					d.RxBps = prev.rxBps
+					d.TxBps = prev.txBps
+				} else {
+					d.RxBps = 0
+					d.TxBps = 0
+				}
+				d.RateSource = "laninfo"
+			}
+			continue
+		}
+		if !hasPrev || fetchedAt.Before(prev.at) || fetchedAt.Sub(prev.at) > laninfoMaxInterval || meta.RxBytes < prev.rx || meta.TxBytes < prev.tx {
+			next[d.MAC] = laninfoReading{rx: meta.RxBytes, tx: meta.TxBytes, at: fetchedAt, seq: seq, hasSeq: true}
+			continue
+		}
+		dt := fetchedAt.Sub(prev.at)
+		if dt < laninfoMinInterval {
+			next[d.MAC] = prev
+			if prev.hasRate && !now.Before(prev.rateAt) && now.Sub(prev.rateAt) <= laninfoSeqHoldWindow {
+				d.RxBps = prev.rxBps
+				d.TxBps = prev.txBps
+				d.RateSource = "laninfo"
+			}
+			continue
+		}
+		rxDelta := meta.RxBytes - prev.rx
+		txDelta := meta.TxBytes - prev.tx
+		rxBps := int64(float64(rxDelta) * 8 / dt.Seconds())
+		txBps := int64(float64(txDelta) * 8 / dt.Seconds())
+		if rxBps < 0 {
+			rxBps = 0
+		}
+		if txBps < 0 {
+			txBps = 0
+		}
+		d.RxBps = rxBps
+		d.TxBps = txBps
+		d.RateSource = "laninfo"
+		next[d.MAC] = laninfoReading{
+			rx:      meta.RxBytes,
+			tx:      meta.TxBytes,
+			at:      fetchedAt,
+			rxBps:   rxBps,
+			txBps:   txBps,
+			rateAt:  fetchedAt,
+			hasRate: true,
+			seq:     seq,
+			hasSeq:  true,
+		}
+	}
+	m.laninfoPrev = next
 }

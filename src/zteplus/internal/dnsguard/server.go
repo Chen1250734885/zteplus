@@ -122,6 +122,7 @@ type Server struct {
 	policy      *Server
 	pausedTo    time.Time
 	ring        *util.Ring[LogEntry]
+	analytics   *dnsAnalytics
 	now         func() time.Time
 	day         time.Time
 	blocked     int
@@ -196,6 +197,7 @@ func New(cfg Config) *Server {
 		whitelist: NewDomainSet(),
 		blacklist: NewDomainSet(),
 		ring:      util.NewRing[LogEntry](cfg.RingSize),
+		analytics: newDNSAnalytics(now),
 		now:       now,
 		closed:    make(chan struct{}),
 		activeTCP: make(map[net.Conn]struct{}),
@@ -1451,6 +1453,9 @@ func (s *Server) log(e LogEntry) {
 		}
 	}
 	s.mu.Unlock()
+	if s.analytics != nil {
+		s.analytics.record(e)
+	}
 	s.ring.Add(e)
 }
 
@@ -1555,8 +1560,17 @@ func (s *Server) FilterEntries(f LogFilter) []LogEntry {
 	return matched
 }
 
-// ClearLogs empties the in-memory ring.
-func (s *Server) ClearLogs() { s.ring.Reset() }
+// ClearLogs empties the in-memory ring and resets analytics history so cleared
+// queried/blocked/failing domains do not remain visible via API or MCP.
+func (s *Server) ClearLogs() {
+	if s.policy != nil {
+		s.policy.ClearLogs()
+	}
+	s.ring.Reset()
+	if s.analytics != nil {
+		s.analytics.reset()
+	}
+}
 
 // SetBlockMode selects nxdomain or refused.
 func (s *Server) SetBlockMode(mode string) error {

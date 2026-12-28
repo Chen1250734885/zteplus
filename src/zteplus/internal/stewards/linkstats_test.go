@@ -135,3 +135,176 @@ func TestApstatsFallbackAndMultiLANPorts(t *testing.T) {
 		t.Fatalf("DeviceRegistry.SetTraffic dropped wifi telemetry: %+v", got)
 	}
 }
+
+func TestApplyLaninfoRatesFallbackAndEdgeCases(t *testing.T) {
+	const (
+		macFallback = "02:00:00:00:00:21"
+		macWiFi     = "02:00:00:00:00:22"
+		macPort     = "02:00:00:00:00:23"
+		macOffline  = "02:00:00:00:00:24"
+		macInternal = "02:00:00:00:00:25"
+	)
+	deltaCalls := 0
+	m := &LinkMeter{
+		OnDelta: func(string, uint64, uint64, string, time.Time) { deltaCalls++ },
+	}
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	devs := []model.Device{
+		{MAC: macFallback, Online: true},
+		{MAC: macWiFi, Online: true, RateSource: "wifi", RxBps: 777, TxBps: 888},
+		{MAC: macPort, Online: true, RateSource: "port", RxBps: 333, TxBps: 444},
+		{MAC: macOffline, Online: false},
+		{MAC: macInternal, Online: true, Internal: true},
+	}
+	links := map[string]DeviceLinkMeta{
+		macFallback: {Active: true, RxBytes: 1000, TxBytes: 2000},
+		macWiFi:     {Active: true, RxBytes: 1000, TxBytes: 2000},
+		macPort:     {Active: true, RxBytes: 1000, TxBytes: 2000},
+		macOffline:  {Active: false, RxBytes: 1000, TxBytes: 2000},
+		macInternal: {Active: true, RxBytes: 1000, TxBytes: 2000},
+	}
+
+	// 1. Baseline call: no rate yet.
+	m.ApplyLaninfoRates(devs, links, base)
+	if devs[0].RateSource != "" || devs[0].RxBps != 0 || devs[0].TxBps != 0 {
+		t.Fatalf("expected baseline tick to leave RateSource empty, got %+v", devs[0])
+	}
+
+	// 2. Short interval (< 5s) with changed counters must not divide by 2s.
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 26000, TxBytes: 7000}
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(2*time.Second))
+	if devs[0].RateSource != "" {
+		t.Fatalf("short interval <5s should not publish laninfo rate, got %+v", devs[0])
+	}
+
+	// 3. Valid 25s interval computes exact average rate (25000*8/25 = 8000, 5000*8/25 = 1600)
+	//    without disturbing wifi/port/offline/internal entries or calling OnDelta.
+	m.ApplyLaninfoRates(devs, links, base.Add(25*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 8000 || devs[0].TxBps != 1600 {
+		t.Fatalf("laninfo rate mismatch: %+v", devs[0])
+	}
+	if devs[1].RateSource != "wifi" || devs[1].RxBps != 777 || devs[1].TxBps != 888 {
+		t.Fatalf("wifi device overwritten: %+v", devs[1])
+	}
+	if devs[2].RateSource != "port" || devs[2].RxBps != 333 || devs[2].TxBps != 444 {
+		t.Fatalf("port device overwritten: %+v", devs[2])
+	}
+	if devs[3].RateSource != "" || devs[4].RateSource != "" {
+		t.Fatalf("offline/internal device should stay unrated: %+v %+v", devs[3], devs[4])
+	}
+	if deltaCalls != 0 {
+		t.Fatalf("ApplyLaninfoRates must not invoke OnDelta, got %d calls", deltaCalls)
+	}
+
+	// 4. Cached unchanged snapshot at +30s (5s after last refresh) holds last rate.
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(30*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 8000 || devs[0].TxBps != 1600 {
+		t.Fatalf("cached unchanged snapshot did not hold rate: %+v", devs[0])
+	}
+
+	// 5. Next refresh at +50s computes true 25s interval (not 20s spike).
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 51000, TxBytes: 12000}
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(50*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 8000 || devs[0].TxBps != 1600 {
+		t.Fatalf("post-cache refresh spiked or drifted: %+v", devs[0])
+	}
+
+	// 6. Unchanged counters beyond hold window (35s) drop cleanly to 0 bps.
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(90*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 0 || devs[0].TxBps != 0 {
+		t.Fatalf("idle device past hold window should report 0 laninfo bps: %+v", devs[0])
+	}
+
+	// 7. Counter reset clears rate and re-baselines cleanly.
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 500, TxBytes: 100}
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(100*time.Second))
+	if devs[0].RateSource != "" || devs[0].RxBps != 0 || devs[0].TxBps != 0 {
+		t.Fatalf("counter reset should clear rate and re-baseline: %+v", devs[0])
+	}
+
+	// 8. Subsequent valid delta after reset works again.
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 1500, TxBytes: 600}
+	m.ApplyLaninfoRates(devs, links, base.Add(110*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 800 || devs[0].TxBps != 400 {
+		t.Fatalf("post-reset laninfo rate mismatch: %+v", devs[0])
+	}
+
+	// 9. Stale interval (> 180s) resets baseline instead of averaging hours.
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 999999, TxBytes: 999999}
+	devs[0].RateSource, devs[0].RxBps, devs[0].TxBps = "", 0, 0
+	m.ApplyLaninfoRates(devs, links, base.Add(400*time.Second))
+	if devs[0].RateSource != "" {
+		t.Fatalf("stale interval >180s must reset baseline: %+v", devs[0])
+	}
+
+	// 10. Clock moving backwards resets baseline safely.
+	links[macFallback] = DeviceLinkMeta{Active: true, RxBytes: 1005000, TxBytes: 1005000}
+	m.ApplyLaninfoRates(devs, links, base.Add(390*time.Second))
+	if devs[0].RateSource != "" {
+		t.Fatalf("backward clock jump must reset baseline: %+v", devs[0])
+	}
+
+	// 11. Empty links clears stale baseline map.
+	m.ApplyLaninfoRates(devs, nil, base.Add(400*time.Second))
+	if len(m.laninfoPrev) != 0 {
+		t.Fatalf("expected empty links to clear laninfoPrev, got %+v", m.laninfoPrev)
+	}
+}
+
+func TestApplyLaninfoRatesSnapshot60sCacheCycle(t *testing.T) {
+	const mac = "02:00:00:00:00:31"
+	m := &LinkMeter{}
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	makeDevs := func() []model.Device { return []model.Device{{MAC: mac, Online: true}} }
+
+	// seq=1 baseline at t=0.
+	links1 := map[string]DeviceLinkMeta{mac: {Active: true, RxBytes: 1000, TxBytes: 500}}
+	devs := makeDevs()
+	m.ApplyLaninfoRatesSnapshot(devs, links1, base, 1, base)
+	if devs[0].RateSource != "" {
+		t.Fatalf("baseline seq=1 should leave RateSource empty, got %+v", devs[0])
+	}
+
+	// seq=2 at t=60s: 60000B rx / 60s = 8000 bps, 15000B tx / 60s = 2000 bps.
+	fetched2 := base.Add(60 * time.Second)
+	links2 := map[string]DeviceLinkMeta{mac: {Active: true, RxBytes: 61000, TxBytes: 15500}}
+	devs = makeDevs()
+	m.ApplyLaninfoRatesSnapshot(devs, links2, fetched2, 2, fetched2)
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 8000 || devs[0].TxBps != 2000 {
+		t.Fatalf("seq=2 rate mismatch: %+v", devs[0])
+	}
+
+	// Repeated polls seeing cached seq=2 across full 60s standalone TTL (including >35s!)
+	// must hold the valid rate cleanly without dropping to 0.
+	for _, age := range []time.Duration{10 * time.Second, 40 * time.Second, 58 * time.Second, 94 * time.Second} {
+		devs = makeDevs()
+		m.ApplyLaninfoRatesSnapshot(devs, links2, fetched2, 2, fetched2.Add(age))
+		if devs[0].RateSource != "laninfo" || devs[0].RxBps != 8000 || devs[0].TxBps != 2000 {
+			t.Fatalf("cached seq=2 dropped rate at age=%v: %+v", age, devs[0])
+		}
+	}
+
+	// Past 95s hold window, stale cached seq=2 drops to 0.
+	devs = makeDevs()
+	m.ApplyLaninfoRatesSnapshot(devs, links2, fetched2, 2, fetched2.Add(96*time.Second))
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 0 || devs[0].TxBps != 0 {
+		t.Fatalf("stale seq=2 past 95s should report 0 bps: %+v", devs[0])
+	}
+
+	// New seq=3 at t=120s with ZERO byte delta resets idle client accurately to 0 bps
+	// and advances baseline to t=120s.
+	fetched3 := base.Add(120 * time.Second)
+	devs = makeDevs()
+	m.ApplyLaninfoRatesSnapshot(devs, links2, fetched3, 3, fetched3)
+	if devs[0].RateSource != "laninfo" || devs[0].RxBps != 0 || devs[0].TxBps != 0 {
+		t.Fatalf("idle new seq=3 should reset rate to 0 bps: %+v", devs[0])
+	}
+	if prev := m.laninfoPrev[mac]; !prev.at.Equal(fetched3) || prev.seq != 3 {
+		t.Fatalf("idle new seq=3 did not advance baseline: %+v", prev)
+	}
+}

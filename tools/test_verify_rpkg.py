@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -289,6 +290,68 @@ class VerifyRpkgTests(unittest.TestCase):
                 "bin/run.sh": b"#!/bin/sh\necho ok\n",
             }))
 
+    def test_host_api_readonly_scopes_and_manifest_parity(self):
+        base = {
+            "format": 1,
+            "id": "stats-reader",
+            "name": "Stats Reader",
+            "version": "1.0.0",
+            "arch": "any",
+            "kind": "service",
+            "entry": "bin/run.sh",
+        }
+        # All three read-only telemetry scopes (including whitespace/case variants and dedup).
+        ok_manifest = dict(base, host_api=[" Traffic:Read ", "dns:read", "SYSTEM:READ", "traffic:read"])
+        verifier._validate_manifest(ok_manifest)
+        rep = verifier.verify_package(_make_rpkg({
+            "manifest.json": json.dumps(ok_manifest).encode("utf-8"),
+            "bin/run.sh": b"#!/bin/sh\necho ok\n",
+        }))
+        self.assertEqual(rep["id"], "stats-reader")
+
+        # Unknown and mutating/raw scopes must still fail.
+        for bad_scope in ("root:exec", "traffic:write", "dns:write", "system:write", "dns:raw"):
+            with self.subTest(bad_scope=bad_scope), self.assertRaises(ValueError):
+                verifier.verify_package(_make_rpkg({
+                    "manifest.json": json.dumps(dict(base, host_api=[bad_scope])).encode("utf-8"),
+                    "bin/run.sh": b"#!/bin/sh\necho ok\n",
+                }))
+
+        # Direct parity check against Go source-of-truth in src/zteplus/internal/rpkg/manifest.go.
+        manifest_go = (
+            Path(__file__).resolve().parents[1]
+            / "src" / "zteplus" / "internal" / "rpkg" / "manifest.go"
+        )
+        src = manifest_go.read_text(encoding="utf-8")
+        const_map = dict(re.findall(r'^\s*(Scope[A-Za-z0-9_]+)\s*=\s*"([^"]+)"', src, re.MULTILINE))
+        self.assertTrue(const_map, "failed to parse Scope* constants from manifest.go")
+        switch_match = re.search(
+            r'for _, raw := range m\.HostAPI \{.*?switch sc \{(.*?)default:',
+            src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(switch_match, "failed to locate HostAPI switch in manifest.go")
+        case_lines = re.findall(r'^\s*case\s+(.*):\s*$', switch_match.group(1), re.MULTILINE)
+        self.assertTrue(case_lines, "failed to parse HostAPI case clauses from manifest.go")
+        case_tokens = [tok.strip() for line in case_lines for tok in line.split(",") if tok.strip()]
+        go_case_scopes = set()
+        for tok in case_tokens:
+            if tok.startswith('"') and tok.endswith('"'):
+                go_case_scopes.add(tok[1:-1])
+            else:
+                self.assertIn(tok, const_map, f"unknown scope constant {tok!r} in manifest.go switch")
+                go_case_scopes.add(const_map[tok])
+        self.assertEqual(
+            verifier.HOST_API_SCOPES,
+            frozenset(const_map.values()),
+            "tools/verify_rpkg.py HOST_API_SCOPES drifted from manifest.go Scope* constants",
+        )
+        self.assertEqual(
+            verifier.HOST_API_SCOPES,
+            frozenset(go_case_scopes),
+            "tools/verify_rpkg.py HOST_API_SCOPES drifted from manifest.go HostAPI switch",
+        )
+
     def test_m31_and_l2_validation_parity_rules(self):
         # 1. @every fractional, compound, and leading-plus Go durations within [30s, 7d].
         task_base = {
@@ -469,6 +532,16 @@ class VerifyRpkgTests(unittest.TestCase):
                 "format": 1, "id": "par-da-badpath", "name": "Parity DA BadPath", "version": "1.0.0",
                 "arch": "any", "kind": "service", "entry": "bin/run.sh",
                 "web_ui": {"unix_socket": True, "device_action": {"label": "限速与连接", "path": "//evil.test/#mac={mac}"}},
+            }),
+            ("host_api_readonly_scopes", True, {
+                "format": 1, "id": "par-host-api-ro", "name": "Parity Host API RO", "version": "1.0.0",
+                "arch": "any", "kind": "service", "entry": "bin/run.sh",
+                "host_api": [" Traffic:Read ", "dns:read", "SYSTEM:READ"],
+            }),
+            ("host_api_invalid_scope", False, {
+                "format": 1, "id": "par-host-api-bad", "name": "Parity Host API Bad", "version": "1.0.0",
+                "arch": "any", "kind": "service", "entry": "bin/run.sh",
+                "host_api": ["traffic:write"],
             }),
         ]
         for suffix, valid in (("x", True), ("xx", False)):

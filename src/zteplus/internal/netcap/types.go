@@ -322,6 +322,43 @@ type ConntrackEntry struct {
 	Bytes     uint64 `json:"bytes,omitempty"`
 	Mark      string `json:"mark,omitempty"`
 	Assured   bool   `json:"assured,omitempty"`
+	Unreplied bool   `json:"unreplied,omitempty"`
+}
+
+// ConntrackSummaryOpts configures streaming /proc/net/nf_conntrack aggregation.
+type ConntrackSummaryOpts struct {
+	ProcPath string `json:"-"`               // default "/proc/net/nf_conntrack" (test seam)
+	MaxPath  string `json:"-"`               // default "/proc/sys/net/netfilter/nf_conntrack_max"
+	TopN     int    `json:"top_n,omitempty"` // default 10, max 20 (applies to TopClients and TopDstPorts)
+}
+
+// ConntrackClientRank aggregates connection counts for one source IP.
+type ConntrackClientRank struct {
+	IP        string `json:"ip"`
+	Total     int    `json:"total"`
+	TCP       int    `json:"tcp,omitempty"`
+	UDP       int    `json:"udp,omitempty"`
+	WAN       int    `json:"wan,omitempty"`
+	Unreplied int    `json:"unreplied,omitempty"`
+}
+
+// ConntrackPortRank aggregates external/WAN destination port counts.
+type ConntrackPortRank struct {
+	Proto string `json:"proto"`
+	Port  int    `json:"port"`
+	Count int    `json:"count"`
+}
+
+// ConntrackSummary is a compact single-pass aggregation of /proc/net/nf_conntrack.
+type ConntrackSummary struct {
+	Total          int                   `json:"total"`
+	Max            int                   `json:"max,omitempty"`
+	Percent        float64               `json:"percent,omitempty"`
+	UnrepliedCount int                   `json:"unreplied_count"`
+	ByProto        map[string]int        `json:"by_proto"`
+	ByState        map[string]int        `json:"by_state"`
+	TopClients     []ConntrackClientRank `json:"top_clients"`
+	TopDstPorts    []ConntrackPortRank   `json:"top_dst_ports"`
 }
 
 // ConntrackReport summarises /proc/net/nf_conntrack.
@@ -333,24 +370,81 @@ type ConntrackReport struct {
 	Entries   []ConntrackEntry `json:"entries"`
 }
 
-// LogTailOpts configures bounded read-only tmpfs log tailing.
+// LogTailOpts configures bounded read-only tmpfs / kernel log tailing.
 type LogTailOpts struct {
-	RuntimeDir   string `json:"-"`                       // cfg.RuntimeDir (reads <RuntimeDir>/logs/<allowed>)
-	Source       string `json:"source"`                  // "init" | "daemon"
-	Lines        int    `json:"lines,omitempty"`         // default 100, max 300
-	MaxBytes     int64  `json:"max_bytes,omitempty"`     // default 64 KiB, max 128 KiB
-	Contains     string `json:"contains,omitempty"`      // case-insensitive substring filter
-	ScrubSecrets bool   `json:"scrub_secrets,omitempty"` // redacts Bearer/password/token patterns
+	RuntimeDir   string    `json:"-"`                       // cfg.RuntimeDir (reads <RuntimeDir>/logs/<allowed>)
+	Source       string    `json:"source"`                  // "init" | "daemon" (ignored by ReadKernelLogs)
+	Lines        int       `json:"lines,omitempty"`         // default 100, max 300
+	MaxBytes     int64     `json:"max_bytes,omitempty"`     // default 64 KiB, max 128 KiB (512 KiB cap for ReadKernelLogs)
+	Contains     string    `json:"contains,omitempty"`      // case-insensitive substring filter
+	Level        string    `json:"level,omitempty"`         // "" | "all" | "warn_error"
+	SinceMinutes int       `json:"since_minutes,omitempty"` // keeps lines within last N minutes when timestamp is parseable; un-timestamped lines are kept
+	ScrubSecrets bool      `json:"scrub_secrets,omitempty"` // redacts tokens, passwords, cookies, Authorization, PPPoE/Wi-Fi secrets, SSH pubkeys & sha1!! fingerprints
+	Now          time.Time `json:"-"`                       // optional clock seam for deterministic SinceMinutes tests
 }
 
-// LogTailReport is one bounded tail snapshot of an allowlisted tmpfs log.
+// BootLogOpts configures bounded read-only boot log reading across ssh-boot and zteplus-boot logs.
+type BootLogOpts struct {
+	Paths        []string  `json:"-"`                       // default ["/var/log/ssh-boot.log", "/var/log/zteplus-boot.log"] (test seam)
+	Lines        int       `json:"lines,omitempty"`         // default 100, max 300
+	MaxBytes     int64     `json:"max_bytes,omitempty"`     // per-file tail cap: default 64 KiB, max 128 KiB
+	Contains     string    `json:"contains,omitempty"`      // case-insensitive substring filter
+	Level        string    `json:"level,omitempty"`         // "" | "all" | "warn_error"
+	SinceMinutes int       `json:"since_minutes,omitempty"` // keeps lines within last N minutes when timestamp is parseable; un-timestamped lines are kept
+	Now          time.Time `json:"-"`                       // optional clock seam for deterministic SinceMinutes tests
+}
+
+// LogTailReport is one bounded tail snapshot of an allowlisted tmpfs, kernel, or boot log.
 type LogTailReport struct {
-	Source    string   `json:"source"`
-	File      string   `json:"file"`
-	Exists    bool     `json:"exists"`
-	SizeBytes int64    `json:"size_bytes"`
-	Truncated bool     `json:"truncated"`
-	Lines     []string `json:"lines"`
+	Source     string   `json:"source"`
+	File       string   `json:"file"`
+	Exists     bool     `json:"exists"`
+	SizeBytes  int64    `json:"size_bytes"`
+	Truncated  bool     `json:"truncated"`
+	Lines      []string `json:"lines"`
+	Highlights []string `json:"highlights,omitempty"` // up to 15 critical kernel events (ReadKernelLogs)
+}
+
+// ProcessTopOpts configures pure-Go /proc process inspection (stat + status only).
+type ProcessTopOpts struct {
+	ProcRoot string `json:"-"`                   // default "/proc" (test seam)
+	RSSLimit int    `json:"rss_limit,omitempty"` // default 12, max 25
+	CPULimit int    `json:"cpu_limit,omitempty"` // default 10, max 25
+}
+
+// ProcessEntry holds safe non-secret process metrics from /proc/<pid>/{stat,status}.
+type ProcessEntry struct {
+	PID      int    `json:"pid"`
+	Comm     string `json:"comm"`
+	State    string `json:"state,omitempty"`
+	RSSBytes uint64 `json:"rss_bytes"`
+	Threads  int    `json:"threads"`
+	CPUTicks uint64 `json:"cpu_ticks"`
+}
+
+// ProcessTopReport summarises the heaviest processes by RSS and CPU ticks.
+type ProcessTopReport struct {
+	TotalProcesses int            `json:"total_processes"`
+	TopByRSS       []ProcessEntry `json:"top_by_rss"`
+	TopByCPU       []ProcessEntry `json:"top_by_cpu"`
+}
+
+// IPv6NeighborGroup groups non-link-local reachable/stale IPv6 addresses by MAC.
+type IPv6NeighborGroup struct {
+	MAC   string   `json:"mac"`
+	Addrs []string `json:"addrs"`
+}
+
+// NetworkInspectReport holds bounded read-only routing, policy-rule, and IPv6 neighbor snapshots.
+type NetworkInspectReport struct {
+	IPv4Routes     []string            `json:"ipv4_routes"`
+	IPv6Routes     []string            `json:"ipv6_routes"`
+	IPv4Rules      []string            `json:"ipv4_rules"`
+	Table90Routes  []string            `json:"table90_routes,omitempty"`
+	Table90Present bool                `json:"table90_present"`
+	IPv6Neighbors  []IPv6NeighborGroup `json:"ipv6_neighbors"`
+	Truncated      bool                `json:"truncated,omitempty"`
+	Errors         []string            `json:"errors,omitempty"`
 }
 
 func isFakeIPString(s string) bool {

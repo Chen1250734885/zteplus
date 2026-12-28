@@ -141,11 +141,12 @@ func (a *App) pluginNotify(ctx context.Context, msg rpkghost.PluginNotifyMessage
 	if msg.EventKey != "" {
 		evType += ":" + msg.EventKey
 	}
+	data := map[string]string{"plugin_id": msg.PluginID, "level": msg.Level}
 	err := a.notify.SendDirect(ctx, model.Event{
 		Type:    evType,
 		Title:   title,
 		Message: msg.Message,
-		Data:    map[string]string{"plugin_id": msg.PluginID, "level": msg.Level},
+		Data:    data,
 		Time:    a.now(),
 	})
 	if err != nil {
@@ -231,11 +232,57 @@ func (a *App) signedHostOptions() rpkghost.Options {
 		UpstreamDNS:         a.pluginUpstreamDNS,
 		EnableHostBridge:    true,
 		USBActiveVolume:     a.activeUSBVolume,
+		USBVolumeProbe:      a.usbVolumeProbe,
+		USBIsVolumeEjected:  a.isUSBVolumeEjectedLocal,
+		USBSetVolumeEjected: a.setUSBVolumeEjected,
+		USBClearEjected:     a.clearUSBVolumesEjectedExcept,
 		BuiltinBoxPath:      a.builtinBoxPath,
 		BuiltinApplets:      a.BuiltinApplets(),
 		MaxExecCacheBytes:   maxExecCache,
 		DevicesSnapshot: func() any {
 			return a.Devices()
+		},
+		TrafficSummarySnapshot: func() any {
+			return map[string]any{
+				"wan":       a.mon.WAN(),
+				"telemetry": a.TelemetrySummary(24 * time.Hour),
+			}
+		},
+		DeviceTrafficSnapshot: func(days int, includeDaily bool) any {
+			return a.DeviceTraffic(days, includeDaily)
+		},
+		DNSStatsSnapshot: func() any {
+			// Strictly privacy-safe aggregate: NEVER call a.dns.Analytics here.
+			if a.dns == nil {
+				return map[string]any{}
+			}
+			return a.dns.PublicStats(10)
+		},
+		SystemHealthSnapshot: func() any {
+			cur := a.store.Get()
+			hw := a.Hardware()
+			_, live := a.mon.Snapshot()
+			tempC, conntrackMax, ffeFlows, _ := a.refreshCachedHWTelemetry(a.now())
+			flashFree, _ := a.flashFree(cur.Plugins.Dir)
+			_, conditions := a.health.snapshot()
+			usbFree, usbBound := a.ActiveUSBFreeSpace()
+			return map[string]any{
+				"uptime_s":         int64(time.Since(a.started).Seconds()),
+				"cpu_percent":      live.CPUPercent,
+				"mem_total_bytes":  live.MemTotal,
+				"mem_avail_bytes":  live.MemAvailable,
+				"temp_c":           tempC,
+				"conntrack":        live.Conntrack,
+				"conntrack_max":    conntrackMax,
+				"ffe_flows":        ffeFlows,
+				"flash_free_bytes": flashFree,
+				"plugin_issues":    a.pluginIssuesCount(),
+				"usb_present":      hw.USB.Present,
+				"usb_bound":        usbBound,
+				"usb_free_bytes":   usbFree,
+				"clock_suspect":    a.clockStatus().Suspect,
+				"conditions":       conditions,
+			}
 		},
 		NetworkSnapshot: func() any {
 			cur := a.store.Get()

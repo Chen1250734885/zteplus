@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -329,6 +330,10 @@ func parseConntrackLine(line string) (ConntrackEntry, bool) {
 			e.Assured = true
 			continue
 		}
+		if tok == "[UNREPLIED]" {
+			e.Unreplied = true
+			continue
+		}
 		k, v, ok := strings.Cut(tok, "=")
 		if !ok {
 			continue
@@ -400,38 +405,190 @@ var allowedLogFiles = map[string]string{
 	"daemon": "daemon.log",
 }
 
+const secretFieldPattern = `cookie|set-cookie|password|passwd|pwd|secret|token|ha[_-]?token|ai[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?(?:secret|id|token)|client[_-]?secret|api[_-]?key|x-api-key|x-auth-token|x-ha-token|access[_-]?key|secret[_-]?key|private[_-]?key|passphrase|wpa[_-]?passphrase|wpa[_-]?psk|psk|pre[_-]?shared[_-]?key|sae[_-]?password|pppoe[_-]?(?:pass(?:word|wd)?|pwd|secret|chap|pap)|ppp[_-]?(?:pass(?:word|wd)?|pwd|secret)|wifi[_-]?(?:pass(?:word|wd)?|pwd|key|psk|secret)|wlan[_-]?(?:pass(?:word|wd)?|pwd|key|psk|secret)|chap[_-]?secret|pap[_-]?secret`
+
 var (
+	reAuthHeader   = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*)(?:(bearer|basic|digest|token)\s+)?([^\s"',;]+)`)
+	reCookieHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie\s*:\s*)([^\r\n"]+)`)
 	reBearerSecret = regexp.MustCompile(`(?i)\b(Bearer\s+)([^\s"',;]+)`)
-	reJSONSecret   = regexp.MustCompile(`(?i)("(?:authorization|password|passwd|secret|token|ha[_-]?token|ai[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?secret|client[_-]?secret|api[_-]?key|x-api-key)"\s*:\s*")([^"]*)(")`)
-	reKVSecret     = regexp.MustCompile(`(?i)\b(authorization|password|passwd|secret|token|ha[_-]?token|ai[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?secret|client[_-]?secret|api[_-]?key)(\s*[:=]\s*)(?:"([^"]+)"|'([^']+)'|([^\s"',;&]+))`)
-	reQuerySecret  = regexp.MustCompile(`(?i)([?&](?:token|key|secret|password|passwd|auth|sig|signature|access_token)=)([^&\s"',;]+)`)
+	reJSONSecret   = regexp.MustCompile(`(?i)("(?:authorization|` + secretFieldPattern + `)"\s*:\s*")((?:\\.|[^"\\])*)(")`)
+	reKVSecret     = regexp.MustCompile(`(?i)\b(` + secretFieldPattern + `)(\s*[:=]\s*)(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([^\s"',;&]+))`)
+	reQuerySecret  = regexp.MustCompile(`(?i)([?&](?:token|key|secret|password|passwd|auth|sig|signature|access_token|refresh_token|api_key|apikey|cookie|session_id|passphrase|psk)=)([^&\s"',;]+)`)
 	reURLUserInfo  = regexp.MustCompile(`(?i)(https?://)([^/\s:@]+:[^/\s@]+@)`)
 	reTelegramBot  = regexp.MustCompile(`(/bot)([0-9]+:[A-Za-z0-9_-]{10,})(/)`)
+	reSSHPubKey    = regexp.MustCompile(`(?i)\b((?:ssh-(?:ed25519|rsa|ecdsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+)([^\s"',;]+)`)
+	reDropbearFP   = regexp.MustCompile(`(?i)(sha1!!\s*)([^\s"',;]+)`)
+	reSSHSHA256FP  = regexp.MustCompile(`(?i)\b(SHA256:)([A-Za-z0-9+/=_-]{16,})`)
+
+	reWarnErrorLine = regexp.MustCompile(`(?i)(?:^|[^a-z])(warn(?:ing)?|error|fail(?:ed|ure|ing)?|panic|oom|timeout|timed\s+out|refused|denied|err)(?:$|[^a-z])`)
+	reISOTimestamp  = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b`)
+	reGoTimestamp   = regexp.MustCompile(`\b(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\b`)
 )
 
-// ScrubSecrets redacts bearer tokens, HA/AI/API tokens, JSON-quoted secret
-// fields, URL userinfo, sensitive query parameters, and Telegram bot paths.
+// ScrubSecrets redacts bearer/auth headers, cookies, HA/AI/API tokens,
+// PPPoE/Wi-Fi secrets, JSON-quoted secret fields, URL userinfo, sensitive query
+// parameters, Telegram bot paths, SSH public keys, and Dropbear/SHA256 fingerprints.
 func ScrubSecrets(line string) string {
-	s := reBearerSecret.ReplaceAllString(line, "${1}[REDACTED]")
-	s = reJSONSecret.ReplaceAllString(s, `${1}[REDACTED]${3}`)
-	s = reKVSecret.ReplaceAllString(s, "${1}${2}[REDACTED]")
-	s = reQuerySecret.ReplaceAllString(s, "${1}[REDACTED]")
-	s = reURLUserInfo.ReplaceAllString(s, "${1}[REDACTED]@")
-	s = reTelegramBot.ReplaceAllString(s, "${1}[REDACTED]${3}")
+	if line == "" {
+		return line
+	}
+	s := line
+	low := strings.ToLower(line)
+	hasColon := strings.IndexByte(line, ':') >= 0
+	hasEq := strings.IndexByte(line, '=') >= 0
+	hasKVSecret := (hasColon || hasEq) && containsAnySubstring(low,
+		"auth", "cookie", "pass", "pwd", "secret", "token", "key", "psk", "session", "chap", "pap",
+	)
+	if hasKVSecret && strings.IndexByte(line, '"') >= 0 && hasColon {
+		s = reJSONSecret.ReplaceAllString(s, `${1}[REDACTED]${3}`)
+	}
+	if (hasColon || hasEq) && strings.Contains(low, "auth") {
+		s = reAuthHeader.ReplaceAllStringFunc(s, func(m string) string {
+			sub := reAuthHeader.FindStringSubmatch(m)
+			if len(sub) < 4 {
+				return m
+			}
+			if sub[2] != "" {
+				return sub[1] + sub[2] + " [REDACTED]"
+			}
+			return sub[1] + "[REDACTED]"
+		})
+	}
+	if hasColon && strings.Contains(low, "cookie") {
+		s = reCookieHeader.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if strings.Contains(low, "bearer") {
+		s = reBearerSecret.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if hasKVSecret {
+		s = reKVSecret.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	}
+	if hasEq && (strings.IndexByte(line, '?') >= 0 || strings.IndexByte(line, '&') >= 0) {
+		s = reQuerySecret.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if hasColon && strings.IndexByte(line, '@') >= 0 && strings.Contains(low, "://") {
+		s = reURLUserInfo.ReplaceAllString(s, "${1}[REDACTED]@")
+	}
+	if strings.Contains(low, "/bot") {
+		s = reTelegramBot.ReplaceAllString(s, "${1}[REDACTED]${3}")
+	}
+	if strings.Contains(low, "ssh-") || strings.Contains(low, "ecdsa-") {
+		s = reSSHPubKey.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if strings.Contains(low, "sha1!!") {
+		s = reDropbearFP.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if hasColon && strings.Contains(low, "sha256:") {
+		s = reSSHSHA256FP.ReplaceAllString(s, "${1}[REDACTED]")
+	}
 	return s
+}
+
+func containsAnySubstring(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func scrubSecretLine(line string) string {
 	return ScrubSecrets(line)
 }
 
+func normalizeLogLevel(level string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "all":
+		return "", nil
+	case "warn_error":
+		return "warn_error", nil
+	default:
+		return "", fmt.Errorf("netcap: unsupported log level %q", level)
+	}
+}
+
+func logCutoff(sinceMinutes int, now time.Time) time.Time {
+	if sinceMinutes <= 0 {
+		return time.Time{}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return now.Add(-time.Duration(sinceMinutes) * time.Minute)
+}
+
+// parseLogTimestamp extracts the first ISO/RFC3339 or standard Go log timestamp
+// from line. Returns (ts, true) when found; lines without parseable timestamps
+// return (_, false) so callers keep them during SinceMinutes filtering.
+func parseLogTimestamp(line string, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.Local
+	}
+	if m := reISOTimestamp.FindString(line); m != "" {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05-0700",
+			"2006-01-02 15:04:05-0700",
+			"2006-01-02 15:04:05Z07:00",
+		} {
+			if ts, err := time.Parse(layout, m); err == nil {
+				return ts, true
+			}
+		}
+		for _, layout := range []string{
+			"2006-01-02T15:04:05.999999999",
+			"2006-01-02 15:04:05.999999999",
+			"2006-01-02T15:04:05",
+			"2006-01-02 15:04:05",
+		} {
+			if ts, err := time.ParseInLocation(layout, m, loc); err == nil {
+				return ts, true
+			}
+		}
+	}
+	if m := reGoTimestamp.FindString(line); m != "" {
+		for _, layout := range []string{
+			"2006/01/02 15:04:05.999999999",
+			"2006/01/02 15:04:05",
+		} {
+			if ts, err := time.ParseInLocation(layout, m, loc); err == nil {
+				return ts, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func matchesLogTime(line string, cutoff time.Time) bool {
+	if cutoff.IsZero() {
+		return true
+	}
+	ts, ok := parseLogTimestamp(line, cutoff.Location())
+	if !ok {
+		return true
+	}
+	return !ts.Before(cutoff)
+}
+
+func matchesWarnError(line string) bool {
+	return reWarnErrorLine.MatchString(line)
+}
+
 // TailLogs reads the bounded tail of one allowlisted tmpfs log file under
-// <opts.RuntimeDir>/logs/.
+// <opts.RuntimeDir>/logs/. When SinceMinutes > 0, lines with parseable
+// ISO/RFC3339 or Go log timestamps older than the cutoff are skipped; lines
+// without parseable timestamps are retained if they pass Level and Contains.
 func TailLogs(opts LogTailOpts) (LogTailReport, error) {
 	source := strings.ToLower(strings.TrimSpace(opts.Source))
 	fileName, ok := allowedLogFiles[source]
 	if !ok {
 		return LogTailReport{}, fmt.Errorf("netcap: unsupported log source %q", opts.Source)
+	}
+	level, err := normalizeLogLevel(opts.Level)
+	if err != nil {
+		return LogTailReport{}, err
 	}
 	runtimeDir := strings.TrimSpace(opts.RuntimeDir)
 	if runtimeDir == "" {
@@ -501,15 +658,22 @@ func TailLogs(opts LogTailOpts) (LogTailReport, error) {
 	if len(data) == 0 {
 		rawLines = nil
 	}
+	cutoff := logCutoff(opts.SinceMinutes, opts.Now)
 	needle := strings.ToLower(strings.TrimSpace(opts.Contains))
 	matched := make([]string, 0, min(len(rawLines), maxLines))
 	for _, l := range rawLines {
 		l = strings.TrimRight(l, "\r")
-		if needle != "" && !strings.Contains(strings.ToLower(l), needle) {
-			continue
-		}
 		if opts.ScrubSecrets {
 			l = scrubSecretLine(l)
+		}
+		if !matchesLogTime(l, cutoff) {
+			continue
+		}
+		if level == "warn_error" && !matchesWarnError(l) {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(l), needle) {
+			continue
 		}
 		matched = append(matched, l)
 	}

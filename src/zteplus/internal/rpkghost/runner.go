@@ -16,6 +16,7 @@ import (
 
 	"zteplus/internal/core"
 	"zteplus/internal/rpkg"
+	"zteplus/internal/usbstore"
 )
 
 const logBufferBytes = 64 << 10 // 64 KiB stdout+stderr ring per plugin
@@ -161,8 +162,116 @@ type pluginRuntimeDirs struct {
 	dataDir     string
 	storageTier string // "flash" | "usb"
 	usbDir      string // bound USB plugin root (for usb plugins) or active USB mountpoint (for flash plugins)
+	usbDataDir  string // isolated <usb_mount>/plugin-data/<plugin-id> when bound, writable, and above floor
 	execCapable bool
 	usbOK       bool
+}
+
+// prepareUSBDataDir safely creates and validates <mountPoint>/plugin-data/<pluginID>
+// with mode 0700 on a verified bound USB volume. It rejects invalid slug IDs,
+// unbound/mismatched volumes, symlinks, non-directories, device crossings, and
+// read-only mounts so plugins never fail to start or escape the mount boundary.
+func prepareUSBDataDir(mountPoint, volID, pluginID string) (string, error) {
+	if !rpkg.ValidID(pluginID) {
+		return "", fmt.Errorf("rpkg: invalid plugin id %q", pluginID)
+	}
+	clean := filepath.Clean(strings.TrimSpace(mountPoint))
+	volID = strings.TrimSpace(volID)
+	if clean == "" || clean == "." || volID == "" {
+		return "", ErrUSBUnavailable
+	}
+	metaRoot, err := usbstore.VerifyVolumeAt(clean, volID)
+	if err != nil {
+		return "", err
+	}
+	defer metaRoot.Close()
+
+	metaInfo, err := metaRoot.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	mountRoot, err := os.OpenRoot(clean)
+	if err != nil {
+		return "", err
+	}
+	defer mountRoot.Close()
+
+	mountInfo, err := mountRoot.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	if mDev, mOK := fileDevID(metaInfo); mOK {
+		if rDev, rOK := fileDevID(mountInfo); rOK && mDev != rDev {
+			return "", ErrUSBIntegrity
+		}
+	}
+	dataRoot, _, err := openUSBDataSubdir(mountRoot, "plugin-data", 0o700)
+	if err != nil {
+		return "", err
+	}
+	defer dataRoot.Close()
+
+	pluginDir, created, err := openUSBDataSubdir(dataRoot, pluginID, 0o700)
+	if err != nil {
+		return "", err
+	}
+	defer pluginDir.Close()
+
+	if !created {
+		probeName := ".zteplus-write-probe-" + newNonce()[:8]
+		f, perr := pluginDir.OpenFile(probeName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if perr != nil {
+			return "", perr
+		}
+		_ = f.Close()
+		_ = pluginDir.Remove(probeName)
+	}
+	return filepath.Join(clean, "plugin-data", pluginID), nil
+}
+
+func openUSBDataSubdir(parent *os.Root, name string, perm os.FileMode) (sub *os.Root, created bool, err error) {
+	parentInfo, err := parent.Stat(".")
+	if err != nil {
+		return nil, false, err
+	}
+	info, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := parent.Mkdir(name, perm); mkErr != nil {
+			if !errors.Is(mkErr, os.ErrExist) {
+				return nil, false, mkErr
+			}
+		} else {
+			created = true
+		}
+		info, err = parent.Lstat(name)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, false, ErrUSBIntegrity
+	}
+	if pDev, pOK := fileDevID(parentInfo); pOK {
+		if cDev, cOK := fileDevID(info); cOK && pDev != cDev {
+			return nil, false, ErrUSBIntegrity
+		}
+	}
+	sub, err = parent.OpenRoot(name)
+	if err != nil {
+		return nil, false, err
+	}
+	opened, err := sub.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = sub.Close()
+		return nil, false, ErrUSBIntegrity
+	}
+	if pDev, pOK := fileDevID(parentInfo); pOK {
+		if oDev, oOK := fileDevID(opened); oOK && pDev != oDev {
+			_ = sub.Close()
+			return nil, false, ErrUSBIntegrity
+		}
+	}
+	return sub, created, nil
 }
 
 func (host *Manager) pluginVarsFull(m rpkg.Manifest, notifyToken string, ap activePorts, depDir, depBin string) map[string]string {
@@ -173,10 +282,8 @@ func (host *Manager) pluginVarsFull(m rpkg.Manifest, notifyToken string, ap acti
 		execCapable: true,
 		usbOK:       true,
 	}
-	if host.o.USBActiveVolume != nil {
-		if mnt, _, _ := host.o.USBActiveVolume(); strings.TrimSpace(mnt) != "" {
-			dirs.usbDir = filepath.Clean(mnt)
-		}
+	if mnt, _, _, ok := host.currentUSBVolumeLocked(); ok {
+		dirs.usbDir = mnt
 	}
 	return host.pluginVarsWithDirs(m, notifyToken, ap, depDir, depBin, dirs)
 }
@@ -228,6 +335,9 @@ func (host *Manager) pluginVarsWithDirs(m rpkg.Manifest, notifyToken string, ap 
 	}
 	if dirs.usbDir != "" {
 		vars["RPKG_USB_DIR"] = dirs.usbDir
+	}
+	if dirs.usbDataDir != "" {
+		vars["RPKG_USB_DATA_DIR"] = dirs.usbDataDir
 	}
 	if box := strings.TrimSpace(host.o.BuiltinBoxPath); box != "" {
 		vars["RPKG_BUILTIN_BOX"] = box

@@ -1,6 +1,6 @@
 ---
 name: zteplus-plugin-adapt
-description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定义常驻服务、页面、官方公共组件封装为 ZTEPlus RPKG v1/v1.1/v1.2 (.rpkg) 插件，涵盖双开放公共底座（zteplus-box v2.5.0+ / zteplus-runtime）Lua 沙箱与微工具、配置表单/模板、动态监听、web_ui.device_action 声明式设备插槽、Multi-call 复用、plugins:read 泛域名发现、冷启动 DNS 回退与 wan_changed 事件、Web 会话持久化、USB 扩展存储（Beta）、原生 DNS/REDIRECT 与离线 dev 调试验证。适用于插件开发者与社区移植。
+description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定义常驻服务、页面、官方公共组件封装为 ZTEPlus RPKG v1/v1.1/v1.2 (.rpkg) 插件，涵盖双开放公共底座（zteplus-box v2.5.0+ / zteplus-runtime）Lua 沙箱与微工具、配置表单/模板、动态监听、web_ui.device_action 声明式设备插槽、Multi-call 复用、只读 host_api（plugins:read / traffic:read / dns:read / system:read）、SSE 事件、冷启动 DNS 回退与 wan_changed 事件、Web 会话持久化、USB 扩展存储（Beta）及 $RPKG_USB_DATA_DIR、原生 DNS/REDIRECT 与离线 dev 调试验证。适用于插件开发者与社区移植。
 ---
 
 # ZTEPlus `.rpkg` 插件适配指南（v2.3 / RPKG v1.2）
@@ -19,7 +19,7 @@ description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定�
 | 官方纯 Go 零依赖完整插件（含原生界面） | [zteplus-plugin-lan-speed](https://github.com/MiohalationM/zteplus-plugin-lan-speed)、[zteplus-plugin-ddns](https://github.com/MiohalationM/zteplus-plugin-ddns) | `applet/` + `bin/<id>.xz` + `bin/run.sh`（`-format tar`、`xz --lzma2=dict=2MiB --check=crc32`）、`web_ui.port`/`auto_port` + `ui-starter` SDK、`actions`、`mcp.expose_status` |
 | 共享运行时包（Multi-call Box / 通用底座） | `zteplus-box` / `zteplus-runtime`（见 `tools/multicall_box/README.md`） | `kind: "runtime"`, `entry_mode: "xz_runtime"`；禁止声明 `privileged`、`network`、`requires_pkg`、`web_ui` |
 | 薄壳复用插件（`-shared.rpkg`） | `tools/multicall_box/build_box.py --emit-shims` | `requires_pkg`（或 `optional: true` 软复用）、`<id>-arm64-shared.rpkg` / `<id>-any-shared.rpkg`（约 `6 KiB`） |
-| 定时任务插件（空闲 0 RAM） | `rpkg init -template script` | `kind: "task"`, `schedule`（`@every 30s`–`168h` 或 5 段 cron）、`restart: "never"` |
+| 定时任务插件（空闲 0 RAM，周报/归档/传感器） | `rpkg init -template script` | `kind: "task"`, `schedule`（`@every 30s`–`168h` 或 5 段 cron）、`restart: "never"`；可按需搭配只读 `host_api`（`traffic:read` / `dns:read` / `system:read`）与 `$RPKG_USB_DATA_DIR` 实现周度汇总、USB 归档导出或 Prometheus/HA 指标上报 |
 | 特权只读观测 / 抓包诊断插件（纯 Go 零依赖） | [zteplus-plugin-net-capture](https://github.com/MiohalationM/zteplus-plugin-net-capture) | `privileged: true` + `AF_PACKET`/BPF、`memory_mb: 64` + `cpu_affinity: non_cpu0`、解压到 `${RPKG_RUNTIME_DIR}/cache/`、纯内存零闪存写入 |
 | 特权 `tc` / `mangle` 智能流控插件（纯 Go 零依赖） | [zteplus-plugin-smart-qos](https://github.com/MiohalationM/zteplus-plugin-smart-qos) | `privileged: true` + `stop` 清理钩子、仅写 `mangle FORWARD` 最高字节 `0xff000000` 避开 CSP/ZTEPlus 标记、纯 Go Netlink `fq_codel` 挂载与回退 |
 | 特权 TUN 回家 / 异地组网插件 | [zteplus-plugin-wireguard](https://github.com/MiohalationM/zteplus-plugin-wireguard)、[zteplus-plugin-tailscale](https://github.com/MiohalationM/zteplus-plugin-tailscale) | `privileged: true` + `network.net_up`/`net_down`、独立仓库与 `go.mod`（不污染宿主 `src/zteplus/go.mod`）、接口级转发保护 FFE |
@@ -53,12 +53,15 @@ description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定�
 4. **宿主回环 API（`host_api` Scopes）**：
    - 宿主注入 `RPKG_HOST_API`（基础地址）、`RPKG_NOTIFY_URL`（等同 `$RPKG_HOST_API/notify`）与每实例随机 `RPKG_HOST_TOKEN` / `RPKG_NOTIFY_TOKEN`（停止后自动吊销）。
    - 支持最小权限声明 `host_api`：
-     - `notify`：`POST $RPKG_HOST_API/notify`（默认签发；`{"title","message","level":"info|warn|error","key"}`），复用宿主 Bark/Telegram/PushPlus/Server酱/Webhook 渠道；**仅在真实状态跃迁时发送**，发请求前先释放锁、设 `5–8s` 超时并禁用代理（`Transport: &http.Transport{Proxy: nil}`）。
+     - `notify`：`POST $RPKG_HOST_API/notify`（默认签发；`{"title","message","level":"info|warn|error","key"}`，正文严格 `≤ 4 KiB` 纯文本、无附件），复用宿主 Bark/Telegram/PushPlus/Server酱/Webhook 渠道。**仅在真实状态跃迁时发送**，发请求前先释放锁、设 `5–8s` 超时并禁用代理（`Transport: &http.Transport{Proxy: nil}`）。
      - `devices:read`：`GET $RPKG_HOST_API/v1/devices` 获取局域网设备快照。
      - `network:read`：`GET $RPKG_HOST_API/v1/network` 获取网络状态快照。
-     - `events:sub`：`GET $RPKG_HOST_API/v1/events` 订阅宿主 SSE 事件（30s 心跳）。**`wan_changed` 标准信封**为 `{"type":"wan_changed","time":"...","payload":{"iface":"ppp0","up":true}}`（消费端应同时兼容 `payload` 嵌套与扁平字段，收到 `up != false` 时触发防抖后的立即重连/同步，而非傻等轮询周期）。
+     - `events:sub`：`GET $RPKG_HOST_API/v1/events` 订阅宿主 SSE 事件（30s 心跳）。支持的事件主题：既有 `device_online`、`device_offline`、`wan_changed`，以及新增 `pcdn_alert`、`device_new`、`health_alert`、`day_rolled`（时钟未同步期间宿主不发误报 `day_rolled`）。**`wan_changed` 标准信封**为 `{"type":"wan_changed","time":"...","payload":{"iface":"ppp0","up":true}}`（消费端应同时兼容 `payload` 嵌套与扁平字段，收到 `up != false` 时触发防抖后的立即重连/同步，而非傻等轮询周期）。
      - `summary:write`：`POST $RPKG_HOST_API/v1/summary` 上报纯内存短状态文本（≤ `256` 字符）与最多 `6` 个键值对指标（供面板卡片与 MCP 展示；MCP 读取时强制经过 `rpkghost.SanitizeMCPSummary` 脱敏并屏蔽敏感键）。
      - `plugins:read`（`v2.2 / RPKG v1.2` 新增，须设 `min_host_version: "2.2.0"`）：`GET $RPKG_HOST_API/v1/plugins` 返回 `{"plugins": [...]}`，仅包含严格脱敏的只读拓扑字段（`id`、`name`、`kind`、`running`、`state`、`web_ui_path`、`direct_ui_url`、`active_admin_port`、`lan_ports`），**绝不含**配置、密钥、令牌或公网 IP；适合 `ssh-tunnel v1.1.0` 等网关插件按机主勾选提供单端口泛域名入口（若直装到旧宿主遇到 `403`/`404` 应优雅降级为不支持自动发现而不报错中断）。
+     - `traffic:read`（只读）：`GET $RPKG_HOST_API/v1/traffic/summary`（返回 `{"ok": true, "traffic": ...}`）与 `GET $RPKG_HOST_API/v1/traffic/devices?days=7&daily=0|1`（`days` 钳制 `1..30`，默认 `7`；`daily=1` 或 `true` 返回按日明细，返回 `{"ok": true, "report": ...}`）。非常适合零常驻内存 `task` 周报/月报与 Prometheus/HA 传感器插件（旧宿主遇到 `403`/`404` 应优雅降级）。
+     - `dns:read`（只读）：`GET $RPKG_HOST_API/v1/dns/stats` 返回 `{"ok": true, "dns": ...}`（对应 `DNSPublicStats`）。**隐私边界硬约束**：仅返回聚合计数（`day`、`queries_today`/`blocked_today`/`failed_today`、`queries_total`/`blocked_total`/`failed_total`、`block_rate`）、上游健康与 P50/P95 延迟（`upstreams`）及按设备计数（`top_devices`: `mac`/`queries`/`blocked`/`failed`）；**绝不返回任何域名**（不含 `top_blocked`、`top_queried`、`top_failing` 或单客户端查询/拦截域名记录）。
+     - `system:read`（只读）：`GET $RPKG_HOST_API/v1/system/health` 返回 `{"ok": true, "health": ...}` 只读系统健康快照（CPU、内存、温度、conntrack、闪存余量等，适合健康巡检与 HA/Prometheus 采集任务）。
    - **冷启动回环 DNS 回退（`127.0.0.1:$RPKG_DNS_PORT`，默认 `1054`）**：中兴路由器冷启动初期 `/etc/resolv.conf` 可能短暂指向 `[::1]:53`（`connection refused`），而 ZTEPlus 本地加密 DNS `:1054` 已就绪。所有需要解析外部域名的插件（如 `ddns`、`ssh-tunnel`、`home-dns` 等），在纯 Go 标准库 `http.Transport.DialContext` 中应在系统解析失败后立即回退至限时 `net.Resolver{PreferGo: true}` 直连 `127.0.0.1:<RPKG_DNS_PORT|1054>`（无需任何第三方依赖，防止冷启动死等 DNS 超时）。
 5. **动态监听（零端口冲突）**：
    - 静态端口与动态分配互斥；动态端口范围 **`18000–19999`**，由宿主在启动前分配并注入环境变量（与静态端口自动避让）：
@@ -222,7 +225,8 @@ description: 将已有静态二进制、社区免编译 Lua 5.1 脚本或自定�
   - `"usb_required"`：强制要求已挂载且已绑定的 USB 存储卷（否则报 `ErrUSBRequired` / `ErrUSBUnavailable`）。
 - 运行时环境变量：
   - `RPKG_STORAGE_TIER`：`"flash"`（内置）或 `"usb"`（外接）；
-  - `RPKG_USB_DIR`：当前已绑定的 USB 活动目录（存在时注入，供内置插件按需把大体积缓存/数据落盘到 USB）。
+  - `RPKG_USB_DIR`：当前已绑定的 USB 活动目录（存在时注入，对 USB 插件为隔离插件根目录，对内置插件为活动卷挂载点）；
+  - `RPKG_USB_DATA_DIR`：当前插件专属的隔离 USB 数据目录（`<usb_mount>/plugin-data/<plugin-id>`，权限 `0700`）。宿主仅在 USB 卷已绑定、经 `volume-id` / `os.OpenRoot` / 同设备 / 无符号链接核验可写且剩余空间高于 `64 MiB` 底线时自动注入（适用于 USB 插件、`task` 和声明 `requires.storage: "usb_preferred"` 的闪存 `service`，含其动作）；未绑定、只读、已弹出或空间不足时省略该变量。安全弹出会停止获配该目录的运行中插件，不影响无 USB 依赖的普通闪存服务。特别适合零常驻内存 `task` 插件（如每周汇总报表、历史归档导出器、Prometheus/HA 采集缓存），代码中务必先判空 `[ -n "${RPKG_USB_DATA_DIR:-}" ]`，切勿假设该目录恒存在或回退往内置 `/Plugin` 写大文件。
 - **容量与底线**（`rpkghost/types.go`）：USB 插件上传上限 **`128 MiB`**、解压上限 **`256 MiB`**、USB 卷至少保留 **`64 MiB`** 剩余空间（严禁将大体积下载、媒体或索引写入内置 `/Plugin`）。
 - **`noexec` 文件系统兼容**：在 FAT32 / exFAT / NTFS 或带 `noexec` 挂载选项的 USB 卷上，宿主会自动将入口程序（与 `actions` 可执行脚本）按 SHA-256 暂存至 `tmpfs` `.exec-cache/<sha256>/` 并赋予 `0755` 执行权限；插件内部若自解压或运行附属二进制，同样应先拷贝到 `${RPKG_RUNTIME_DIR}` 执行。
 - **拔盘与安全弹出**：USB 卷拔出或管理员调用 `EjectUSB` 后，相关插件进入 **`waiting_usb`** 或 **`usb_detached`** 状态（MCP `plugin_status_<id>` 仍可只读诊断）；请优雅处理 `SIGTERM`，不要因挂载点暂失而破坏配置或向 `/Plugin` 回写大文件。
@@ -284,7 +288,8 @@ ZTEPlus 面板「插件 → 探索市场」通过 GitHub 搜索 `topic:zteplus-p
 - [ ] 若支持 Multi-call 复用，逻辑已拆分至 `applet/`（`func Main()` + 局部 `FlagSet`），`bin/run.sh` 正确按 `RPKG_DEP_BIN` → `RPKG_SHARED_BOX` → `RPKG_BUILTIN_BOX --applet` → 回退解析；
 - [ ] 若声明 `web_ui.device_action`，`label ≤ 32` 且 `path` 为 `/` 或 `#` 开头相对路径（设备参数放 `#` 片段），未向宿主页面注入脚本或修改宿主 DOM；
 - [ ] 进程响应 `SIGTERM` 干净退出（必要时声明 `stop` / `reload`）；日志走 stdout/stderr，可再生缓存放 `${RPKG_RUNTIME_DIR}`，持久化放 `${RPKG_DATA_DIR}`；
-- [ ] 如使用 `host_api`，仅申请最小 `host_api` scopes（`plugins:read` 仅用于只读拓扑展示并兼容旧宿主 `403`/`404`）；`notify` 仅在真实状态跃迁时触发、禁代理短超时不持锁；`summary:write` 不上报密钥；
+- [ ] 如使用 `host_api`，仅申请最小 `host_api` scopes（`plugins:read`、`traffic:read`、`dns:read`、`system:read` 均严格只读且兼容旧宿主 `403`/`404`；勿假设 `dns:read` 会提供 `top_queried`/`top_failing` 浏览历史）；`notify` 仅在真实状态跃迁时触发（≤ `4 KiB` 纯文本无附件）、禁代理短超时不持锁；`summary:write` 不上报密钥；
+- [ ] 使用 `$RPKG_USB_DATA_DIR` 前先判空并优雅降级，不在未绑定或低空间时把归档/大文件回写到内置 `/Plugin`；
 - [ ] 凡有外部域名请求的插件均已配备冷启动 `127.0.0.1:$RPKG_DNS_PORT`（默认 `1054`）限时回退；订阅 `events:sub` 时兼容 `wan_changed` 的 `payload` 嵌套与扁平格式；
 - [ ] 如需第三方账号登录态，已按第 5 节选用服务端 `${RPKG_DATA_DIR}`/`secret: true`、带前缀 `Authorization: Bearer` 或 `direct_ui_url` 直连方案，未假设反代会透传 `Cookie`/`Set-Cookie`；
 - [ ] 所有前端 JS 外置满足 `script-src 'self'` CSP，且已用 `rpkg dev -dir <dir>` 在亮/暗主题下完成零路由器自测；

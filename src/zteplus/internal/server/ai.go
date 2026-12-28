@@ -24,8 +24,8 @@ const (
 	AIEndpointPath = "/api/v1/mcp"
 
 	// Tool catalog counts exposed in AIStatus.
-	AIToolCount         = 32
-	AIReadToolCount     = 19
+	AIToolCount         = 33
+	AIReadToolCount     = 20
 	AIWriteToolCount    = 13
 	AIStockToolCount    = 6
 	AIStockWebToolCount = 2
@@ -44,12 +44,13 @@ type AIToolItem struct {
 }
 
 var aiToolCatalog = []AIToolItem{
-	// 1. System & Logs (5 read-only)
+	// 1. System & Logs (6 read-only)
 	{Name: "router_status", Category: "system", Label: "路由器状态总览", Description: "查看运行状态、流量、存储、插件与告警", Write: false},
+	{Name: "router_digest", Category: "system", Label: "紧凑全局诊断摘要", Description: "一次性聚合健康、流量/PCDN 怀疑、设备速率来源、DNS 统计、异常快照、Wi-Fi 质量与错误摘要", Write: false},
 	{Name: "router_doctor", Category: "system", Label: "四项网络体检", Description: "检测系统时钟、WAN、DNS 与闪存健康", Write: false},
-	{Name: "router_logs", Category: "system", Label: "系统与操作日志", Description: "读取脱敏后的主程序日志、操作时间线与告警事件", Write: false},
-	{Name: "router_iptables_stats", Category: "system", Label: "防火墙与连接追踪", Description: "查看 ZTEPLUS 防火墙链计数与 conntrack 表", Write: false},
-	{Name: "traffic_stats", Category: "system", Label: "实时流量与负载趋势", Description: "查看 WAN 上下行速率、CPU/内存/连接数采样与历史流量趋势", Write: false},
+	{Name: "router_logs", Category: "system", Label: "系统与操作日志", Description: "读取脱敏后的主程序/启动/内核/U盘归档日志、操作时间线与告警事件", Write: false},
+	{Name: "router_iptables_stats", Category: "system", Label: "防火墙与连接追踪", Description: "查看 ZTEPLUS 防火墙链计数、conntrack 明细及按设备聚合摘要", Write: false},
+	{Name: "traffic_stats", Category: "system", Label: "实时流量与负载趋势", Description: "查看 WAN 速率、历史趋势、15 分钟遥测桶、异常快照与分设备流量统计", Write: false},
 
 	// 2. Capture & Active Probe (2 read-only)
 	{Name: "net_capture", Category: "network", Label: "实时轻量抓包", Description: "抓取局域网 DNS、TLS SNI、TCP 握手与 ICMP 异常包", Write: false},

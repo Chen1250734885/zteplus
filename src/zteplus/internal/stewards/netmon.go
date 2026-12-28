@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"sort"
@@ -58,6 +59,9 @@ type Monitor struct {
 	wanIface    string
 	now         func() time.Time
 	alert       func(model.Event)
+
+	clockSuspect    func() bool
+	wasClockSuspect bool
 
 	lastNet      map[string]netCounters
 	lastAt       time.Time
@@ -125,6 +129,21 @@ func (m *Monitor) SetPCDN(c PCDNConfig) {
 	m.mu.Unlock()
 }
 
+// SetClockSuspect registers an optional predicate reporting whether the system
+// wall clock is currently unsynchronized (e.g. cold boot before NTP sync).
+// While suspect or across a clock-sync jump, Monitor preserves daily totals and
+// avoids emitting bogus historical minute buckets.
+func (m *Monitor) SetClockSuspect(fn func() bool) {
+	m.mu.Lock()
+	m.clockSuspect = fn
+	if fn != nil {
+		m.wasClockSuspect = fn()
+	} else {
+		m.wasClockSuspect = false
+	}
+	m.mu.Unlock()
+}
+
 // SetDualWANProvider configures the optional low-frequency dual-WAN metadata
 // provider (e.g. ZTE stock CSP dualWan/loadbalance/WANC tables).
 func (m *Monitor) SetDualWANProvider(p DualWANMetaProvider) {
@@ -184,20 +203,43 @@ func (m *Monitor) Tick() model.TrafficSample {
 			}
 		}
 	}
+	suspect := m.clockSuspect != nil && m.clockSuspect()
+	clockSyncedTransition := m.wasClockSuspect && !suspect
+	wallJump := false
+	if m.haveLast {
+		monoDt := now.Sub(m.lastAt).Seconds()
+		wallDt := now.Round(0).Sub(m.lastAt.Round(0)).Seconds()
+		if math.Abs(wallDt-monoDt) > 60 {
+			wallJump = true
+		}
+	}
+	clockJump := clockSyncedTransition || wallJump
+	m.wasClockSuspect = suspect
+
+	var prevDeltaRx, prevDeltaTx uint64
+	var prevDeltaTS time.Time
 	samePort := hardware && m.lastHardware && m.wanIface == slots[0].Iface
 	if !samePort && m.cache.pending != (netCounters{}) {
 		// The old port is no longer measurable. Preserve its last estimate.
-		m.addBytesLocked(m.cache.pending.Rx, m.cache.pending.Tx, nil, m.lastAt)
+		prevDeltaRx += m.cache.pending.Rx
+		prevDeltaTx += m.cache.pending.Tx
+		prevDeltaTS = m.lastAt
+		m.addBytesLocked(m.cache.pending.Rx, m.cache.pending.Tx, nil, m.lastAt, suspect, clockJump)
 	}
 	if multi {
-		m.rollDayLocked(now)
+		m.handleDayLocked(now, suspect, clockJump)
 	}
 	if multi && m.dailyWANBytes == nil {
 		m.dailyWANBytes = map[string]model.WANBucketBytes{}
 	}
 	dt := 0.0
 	if m.haveLast && m.lastHardware == hardware && (multi || m.wanIface == slots[0].Iface) {
-		dt = max(0, now.Sub(m.lastAt).Seconds())
+		rawDt := now.Sub(m.lastAt).Seconds()
+		if clockJump && (rawDt < 0 || rawDt > 300) {
+			dt = 0
+		} else {
+			dt = max(0, rawDt)
+		}
 	}
 	primary := slots[0].Iface
 	foundUp := false
@@ -205,7 +247,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 		nc := nets[sl.Iface]
 		var rxD, txD uint64
 		var rxB, txB int64
-		if prev, ok := m.lastNet[sl.Iface]; ok && dt > 0 {
+		if prev, ok := m.lastNet[sl.Iface]; ok && (dt > 0 || clockJump) {
 			if nc.Rx >= prev.Rx {
 				rxD = nc.Rx - prev.Rx
 			}
@@ -218,7 +260,12 @@ func (m *Monitor) Tick() model.TrafficSample {
 				tx = cache.live.sum.Tx - m.cache.live.sum.Tx
 			} else if samePort && !m.cache.checked.IsZero() {
 				// A missed cache report can force an early hardware read.
-				seconds = now.Sub(m.cache.checked).Seconds()
+				rawSec := now.Sub(m.cache.checked).Seconds()
+				if clockJump && (rawSec < 0 || rawSec > 300) {
+					seconds = 0
+				} else {
+					seconds = rawSec
+				}
 			}
 			if seconds > 0 {
 				rxB = int64(float64(rx) * 8 / seconds)
@@ -263,28 +310,35 @@ func (m *Monitor) Tick() model.TrafficSample {
 			DailyRxBytes: daily.RxBytes, DailyTxBytes: daily.TxBytes,
 		})
 	}
-	if samePort && m.cache.live.epoch != 0 && !util.MinuteFloor(now).Equal(m.curMinute) {
+	sampleRxDelta, sampleTxDelta := delta.Rx, delta.Tx
+	if !suspect && !clockJump && samePort && m.cache.live.epoch != 0 && !util.MinuteFloor(now).Equal(m.curMinute) {
 		// Settle the interval in the minute it belongs to, before the day
 		// or bucket rolls over. Do not put 30 s of traffic in the new minute.
-		m.addBytesLocked(delta.Rx, delta.Tx, nil, m.lastAt)
+		m.addBytesLocked(delta.Rx, delta.Tx, nil, m.lastAt, false, false)
 		m.curSeconds += dt
+		prevDeltaRx += delta.Rx
+		prevDeltaTx += delta.Tx
+		prevDeltaTS = m.lastAt
+		sampleRxDelta, sampleTxDelta = 0, 0
 		delta, dt = netCounters{}, 0
 	}
 	if !multi {
-		m.rollDayLocked(now)
+		m.handleDayLocked(now, suspect, clockJump)
 	}
 	m.cache = cache
 	total.Rx += cache.pending.Rx
 	total.Tx += cache.pending.Tx
 	m.lastNet, m.wanIface = next, primary
 	m.lastAt, m.haveLast, m.lastHardware = now, true, hardware
-	m.addBytesLocked(delta.Rx, delta.Tx, deltas, now)
+	m.addBytesLocked(delta.Rx, delta.Tx, deltas, now, suspect, clockJump)
 	m.curSeconds += dt
 	m.readMemoryLocked()
 	m.readCPULocked()
 	m.readConntrackLocked()
 
 	sample.Time, sample.RxTotal, sample.TxTotal = now, total.Rx, total.Tx
+	sample.RxDelta, sample.TxDelta = sampleRxDelta, sampleTxDelta
+	sample.PrevDeltaTS, sample.PrevRxDelta, sample.PrevTxDelta = prevDeltaTS, prevDeltaRx, prevDeltaTx
 	sample.MemTotal, sample.MemAvailable = m.memTotal, m.memAvail
 	sample.CPUPercent, sample.Conntrack = m.cpuPct, m.conntrack
 	m.samples.Add(sample)
@@ -302,7 +356,23 @@ func (m *Monitor) Tick() model.TrafficSample {
 	return sample
 }
 
+func (m *Monitor) handleDayLocked(now time.Time, suspect, clockJump bool) {
+	if suspect {
+		return
+	}
+	if clockJump {
+		// Clock jumped across NTP sync or wall/mono divergence: re-anchor day
+		// without wiping accumulated daily bytes.
+		m.day = util.DayFloor(now)
+		return
+	}
+	m.rollDayLocked(now)
+}
+
 func (m *Monitor) rollDayLocked(now time.Time) {
+	if m.clockSuspect != nil && m.clockSuspect() {
+		return
+	}
 	day := util.DayFloor(now)
 	if !day.Equal(m.day) {
 		m.day = day
@@ -311,19 +381,37 @@ func (m *Monitor) rollDayLocked(now time.Time) {
 	}
 }
 
-func (m *Monitor) addBytesLocked(rx, tx uint64, wanDelta map[string]model.WANBucketBytes, now time.Time) {
+func (m *Monitor) addBytesLocked(rx, tx uint64, wanDelta map[string]model.WANBucketBytes, now time.Time, suspect, clockJump bool) {
 	minute := util.MinuteFloor(now)
-	if m.curMinute.IsZero() {
-		m.curMinute = minute
-	}
-	if !minute.Equal(m.curMinute) {
-		if m.curSeconds > 0 {
-			m.buckets.Add(m.currentBucket())
+	if suspect {
+		// Accumulate traffic bytes without stamping or rotating suspect-clock
+		// historical minute buckets.
+		if m.curMinute.IsZero() {
+			m.curMinute = minute
 		}
-		m.curSeconds = 0
+	} else if clockJump {
+		// Re-anchor to the synced minute while preserving daily totals without
+		// folding a long unsynced accumulation into a single 1-minute bucket.
 		m.curMinute = minute
+		m.curSeconds = 0
 		m.curRx, m.curTx = 0, 0
 		m.curWANBytes = nil
+		m.dailyRx += rx
+		m.dailyTx += tx
+		return
+	} else {
+		if m.curMinute.IsZero() {
+			m.curMinute = minute
+		}
+		if !minute.Equal(m.curMinute) {
+			if m.curSeconds > 0 {
+				m.buckets.Add(m.currentBucket())
+			}
+			m.curSeconds = 0
+			m.curMinute = minute
+			m.curRx, m.curTx = 0, 0
+			m.curWANBytes = nil
+		}
 	}
 	m.curRx += rx
 	m.curTx += tx
@@ -357,6 +445,9 @@ func (m *Monitor) currentBucket() model.TrafficBucket {
 func (m *Monitor) Flush() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.clockSuspect != nil && m.clockSuspect() {
+		return
+	}
 	if !m.curMinute.IsZero() && (m.curRx > 0 || m.curTx > 0 || m.cache.pending != (netCounters{})) {
 		m.buckets.Add(m.currentBucket())
 		if m.cache.pending != (netCounters{}) {
@@ -556,7 +647,7 @@ func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCount
 				Time:    now,
 			}
 		}
-	} else if m.pcdnActive && ratio < m.pcdn.RatioThreshold*0.6 {
+	} else if !active && m.pcdnActive && ratio < m.pcdn.RatioThreshold*0.6 {
 		m.pcdnActive = false
 	}
 	return model.WANStatus{
@@ -610,7 +701,8 @@ func (m *Monitor) Live(n int) []model.TrafficSample {
 func (m *Monitor) History() []model.TrafficBucket {
 	m.mu.Lock()
 	out := m.buckets.Snapshot()
-	if m.curSeconds > 0 {
+	suspect := m.clockSuspect != nil && m.clockSuspect()
+	if !suspect && m.curSeconds > 0 {
 		out = append(out, m.currentBucket())
 	}
 	m.mu.Unlock()
@@ -671,9 +763,35 @@ func (m *Monitor) EstimateDevices(devices []model.Device) []model.Device {
 		ip6 := canonicalConntrackIP(d.IPv6)
 		conns := perIP[ip4]
 		wanConns := wanPerIP[ip4]
-		if ip6 != "" && ip6 != ip4 {
-			conns += perIP[ip6]
-			wanConns += wanPerIP[ip6]
+		if len(d.IPv6Addrs) == 0 {
+			if ip6 != "" && ip6 != ip4 {
+				conns += perIP[ip6]
+				wanConns += wanPerIP[ip6]
+			}
+		} else {
+			seen := make(map[string]struct{}, len(d.IPv6Addrs)+2)
+			if ip4 != "" {
+				seen[ip4] = struct{}{}
+			}
+			if ip6 != "" {
+				if _, dup := seen[ip6]; !dup {
+					seen[ip6] = struct{}{}
+					conns += perIP[ip6]
+					wanConns += wanPerIP[ip6]
+				}
+			}
+			for _, raw := range d.IPv6Addrs {
+				addr := canonicalConntrackIP(raw)
+				if addr == "" {
+					continue
+				}
+				if _, dup := seen[addr]; dup {
+					continue
+				}
+				seen[addr] = struct{}{}
+				conns += perIP[addr]
+				wanConns += wanPerIP[addr]
+			}
 		}
 		d.ConnCount = conns
 		d.RxBpsEst, d.TxBpsEst = 0, 0

@@ -69,6 +69,7 @@ type MeshObserver struct {
 	now         func() time.Time
 	cached      *model.MeshTopology
 	clientLinks map[string]DeviceLinkMeta
+	linksSeq    uint64
 	checkedAt   time.Time
 	ttl         time.Duration
 }
@@ -98,13 +99,18 @@ func NewMeshDataObserver(provider MeshDataProvider, now func() time.Time) *MeshO
 }
 
 func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta) {
+	snap, links, _, _ := o.refreshSnapshot()
+	return snap, links
+}
+
+func (o *MeshObserver) refreshSnapshot() (*model.MeshTopology, map[string]DeviceLinkMeta, time.Time, uint64) {
 	if o == nil {
-		return nil, nil
+		return nil, nil, time.Time{}, 0
 	}
 	o.mu.Lock()
 	if o.provider == nil {
 		o.mu.Unlock()
-		return nil, nil
+		return nil, nil, time.Time{}, 0
 	}
 	now := o.now()
 	ttl := o.ttl
@@ -114,8 +120,9 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 	if !o.checkedAt.IsZero() && now.Sub(o.checkedAt) < ttl {
 		snap := cloneMeshTopology(o.cached)
 		links := cloneDeviceLinks(o.clientLinks)
+		fetchedAt, seq := o.checkedAt, o.linksSeq
 		o.mu.Unlock()
-		return snap, links
+		return snap, links, fetchedAt, seq
 	}
 	if done := o.collecting; done != nil {
 		o.mu.Unlock()
@@ -123,8 +130,9 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 		o.mu.Lock()
 		snap := cloneMeshTopology(o.cached)
 		links := cloneDeviceLinks(o.clientLinks)
+		fetchedAt, seq := o.checkedAt, o.linksSeq
 		o.mu.Unlock()
-		return snap, links
+		return snap, links, fetchedAt, seq
 	}
 	o.collecting = make(chan struct{})
 	provider := o.provider
@@ -136,6 +144,7 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 	o.cached = fresh.Topology
 	o.clientLinks = fresh.ClientLinks
 	o.checkedAt = o.now()
+	o.linksSeq++
 	// Keep the 60s backoff whenever EasyMesh is disabled or has no sub-router
 	// topology (e.g. MultiAPCfg absent on single-router installs), even though
 	// LaninfoDev still yields ClientLinks for /api/v1/devices.
@@ -146,8 +155,9 @@ func (o *MeshObserver) refresh() (*model.MeshTopology, map[string]DeviceLinkMeta
 	}
 	snap := cloneMeshTopology(o.cached)
 	links := cloneDeviceLinks(o.clientLinks)
+	fetchedAt, seq := o.checkedAt, o.linksSeq
 	o.mu.Unlock()
-	return snap, links
+	return snap, links, fetchedAt, seq
 }
 
 // Snapshot returns the latest cached EasyMesh topology, refreshing at most once
@@ -162,6 +172,13 @@ func (o *MeshObserver) Snapshot() *model.MeshTopology {
 func (o *MeshObserver) ClientLinks() map[string]DeviceLinkMeta {
 	_, links := o.refresh()
 	return links
+}
+
+// ClientLinksSnapshot returns cached per-MAC link metadata together with the
+// actual fetch timestamp and a monotonic refresh sequence number.
+func (o *MeshObserver) ClientLinksSnapshot() (links map[string]DeviceLinkMeta, fetchedAt time.Time, seq uint64) {
+	_, links, fetchedAt, seq = o.refreshSnapshot()
+	return links, fetchedAt, seq
 }
 
 // Invalidate clears the cached freshness timestamp so the next read fetches

@@ -52,8 +52,8 @@ func TestSingleWANReadsOnlyNecessaryRoutes(t *testing.T) {
 
 func TestVerifiedSwitchtstSHA256(t *testing.T) {
 	for _, known := range []string{
-		"4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 2B4
-		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0", // SR7420 3B6
+		"4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 2B4 / SR7410 7B4
+		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0", // SR7420 3B6 / SR7410 8B4
 	} {
 		if !isVerifiedSwitchtstSHA256(known) {
 			t.Fatalf("verified switchtst hash rejected: %s", known)
@@ -320,8 +320,8 @@ func TestSwitchScope(t *testing.T) {
 		{BoardType: "SR7011", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
 		{BoardType: "SR7110", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
 		{BoardType: "SR7310", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7410", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
 		{BoardType: "SR1010", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7410", Ports: []hwprofile.EthPort{wan, lan}}, // implicit eth0
 		{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan}}, // implicit eth0
 		{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{lan}},
 		{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan, {Name: wan.Name, Role: "lan"}}},
@@ -335,11 +335,22 @@ func TestSwitchScope(t *testing.T) {
 			t.Fatalf("unverified or invalid board %s forked switchtst: %v", hw.BoardType, probeCmd.calls)
 		}
 	}
-	// Verified board with neither native direct reader nor /proc/laninfo/portspeed
-	// must return nil rather than forking /bin/switchtst in 2s/5s hot loops.
-	sr7420Cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
-	if NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}}, sr7420Cmd) != nil {
-		t.Fatal("SR7420 without native direct reader or portspeed cache must not enable subprocess polling")
+	// Verified boards (SR7410 & SR7420) must be allowlisted, yet without a
+	// native direct reader or /proc/laninfo/portspeed cache they must return nil
+	// rather than forking /bin/switchtst in 2s/5s hot loops.
+	for _, board := range []string{"SR7410", "SR7420"} {
+		if !verifiedSwitchBoards[board] {
+			t.Fatalf("expected %s in verifiedSwitchBoards", board)
+		}
+		boardCmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
+		if NewZTESwitchStats(hwprofile.Profile{BoardType: board, ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}}, boardCmd) != nil {
+			t.Fatalf("%s without native direct reader or portspeed cache must not enable subprocess polling", board)
+		}
+	}
+	for _, unverified := range []string{"SR7100", "SR7011", "SR7110", "SR7310", "SR1010"} {
+		if verifiedSwitchBoards[unverified] {
+			t.Fatalf("unverified board %s must remain disabled", unverified)
+		}
 	}
 	sw := testSwitch(cmd)
 	for _, tc := range []struct {

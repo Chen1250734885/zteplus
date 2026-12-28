@@ -72,8 +72,8 @@ go run -tags devmock . --dev-mock --listen 127.0.0.1:9099
 * **`GET /api/v1/telemetry/stream`**：SSE，`Content-Type: text/event-stream`，每 2 秒推送 `sample` 事件（另含 20 秒 `ping` 保活）。
 * **`GET /api/v1/telemetry/history?range=1h|6h|24h|all`**：1 分钟桶历史字节曲线（最多 1,440 点）。
 * **`GET /api/v1/telemetry/live?limit=60`**：最近 `1..120` 个实时采样点。
-* **`GET /api/v1/traffic/devices?days=1|7|30`**：按 MAC 跨 Wi-Fi 重连累计的设备上下行流量（本地滚动保留 30 天，含 `upload_ratio`、`pcdn_suspect`、`last_exported_at` 与 7 天导出提醒 `export_overdue`）。
-* **`GET | POST /api/v1/traffic/devices/export?days=1|7|30&format=csv|json`**：导出按设备累计流量报表（CSV 带 UTF-8 BOM 与公式注入转义；JSON 附按日明细 `daily`）；`GET` 为只读下载，`POST`（需 CSRF）同步更新 `last_exported_at` 并重置 7 天提醒。
+* **`GET /api/v1/traffic/devices?days=1..30`**：按 MAC 跨 Wi-Fi 重连累计的设备上下行流量（本地滚动保留 30 天，含 `upload_ratio`、`pcdn_suspect`、`possible_local_transfer`、`traffic_scope`、`wan_total_rx_bytes`/`wan_total_tx_bytes`、`last_exported_at` 与 7 天导出提醒 `export_overdue`；链路层来源 `"wifi"`/`"port"`/`"mixed"` 标注 `traffic_scope="lan_and_wan"`，当 `wan_total_tx_bytes > 0` 且设备发送量超 `1.2×` WAN 发送总量时标记 `possible_local_transfer=true`，且仅在 WAN 遥测无缺口地连续覆盖请求自然日窗口全部 15 分钟桶且低于阈值时清除 `pcdn_suspect`，避免把 NAS 局域网传输误判为 PCDN）。
+* **`GET | POST /api/v1/traffic/devices/export?days=1..30&format=csv|json`**：导出按设备累计流量报表（CSV 带 UTF-8 BOM 与公式注入转义；JSON 附按日明细 `daily`）；`GET` 为只读下载，`POST`（需 CSRF）同步更新 `last_exported_at` 并重置 7 天提醒。
 
 ---
 
@@ -96,13 +96,13 @@ go run -tags devmock . --dev-mock --listen 127.0.0.1:9099
 
 `status.cpu` 报告 `online`、`host_allowed` 和 Go 的 `max_procs`。每个正在运行的插件另有 `main_cpus_allowed` 和可选的 `worker_cpus_allowed`。缺测字段省略。本机多文件授权与临时运行目录查询只通过维护套接字提供。MCP 的 `router_status` 可选 `include_plugins=true`，仅返回权限、程序与资源等预设字段。
 
-MCP 的 `router_logs` 可单独指定 `source="timeline"`。`lines` 为本页扫描数量，最多 50。`contains` 仅筛选操作和结果。`scanned` 包含未匹配项，`next_cursor` 可作为下一页 `cursor`。`all` 仍沿用原有输出。只读工具不返回配置、原始归档或授权信息，详见[离线回放与分页](CONSOLE-AND-TIMELINE.md#在电脑上回放与比对)。
+MCP 的 `router_logs` 可单独指定 `source="timeline"`（另支持 `kernel`、`boot` 与 `level="warn_error"`、`since_minutes` 筛选）。`lines` 为本页扫描数量，最多 50。`contains` 仅筛选操作和结果。`scanned` 包含未匹配项，`next_cursor` 可作为下一页 `cursor`。`all` 仍沿用原有输出。只读工具不返回配置、原始归档或授权信息，详见[离线回放与分页](CONSOLE-AND-TIMELINE.md#在电脑上回放与比对)。
 
 ## 3. 设备策略（`device-policy`）
 
-* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`stock_alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`connection_type`、`port_label`、`wifi_band`、`mesh_parent`、`mesh_parent_mac`、`uu_coexist`、`conn_count`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）以及 `stock_web_ready`（是否已保存本地原厂 `:80` 后台密码）。
+* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`stock_alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`connection_type`、`port_label`、`wifi_band`、`mesh_parent`、`mesh_parent_mac`、`uu_coexist`、`conn_count`、`ipv6`、`ipv6_addrs`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）以及 `stock_web_ready`（是否已保存本地原厂 `:80` 后台密码）。
   * `role`：`adblock_only`（通用域名过滤 · 真实 IP 直连，走 `:1054` 绝不经过转发，保留原厂 FFE/NPU）或 `direct_clean`（纯净直连 · UU 共存，跳过 DNS 过滤）。
-  * 无线 `rate_source="wifi"` 由 `internal/wifi` 跨芯片驱动采集（联发科 `iw` / 高通 `apstats` + `wlanconfig`）。
+  * `rate_source` 数据来源：`"wifi"`（MTK `iw` / 高通 `apstats` + `wlanconfig` 驱动计数）、`"port"`（已实证校验的交换芯片端口计数，含 `SR7420` 与 `SR7410`）、`"laninfo"`（`DeviceLinkMeta` 增量回退，5s–180s 采样与 95s 序号感知保持窗），空串 `""` 表示 conntrack 估算（聚合 `ip`、`ipv6` 与去重全局/ULA `ipv6_addrs`）。
 * **`POST /api/v1/devices/sync-stock-aliases`**（需 CSRF）：刷新原厂 `AccessDev` / `LaninfoDev` 表，使用原厂已设置的非空设备备注直接覆盖 ZTEPlus 对应设备的 `alias`（原厂未命名的设备保持不变）。
 * **`PATCH /api/v1/devices/{mac}`**（需 CSRF）：更新 `alias`（可选 `sync_stock: true`，在本地保存成功后尽最大努力通过已验证的原厂 `:80` 凭据同步回原厂，响应附 `stock_sync_ok` / `stock_sync_error`，同步失败不回滚本地保存）、`role`、`adblock_bypass`、`smart_home`、`internet_paused`、`pause_minutes`、`known`、`uu_coexist`（禁止暂停发起请求的当前设备 IP）。
 * **`PATCH /api/v1/devices`**（需 CSRF）：批量标记 `smart_home` / `known`（`macs` 1..512 项）。
@@ -167,7 +167,7 @@ type DNSConfig struct {
 ## 6. 家庭实用工具（HA / WOL / IPv6 / SideStore）
 
 * **Home Assistant 桥接**（独立 `Authorization: Bearer <HA token>`）：
-  * `GET /api/v1/ha/state`：在线 MAC、WAN 速率、过滤状态、安全模式、设备摘要。
+  * `GET /api/v1/ha/state`：在线 MAC、WAN 速率、过滤状态、安全模式、设备摘要，以及可选只读传感器字段 `system`（`cpu_percent`、`mem_total_bytes`、`mem_avail_bytes`、`temp_c`、`conntrack`、`conntrack_max`、`ffe_flows`、`plugin_issues`、`flash_free_bytes`）、`usb`（`present`、`bound`、`free_bytes`）、`pcdn`（`alert`、`ratio`、`suspect_count`、`top_uploaders`），均按 `omitempty` 返回。
   * `POST /api/v1/ha/action`：`wol`、`adblock_pause`、`adblock_resume`、`adblock_toggle`、`state`。
   * `GET / POST / DELETE /api/v1/system/ha-token`（管理员 Session + CSRF）：脱敏查询、轮换生成与永久停用。
 * **网络唤醒（WOL）**：`GET / POST /api/v1/wol`、`DELETE /api/v1/wol/{id}`、`POST /api/v1/wol/{id}/wake`。
@@ -196,7 +196,7 @@ type DNSConfig struct {
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/v1/ai` | `GET` / `PATCH` | 查看/更新 `enabled`、`allow_write`、`allow_stock_tuning`、`allow_stock_web`、`disabled_tools`、32 项工具目录、`stock_tuning` 凭证与审计环；关闭 `allow_stock_tuning` 立即熔断 |
+| `/api/v1/ai` | `GET` / `PATCH` | 查看/更新 `enabled`、`allow_write`、`allow_stock_tuning`、`allow_stock_web`、`disabled_tools`、33 项工具目录、`stock_tuning` 凭证与审计环；关闭 `allow_stock_tuning` 立即熔断 |
 | `/api/v1/ai/skill` | `GET` | 导出内嵌的 [`skills/zteplus-router/SKILL.md`](../../skills/zteplus-router/SKILL.md)（支持 `?download=1`） |
 | `/api/v1/ai/token` | `POST` / `DELETE` | 生成或轮换独立 AI Bearer 令牌，或吊销并关闭接入。已登录的管理面板也可通过 `GET /api/v1/ai` 读取当前令牌，请勿记录或分享完整响应。 |
 | `/api/v1/ai/stock-web/verify` | `POST` | 验证原厂管理密码并独立保存，或传 `use_saved: true` 复验。默认 `enable: true`，验证成功后开启原厂网页接口 |
@@ -208,7 +208,7 @@ type DNSConfig struct {
 
 ### 8.2 `/api/v1/mcp`（Streamable HTTP MCP，`Authorization: Bearer <AI token>`）
 
-* **Level 1 · 18 个只读诊断与遥测工具**：`router_status`、`router_doctor`、`router_logs`、`router_iptables_stats`、`traffic_stats`、`dns_logs`、`adblock_status`、`adblock_lookup`、`net_capture`、`net_probe`、`dns_status`、`dns_probe`、`devices_list`、`config_export`、`config_backups_list`、`stock_wifi_status`、`stock_hardware_perf`、`stock_csp_inspect`。
+* **Level 1 · 19 个只读诊断与遥测工具**：`router_digest`（单次模块化只读汇总，`window` / `sections`）、`router_status`、`router_doctor`、`router_logs`（新增 `source`: `kernel`/`boot`/`usb_archive`、`level: "warn_error"`、`since_minutes`）、`router_iptables_stats`（新增 `conntrack_summary`、`conntrack_top_n`）、`traffic_stats`（新增 `include_devices`、`device_days`［USB 可达 365］、`include_daily`［超过 500 行时截断并返回 `daily_truncated`/`daily_total_count`］、`include_telemetry`、`telemetry_window`、`include_incidents`）、`dns_logs`、`adblock_status`、`adblock_lookup`、`net_capture`、`net_probe`、`dns_status`（新增 `include_analytics`、`analytics_limit`）、`dns_probe`、`devices_list`、`config_export`、`config_backups_list`、`stock_wifi_status`、`stock_hardware_perf`（新增 `include_processes`、`include_sockets`、`include_routes`）、`stock_csp_inspect`。
 * **Level 2 · 6 个标准写工具**：`dns_update`、`adblock_control`、`device_update`、`utilities_manage`、`config_backup`、`config_push`（默认 `dry_run: true` + `auto_backup: true` fail-closed + 失败自动热回滚）。
 * `config_push` 预览按手动保存时的规则合并并校验 DNS 设置，包含双 WAN 的第二线路。标量变更返回前后值，列表变更只显示数量。校验通过且 `changes` 为空时，执行请求返回 `applied: false` 和空的 `applied_sections`，保留已有保护快照，写入计数不变。
 * **Level 3 · 6 个受控原厂底层调优工具**（默认锁定，须 `ZTEPlus-Tool` 核验同固件冷备签发 `stock-tuning-attestation.json` 且管理员二次确认）：`stock_runtime_tune`、`stock_wifi_tune`、`stock_dhcp_leases`、`stock_port_forward`、`stock_system_prefs`、`stock_tuning_control`。

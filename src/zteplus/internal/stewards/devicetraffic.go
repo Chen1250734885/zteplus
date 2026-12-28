@@ -25,7 +25,7 @@ const (
 	defaultDeviceTrafficRetentionDays = 30
 	defaultDeviceTrafficMaxMACsPerDay = 256
 	defaultDeviceTrafficExportDays    = 7
-	deviceTrafficSnapshotMaxBytes     = 2 << 20 // 2 MiB uncompressed safety cap
+	deviceTrafficSnapshotMaxBytes     = 4 << 20 // 4 MiB uncompressed safety cap
 	deviceTrafficDirectGraceWindow    = 90 * time.Second
 	deviceTrafficCounterMaxGap        = 5 * time.Minute
 	deviceTrafficSaveHeadroomBytes    = 64 << 10
@@ -41,19 +41,21 @@ type DeviceDayTraffic struct {
 
 // DeviceTrafficItem is one client's aggregated traffic over a requested day window.
 type DeviceTrafficItem struct {
-	MAC            string  `json:"mac"`
-	Name           string  `json:"name"`
-	IP             string  `json:"ip,omitempty"`
-	Vendor         string  `json:"vendor,omitempty"`
-	Online         bool    `json:"online"`
-	RxBytes        uint64  `json:"rx_bytes"`
-	TxBytes        uint64  `json:"tx_bytes"`
-	TotalBytes     uint64  `json:"total_bytes"`
-	UploadRatio    float64 `json:"upload_ratio"`
-	UploadRatioInf bool    `json:"upload_ratio_inf,omitempty"`
-	PCDNSuspect    bool    `json:"pcdn_suspect,omitempty"`
-	DaysActive     int     `json:"days_active"`
-	Source         string  `json:"source,omitempty"`
+	MAC                   string  `json:"mac"`
+	Name                  string  `json:"name"`
+	IP                    string  `json:"ip,omitempty"`
+	Vendor                string  `json:"vendor,omitempty"`
+	Online                bool    `json:"online"`
+	RxBytes               uint64  `json:"rx_bytes"`
+	TxBytes               uint64  `json:"tx_bytes"`
+	TotalBytes            uint64  `json:"total_bytes"`
+	UploadRatio           float64 `json:"upload_ratio"`
+	UploadRatioInf        bool    `json:"upload_ratio_inf,omitempty"`
+	PCDNSuspect           bool    `json:"pcdn_suspect,omitempty"`
+	PossibleLocalTransfer bool    `json:"possible_local_transfer,omitempty"`
+	TrafficScope          string  `json:"traffic_scope,omitempty"`
+	DaysActive            int     `json:"days_active"`
+	Source                string  `json:"source,omitempty"`
 }
 
 // DeviceTrafficDailyRow is one per-day breakdown row included in JSON exports.
@@ -76,6 +78,8 @@ type DeviceTrafficReport struct {
 	TrackedDays        int                     `json:"tracked_days"`
 	TotalRxBytes       uint64                  `json:"total_rx_bytes"`
 	TotalTxBytes       uint64                  `json:"total_tx_bytes"`
+	WANTotalRxBytes    uint64                  `json:"wan_total_rx_bytes,omitempty"`
+	WANTotalTxBytes    uint64                  `json:"wan_total_tx_bytes,omitempty"`
 	PCDNRatioThreshold float64                 `json:"pcdn_ratio_threshold"`
 	PCDNMinUploadMiB   uint64                  `json:"pcdn_min_upload_mib"`
 	LastExportedAt     string                  `json:"last_exported_at,omitempty"`
@@ -102,17 +106,19 @@ type deviceTrafficSnapshot struct {
 // Wi-Fi reconnects and counter resets, keeping a bounded rolling daily window
 // in memory with low-frequency gzipped snapshot persistence.
 type DeviceTrafficLedger struct {
-	mu             sync.Mutex
-	now            func() time.Time
-	maxDays        int
-	maxMACsPerDay  int
-	days           map[string]map[string]*DeviceDayTraffic
-	lastDirect     map[string]time.Time
-	lastCounter    map[string]deviceCounterBaseline
-	lastExportedAt time.Time
-	currentDay     string
-	dirty          bool
-	gen            uint64
+	mu              sync.Mutex
+	now             func() time.Time
+	clockSuspect    func() bool
+	maxDays         int
+	maxMACsPerDay   int
+	days            map[string]map[string]*DeviceDayTraffic
+	lastDirect      map[string]time.Time
+	lastCounter     map[string]deviceCounterBaseline
+	lastExportedAt  time.Time
+	currentDay      string
+	lastObservedDay string
+	dirty           bool
+	gen             uint64
 }
 
 // NewDeviceTrafficLedger creates an empty rolling per-MAC traffic ledger.
@@ -122,16 +128,41 @@ func NewDeviceTrafficLedger(now func() time.Time, maxDays int) *DeviceTrafficLed
 	}
 	if maxDays <= 0 {
 		maxDays = defaultDeviceTrafficRetentionDays
+	} else if maxDays > defaultDeviceTrafficRetentionDays {
+		maxDays = defaultDeviceTrafficRetentionDays
 	}
+	day := now().Format("2006-01-02")
 	return &DeviceTrafficLedger{
-		now:           now,
-		maxDays:       maxDays,
-		maxMACsPerDay: defaultDeviceTrafficMaxMACsPerDay,
-		days:          make(map[string]map[string]*DeviceDayTraffic),
-		lastDirect:    make(map[string]time.Time),
-		lastCounter:   make(map[string]deviceCounterBaseline),
-		currentDay:    now().Format("2006-01-02"),
+		now:             now,
+		maxDays:         maxDays,
+		maxMACsPerDay:   defaultDeviceTrafficMaxMACsPerDay,
+		days:            make(map[string]map[string]*DeviceDayTraffic),
+		lastDirect:      make(map[string]time.Time),
+		lastCounter:     make(map[string]deviceCounterBaseline),
+		currentDay:      day,
+		lastObservedDay: day,
 	}
+}
+
+// SetClockSuspect registers an optional predicate reporting whether the system
+// wall clock is currently unsynchronized (e.g. cold boot before NTP). While
+// suspect, dated buckets are not created, pruned, or persisted, and day
+// rollovers do not trigger flash writes.
+func (l *DeviceTrafficLedger) SetClockSuspect(fn func() bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.clockSuspect = fn
+	if fn != nil && fn() && !l.dirty {
+		l.currentDay = ""
+		l.lastObservedDay = ""
+	}
+	l.mu.Unlock()
+}
+
+func (l *DeviceTrafficLedger) isClockSuspectLocked() bool {
+	return l.clockSuspect != nil && l.clockSuspect()
 }
 
 // RecordDelta adds a monotonic per-MAC byte delta from a direct counter source
@@ -150,6 +181,9 @@ func (l *DeviceTrafficLedger) RecordDelta(mac string, rxDelta, txDelta uint64, s
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isClockSuspectLocked() {
+		return false
+	}
 	if source == "wifi" || source == "port" {
 		l.lastDirect[norm] = at
 	}
@@ -175,6 +209,9 @@ func (l *DeviceTrafficLedger) RecordCounter(mac string, rxTotal, txTotal uint64,
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isClockSuspectLocked() {
+		return false
+	}
 
 	prev, hasPrev := l.lastCounter[norm]
 	l.lastCounter[norm] = deviceCounterBaseline{rx: rxTotal, tx: txTotal, at: at}
@@ -214,9 +251,13 @@ func mergeTrafficSource(prev, next string) string {
 }
 
 func (l *DeviceTrafficLedger) recordDeltaLocked(mac string, rxDelta, txDelta uint64, source string, at time.Time) bool {
+	if l.isClockSuspectLocked() {
+		return false
+	}
 	dayKey := at.Format("2006-01-02")
-	rolled := l.currentDay != "" && dayKey != l.currentDay && l.dirty
+	rolled := l.lastObservedDay != "" && dayKey != l.lastObservedDay
 	l.currentDay = dayKey
+	l.lastObservedDay = dayKey
 
 	bucket := l.days[dayKey]
 	if bucket == nil {
@@ -375,21 +416,27 @@ func (l *DeviceTrafficLedger) Load(path string) error {
 			l.lastExportedAt = ts.UTC()
 		}
 	}
-	l.currentDay = now.Format("2006-01-02")
-	l.pruneLocked(now)
+	if l.isClockSuspectLocked() {
+		l.currentDay = ""
+		l.lastObservedDay = ""
+	} else {
+		l.currentDay = now.Format("2006-01-02")
+		l.lastObservedDay = l.currentDay
+		l.pruneLocked(now)
+	}
 	l.dirty = false
 	return nil
 }
 
-// Save writes a compact gzipped snapshot atomically if disk free space stays
-// above minFreeBytes + 64 KiB safety headroom.
+// Save writes a compact gzipped snapshot atomically to flash if disk free space
+// stays above minFreeBytes + compressed payload + 64 KiB safety headroom.
 func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace func(string) (int64, error), force bool) error {
 	if l == nil || strings.TrimSpace(path) == "" {
 		return nil
 	}
 	now := l.now()
 	l.mu.Lock()
-	if !force && !l.dirty {
+	if l.isClockSuspectLocked() || (!force && !l.dirty) {
 		l.mu.Unlock()
 		return nil
 	}
@@ -416,18 +463,27 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 	snapGen := l.gen
 	l.mu.Unlock()
 
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if len(raw) > deviceTrafficSnapshotMaxBytes {
+		return errors.New("device traffic snapshot exceeds safety size limit")
+	}
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
 		return err
 	}
-	if err := json.NewEncoder(gz).Encode(snap); err != nil {
+	if _, err := gz.Write(raw); err != nil {
 		_ = gz.Close()
 		return err
 	}
 	if err := gz.Close(); err != nil {
 		return err
 	}
+	payload := buf.Bytes()
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -438,9 +494,9 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 		if err != nil {
 			return fmt.Errorf("device traffic snapshot skipped: free space check failed: %w", err)
 		}
-		needed := minFreeBytes + int64(buf.Len()) + deviceTrafficSaveHeadroomBytes
+		needed := minFreeBytes + int64(len(payload)) + deviceTrafficSaveHeadroomBytes
 		if free < needed {
-			return fmt.Errorf("device traffic snapshot skipped: free space %d below required %d (floor %d + payload %d)", free, needed, minFreeBytes, buf.Len())
+			return fmt.Errorf("device traffic snapshot skipped: free space %d below required %d (floor %d + payload %d)", free, needed, minFreeBytes, len(payload))
 		}
 	}
 
@@ -449,7 +505,7 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	if _, err := f.Write(payload); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
@@ -489,13 +545,34 @@ func resolveDeviceDisplayName(d model.Device, mac string) string {
 // `days` calendar days (inclusive of today) and evaluates PCDN suspect flags
 // and the 7-day export reminder.
 func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThreshold float64, minUploadMiB uint64, includeDaily bool) DeviceTrafficReport {
+	return l.ReportWithWAN(days, devices, ratioThreshold, minUploadMiB, includeDaily, 0, 0)
+}
+
+// ReportWithWAN aggregates per-MAC cumulative upload/download traffic like
+// Report and additionally cross-checks link-layer sources ("wifi", "port",
+// "mixed", which include LAN-to-LAN transfers) against whole-router WAN byte
+// totals (assuming complete window coverage).
+func (l *DeviceTrafficLedger) ReportWithWAN(days int, devices []model.Device, ratioThreshold float64, minUploadMiB uint64, includeDaily bool, wanRx, wanTx uint64) DeviceTrafficReport {
+	return l.ReportWithWANCoverage(days, devices, ratioThreshold, minUploadMiB, includeDaily, wanRx, wanTx, true)
+}
+
+// ReportWithWANCoverage behaves like ReportWithWAN, clearing PCDNSuspect for
+// PossibleLocalTransfer only when wanComplete is true (confirming WAN telemetry
+// actually spans the requested calendar-day window).
+func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.Device, ratioThreshold float64, minUploadMiB uint64, includeDaily bool, wanRx, wanTx uint64, wanComplete bool) DeviceTrafficReport {
 	if days <= 0 {
 		days = defaultDeviceTrafficExportDays
 	}
-	if l != nil && days > l.maxDays {
-		days = l.maxDays
-	} else if days > defaultDeviceTrafficRetentionDays {
-		days = defaultDeviceTrafficRetentionDays
+	now := time.Now()
+	maxDays := defaultDeviceTrafficRetentionDays
+	if l != nil {
+		now = l.now()
+		l.mu.Lock()
+		maxDays = l.maxDays
+		l.mu.Unlock()
+	}
+	if days > maxDays {
+		days = maxDays
 	}
 	if ratioThreshold <= 0 {
 		ratioThreshold = 0.80
@@ -504,12 +581,6 @@ func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThre
 		minUploadMiB = 512
 	}
 
-	now := time.Now()
-	maxDays := defaultDeviceTrafficRetentionDays
-	if l != nil {
-		now = l.now()
-		maxDays = l.maxDays
-	}
 	today := util.DayFloor(now)
 	since := today.AddDate(0, 0, -(days - 1))
 	sinceKey := since.Format("2006-01-02")
@@ -528,6 +599,8 @@ func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThre
 		SinceDate:          sinceKey,
 		UntilDate:          untilKey,
 		RetentionDays:      maxDays,
+		WANTotalRxBytes:    wanRx,
+		WANTotalTxBytes:    wanTx,
 		PCDNRatioThreshold: ratioThreshold,
 		PCDNMinUploadMiB:   minUploadMiB,
 		Devices:            []DeviceTrafficItem{},
@@ -547,7 +620,9 @@ func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThre
 	var totalStoredBytes uint64
 
 	l.mu.Lock()
-	l.pruneLocked(now)
+	if !l.isClockSuspectLocked() {
+		l.pruneLocked(now)
+	}
 	lastExported := l.lastExportedAt
 	for dayKey, bucket := range l.days {
 		if len(bucket) == 0 {
@@ -620,20 +695,40 @@ func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThre
 			ratioInf = true
 		}
 		suspect := a.tx >= minUpBytes && (ratioInf || ratio >= ratioThreshold)
+		includesLAN := a.source == "wifi" || a.source == "port" || a.source == "mixed"
+		trafficScope := ""
+		if includesLAN {
+			trafficScope = "lan_and_wan"
+		}
+		wanLimit := wanTx
+		if wanTx > 0 {
+			q := wanTx / 5
+			if math.MaxUint64-wanTx < q {
+				wanLimit = math.MaxUint64
+			} else {
+				wanLimit = wanTx + q
+			}
+		}
+		possibleLocal := includesLAN && wanTx > 0 && a.tx > wanLimit
+		if wanComplete && possibleLocal && wanTx < minUpBytes {
+			suspect = false
+		}
 		items = append(items, DeviceTrafficItem{
-			MAC:            mac,
-			Name:           resolveDeviceDisplayName(d, mac),
-			IP:             d.IP,
-			Vendor:         d.Vendor,
-			Online:         d.Online,
-			RxBytes:        a.rx,
-			TxBytes:        a.tx,
-			TotalBytes:     total,
-			UploadRatio:    ratio,
-			UploadRatioInf: ratioInf,
-			PCDNSuspect:    suspect,
-			DaysActive:     a.daysActive,
-			Source:         a.source,
+			MAC:                   mac,
+			Name:                  resolveDeviceDisplayName(d, mac),
+			IP:                    d.IP,
+			Vendor:                d.Vendor,
+			Online:                d.Online,
+			RxBytes:               a.rx,
+			TxBytes:               a.tx,
+			TotalBytes:            total,
+			UploadRatio:           ratio,
+			UploadRatioInf:        ratioInf,
+			PCDNSuspect:           suspect,
+			PossibleLocalTransfer: possibleLocal,
+			TrafficScope:          trafficScope,
+			DaysActive:            a.daysActive,
+			Source:                a.source,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {

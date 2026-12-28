@@ -453,3 +453,345 @@ func TestV12PluginsReadHostAPISanitizedAndNoDeadlock(t *testing.T) {
 		t.Fatalf("post-stop status=%d want 401", resp.StatusCode)
 	}
 }
+
+func TestHostAPINewReadOnlyEndpoints(t *testing.T) {
+	var mu sync.Mutex
+	var gotDays []int
+	var gotDaily []bool
+	var gotMsgs []PluginNotifyMessage
+
+	m, err := New(Options{
+		Root:             filepath.Join(t.TempDir(), "root"),
+		Runtime:          filepath.Join(t.TempDir(), "run"),
+		LANIP:            netip.MustParseAddr("127.0.0.1"),
+		EnableHostBridge: true,
+		DisableCgroup:    true,
+		Notify: func(_ context.Context, msg PluginNotifyMessage) error {
+			mu.Lock()
+			gotMsgs = append(gotMsgs, msg)
+			mu.Unlock()
+			return nil
+		},
+		TrafficSummarySnapshot: func() any {
+			return map[string]any{"rx_bps": 1200, "tx_bps": 300}
+		},
+		DeviceTrafficSnapshot: func(days int, includeDaily bool) any {
+			mu.Lock()
+			gotDays = append(gotDays, days)
+			gotDaily = append(gotDaily, includeDaily)
+			mu.Unlock()
+			return map[string]any{"days": days, "daily": includeDaily}
+		},
+		DNSStatsSnapshot: func() any {
+			return map[string]any{"queries": 42, "blocked": 5}
+		},
+		SystemHealthSnapshot: func() any {
+			return map[string]any{"cpu_percent": 12.5}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = m.StopAll(context.Background())
+		_ = m.Close()
+	})
+
+	installReader := func(id string, scopes []string) (string, string) {
+		t.Helper()
+		raw := packTestPlugin(t, rpkg.Manifest{
+			Format:  1,
+			ID:      id,
+			Name:    id,
+			Version: "1.0.0",
+			Arch:    rpkg.ArchAny,
+			Kind:    rpkg.KindService,
+			Entry:   "bin/run.sh",
+			HostAPI: scopes,
+		}, map[string]string{
+			"bin/run.sh": "#!/bin/sh\nprintf '%s\\n%s\\n' \"$RPKG_HOST_API\" \"$RPKG_HOST_TOKEN\" > \"$RPKG_DATA_DIR/api.env\"\nwhile true; do sleep 1; done\n",
+		}, false)
+		if _, err := m.Install(context.Background(), bytes.NewReader(raw), int64(len(raw)), nil, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Start(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(m.dataDir(id), "api.env")
+		waitForCondition(t, 3*time.Second, id+" api.env", func() bool {
+			_, err := os.Stat(p)
+			return err == nil
+		})
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("unexpected api.env: %q", string(b))
+		}
+		return lines[0], lines[1]
+	}
+
+	baseURL, fullTok := installReader("all-scopes", []string{rpkg.ScopeTrafficRead, rpkg.ScopeDNSRead, rpkg.ScopeSystemRead})
+	_, narrowTok := installReader("narrow-scope", []string{rpkg.ScopeNotify})
+
+	doReq := func(method, path, tok, body string) (*http.Response, map[string]any) {
+		t.Helper()
+		var rdr *strings.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		} else {
+			rdr = strings.NewReader("")
+		}
+		req, err := http.NewRequest(method, baseURL+path, rdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+
+	for _, ep := range []string{"/v1/traffic/summary", "/v1/traffic/devices", "/v1/dns/stats", "/v1/system/health"} {
+		if resp, _ := doReq(http.MethodGet, ep, "", ""); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("GET %s without token = %d, want 401", ep, resp.StatusCode)
+		}
+		if resp, _ := doReq(http.MethodPost, ep, fullTok, "{}"); resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("POST %s = %d, want 405", ep, resp.StatusCode)
+		}
+		if resp, _ := doReq(http.MethodGet, ep, narrowTok, ""); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET %s with narrow token = %d, want 403", ep, resp.StatusCode)
+		}
+	}
+
+	// Verify authorized responses.
+	resp, out := doReq(http.MethodGet, "/v1/traffic/summary", fullTok, "")
+	if resp.StatusCode != http.StatusOK || out["ok"] != true {
+		t.Fatalf("traffic summary: %d %v", resp.StatusCode, out)
+	}
+	if tr, ok := out["traffic"].(map[string]any); !ok || tr["rx_bps"] != float64(1200) {
+		t.Fatalf("unexpected traffic payload: %v", out)
+	}
+
+	resp, out = doReq(http.MethodGet, "/v1/dns/stats", fullTok, "")
+	if resp.StatusCode != http.StatusOK || out["ok"] != true {
+		t.Fatalf("dns stats: %d %v", resp.StatusCode, out)
+	}
+	if dns, ok := out["dns"].(map[string]any); !ok || dns["queries"] != float64(42) || dns["blocked"] != float64(5) {
+		t.Fatalf("unexpected dns payload: %v", out)
+	}
+
+	resp, out = doReq(http.MethodGet, "/v1/system/health", fullTok, "")
+	if resp.StatusCode != http.StatusOK || out["ok"] != true {
+		t.Fatalf("system health: %d %v", resp.StatusCode, out)
+	}
+	if hl, ok := out["health"].(map[string]any); !ok || hl["cpu_percent"] != 12.5 {
+		t.Fatalf("unexpected health payload: %v", out)
+	}
+
+	// Verify days clamping (default 7, min 1, max 30) and daily flag parsing.
+	cases := []struct {
+		query     string
+		wantDays  int
+		wantDaily bool
+	}{
+		{"", 7, false},
+		{"?days=0&daily=0", 1, false},
+		{"?days=-10&daily=1", 1, true},
+		{"?days=999&daily=true", 30, true},
+		{"?days=abc", 7, false},
+		{"?days=30&daily=1", 30, true},
+	}
+	for _, tc := range cases {
+		resp, out = doReq(http.MethodGet, "/v1/traffic/devices"+tc.query, fullTok, "")
+		if resp.StatusCode != http.StatusOK || out["ok"] != true {
+			t.Fatalf("GET /v1/traffic/devices%s = %d %v", tc.query, resp.StatusCode, out)
+		}
+		rep, ok := out["report"].(map[string]any)
+		if !ok || int(rep["days"].(float64)) != tc.wantDays || rep["daily"].(bool) != tc.wantDaily {
+			t.Fatalf("query %q report = %v, want days=%d daily=%v", tc.query, out["report"], tc.wantDays, tc.wantDaily)
+		}
+	}
+
+	// Verify plain-text /notify delivery.
+	resp, out = doReq(http.MethodPost, "/notify", fullTok, `{"title":"t1","message":"m1"}`)
+	if resp.StatusCode != http.StatusOK || out["delivered"] != true {
+		t.Fatalf("POST /notify = %d %v", resp.StatusCode, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotMsgs) != 1 || gotMsgs[0].Title != "t1" || gotMsgs[0].Message != "m1" {
+		t.Fatalf("unexpected notify msgs: %+v", gotMsgs)
+	}
+
+	// Verify nil snapshot callbacks default to empty objects rather than null.
+	nb, err := newNotifyBridge(hostBridgeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nb.Close()
+	emptyTok := nb.issue("empty-plug", "Empty", []string{rpkg.ScopeTrafficRead, rpkg.ScopeDNSRead, rpkg.ScopeSystemRead})
+	for _, pair := range [][2]string{
+		{"/v1/traffic/summary", "traffic"},
+		{"/v1/traffic/devices", "report"},
+		{"/v1/dns/stats", "dns"},
+		{"/v1/system/health", "health"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, nb.BaseURL()+pair[0], nil)
+		req.Header.Set("Authorization", "Bearer "+emptyTok)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("nil callback %s status=%d", pair[0], r.StatusCode)
+		}
+		if _, ok := payload[pair[1]].(map[string]any); !ok {
+			t.Fatalf("nil callback %s field %q = %T, want empty object", pair[0], pair[1], payload[pair[1]])
+		}
+	}
+}
+
+func TestUSBDataDirIsolationAndGracefulOmit(t *testing.T) {
+	if _, err := prepareUSBDataDir(t.TempDir(), "11223344556677889900aabbccddeeff", "../escape"); err == nil {
+		t.Fatal("expected traversal plugin id to be rejected")
+	}
+	if _, err := prepareUSBDataDir(t.TempDir(), "11223344556677889900aabbccddeeff", "foo/bar"); err == nil {
+		t.Fatal("expected slash plugin id to be rejected")
+	}
+	if _, err := prepareUSBDataDir(t.TempDir(), "", "valid-id"); err == nil {
+		t.Fatal("expected empty volume id to be rejected")
+	}
+
+	usbMount := t.TempDir()
+	const volID = "11223344556677889900aabbccddeeff"
+	writeTestVolumeMarker(t, usbMount, volID)
+	usb := &mockUSBState{
+		mountPoint:  usbMount,
+		volumeID:    volID,
+		execCapable: true,
+		freeBytes:   256 << 20,
+	}
+
+	m, err := New(Options{
+		Root:            filepath.Join(t.TempDir(), "root"),
+		Runtime:         filepath.Join(t.TempDir(), "run"),
+		LANIP:           netip.MustParseAddr("127.0.0.1"),
+		USBActiveVolume: usb.active,
+		USBFree:         usb.free,
+		DisableCgroup:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = m.StopAll(context.Background())
+		_ = m.Close()
+	})
+
+	installAndReadUSBDataDir := func(id, kind, schedule string, req *rpkg.Requirements) string {
+		t.Helper()
+		raw := packTestPlugin(t, rpkg.Manifest{
+			Format:   1,
+			ID:       id,
+			Name:     id,
+			Version:  "1.0.0",
+			Arch:     rpkg.ArchAny,
+			Kind:     kind,
+			Entry:    "bin/run.sh",
+			Schedule: schedule,
+			Requires: req,
+		}, map[string]string{
+			"bin/run.sh": "#!/bin/sh\nprintf 'USB_DATA=%s\\n' \"${RPKG_USB_DATA_DIR:-UNSET}\" > \"$RPKG_DATA_DIR/usb.env\"\n" +
+				map[bool]string{true: "while true; do sleep 1; done\n", false: ""}[kind == rpkg.KindService],
+		}, false)
+		if _, err := m.Install(context.Background(), bytes.NewReader(raw), int64(len(raw)), nil, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Start(context.Background(), id); err != nil {
+			t.Fatalf("start %s failed unexpectedly: %v", id, err)
+		}
+		envFile := filepath.Join(m.dataDir(id), "usb.env")
+		waitForCondition(t, 3*time.Second, id+" usb.env", func() bool {
+			_, err := os.Stat(envFile)
+			return err == nil
+		})
+		b, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(strings.TrimPrefix(string(b), "USB_DATA="))
+	}
+
+	// 1. Service and scheduled task both receive isolated <usb>/plugin-data/<id> with mode 0700.
+	if got := installAndReadUSBDataDir("svc-plain", rpkg.KindService, "", nil); got != "UNSET" {
+		t.Fatalf("plain service got %q", got)
+	}
+	svcDir := installAndReadUSBDataDir("svc-usbdata", rpkg.KindService, "", &rpkg.Requirements{Storage: rpkg.StorageUSBPreferred})
+	wantSvcDir := filepath.Join(usbMount, "plugin-data", "svc-usbdata")
+	if svcDir != wantSvcDir {
+		t.Fatalf("service RPKG_USB_DATA_DIR = %q, want %q", svcDir, wantSvcDir)
+	}
+	info, err := os.Stat(svcDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("stat %s: %v", svcDir, err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("usb data dir perm = %o, want 0700", perm)
+	}
+
+	taskDir := installAndReadUSBDataDir("task-usbdata", rpkg.KindTask, "@every 1m", nil)
+	wantTaskDir := filepath.Join(usbMount, "plugin-data", "task-usbdata")
+	if taskDir != wantTaskDir {
+		t.Fatalf("task RPKG_USB_DATA_DIR = %q, want %q", taskDir, wantTaskDir)
+	}
+
+	// 2. At/below space floor omits env var without failing plugin start.
+	usb.set(usbMount, volID, true, USBFloorBytes)
+	if got := installAndReadUSBDataDir("task-lowspace", rpkg.KindTask, "", nil); got != "UNSET" {
+		t.Fatalf("low space RPKG_USB_DATA_DIR = %q, want UNSET", got)
+	}
+
+	// 3. Unbound volume (empty volumeID) omits env var without failing start.
+	usb.set(usbMount, "", true, 256<<20)
+	if got := installAndReadUSBDataDir("task-unbound", rpkg.KindTask, "", nil); got != "UNSET" {
+		t.Fatalf("unbound USB RPKG_USB_DATA_DIR = %q, want UNSET", got)
+	}
+
+	// 4. Symlink inside plugin-data is rejected and omitted without failing start.
+	usb.set(usbMount, volID, true, 256<<20)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(usbMount, "plugin-data", "task-symlink")); err != nil {
+		t.Fatal(err)
+	}
+	if got := installAndReadUSBDataDir("task-symlink", rpkg.KindTask, "", nil); got != "UNSET" {
+		t.Fatalf("symlink RPKG_USB_DATA_DIR = %q, want UNSET", got)
+	}
+
+	// 5. Non-writable existing plugin dir omits env var without failing start.
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(usbMount, "plugin-data", "task-ro")
+		if err := os.MkdirAll(roDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+		if got := installAndReadUSBDataDir("task-ro", rpkg.KindTask, "", nil); got != "UNSET" {
+			t.Fatalf("read-only dir RPKG_USB_DATA_DIR = %q, want UNSET", got)
+		}
+	}
+}
