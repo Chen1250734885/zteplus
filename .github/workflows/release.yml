@@ -1676,3 +1676,29 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: staged/release/*
+
+  mirror-sync:
+    name: Mirror Release to GitLab & CNB
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    if: github.repository == 'MiohalationM/zteplus'
+    continue-on-error: true
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Mirror git & release assets to GitLab and CNB
+        env:
+          GITLAB_MIRROR_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+          CNB_MIRROR_TOKEN: ${{ secrets.CNB_MIRROR_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 tools/mirror_sync.py \
+            --owner MiohalationM \
+            --org zteplus \
+            --repo zteplus \
+            --branch main \
+            --tag "${{ needs.prepare.outputs.tag }}"

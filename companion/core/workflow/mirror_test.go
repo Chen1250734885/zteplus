@@ -65,6 +65,8 @@ func TestMirrorCandidates(t *testing.T) {
 		want := []string{
 			"https://dl.zteplus.org/latest/manifest.json",
 			ghURL,
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + ghURL,
 			"https://edgeone.gh-proxy.org/" + ghURL,
 			"https://gh-proxy.com/" + ghURL,
@@ -81,6 +83,8 @@ func TestMirrorCandidates(t *testing.T) {
 		}
 		want := []string{
 			"https://dl.zteplus.org/latest/manifest.json",
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + ghURL,
 			"https://edgeone.gh-proxy.org/" + ghURL,
 			"https://gh-proxy.com/" + ghURL,
@@ -112,6 +116,8 @@ func TestMirrorCandidates(t *testing.T) {
 			"https://gh-proxy.org/" + ghURL,
 			"https://dl.zteplus.org/latest/manifest.json",
 			ghURL,
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://edgeone.gh-proxy.org/" + ghURL,
 			"https://gh-proxy.com/" + ghURL,
 		}
@@ -128,6 +134,8 @@ func TestMirrorCandidates(t *testing.T) {
 			"https://my-proxy.example/gh/" + ghURL,
 			"https://dl.zteplus.org/latest/manifest.json",
 			ghURL,
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + ghURL,
 			"https://edgeone.gh-proxy.org/" + ghURL,
 			"https://gh-proxy.com/" + ghURL,
@@ -145,6 +153,8 @@ func TestMirrorCandidates(t *testing.T) {
 		want := []string{
 			"https://my-proxy.example/" + ghURL,
 			"https://dl.zteplus.org/latest/manifest.json",
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + ghURL,
 			"https://edgeone.gh-proxy.org/" + ghURL,
 			"https://gh-proxy.com/" + ghURL,
@@ -159,11 +169,31 @@ func TestMirrorCandidates(t *testing.T) {
 		if u, ok := OfficialCDNURL("https://github.com/MiohalationM/zteplus/releases/download/v2.0.4/zteplus.xz"); !ok || u != "https://dl.zteplus.org/v2.0.4/zteplus.xz" {
 			t.Fatalf("OfficialCDNURL tag = (%q, %v)", u, ok)
 		}
+		if u, ok := OfficialCNBURL("https://github.com/MiohalationM/zteplus/releases/download/v2.0.4/zteplus.xz"); !ok || u != "https://cnb.cool/zteplus/zteplus/-/releases/download/v2.0.4/zteplus.xz" {
+			t.Fatalf("OfficialCNBURL tag = (%q, %v)", u, ok)
+		}
+		if u, ok := OfficialGitLabURL("https://github.com/MiohalationM/zteplus/releases/download/v2.0.4/zteplus.xz"); !ok || u != "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/v2.0.4/zteplus.xz" {
+			t.Fatalf("OfficialGitLabURL tag = (%q, %v)", u, ok)
+		}
 		if _, ok := OfficialCDNURL("https://github.com/OtherUser/zteplus/releases/latest/download/manifest.json"); ok {
 			t.Fatal("non-official repo must not map to dl.zteplus.org")
 		}
-		if !isOfficialManifestURL("https://dl.zteplus.org/latest/manifest.json") {
-			t.Fatal("dl.zteplus.org official manifest must enforce signature policy")
+		if _, ok := OfficialCNBURL("https://github.com/OtherUser/zteplus/releases/latest/download/manifest.json"); ok {
+			t.Fatal("non-official repo must not map to cnb.cool")
+		}
+		if _, ok := OfficialGitLabURL("https://github.com/OtherUser/zteplus/releases/latest/download/manifest.json"); ok {
+			t.Fatal("non-official repo must not map to gitlab.com")
+		}
+		for _, officialMirrored := range []string{
+			"https://dl.zteplus.org/latest/manifest.json",
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://cnb.cool/zteplus/zteplus/-/releases/download/v2.3.7/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/v2.3.7/manifest.json",
+		} {
+			if !isOfficialManifestURL(officialMirrored) {
+				t.Fatalf("%q official manifest must enforce signature policy", officialMirrored)
+			}
 		}
 	})
 
@@ -303,6 +333,8 @@ func TestInstallZTEPlusMirrorFallbackAndSignatureEnforcement(t *testing.T) {
 		wantOrder := []string{
 			"https://dl.zteplus.org/latest/manifest.json",
 			DefaultManifestURL,
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + DefaultManifestURL,
 			winningPrefix + DefaultManifestURL,
 			winningPrefix + signed.Files[0].URL,
@@ -342,8 +374,8 @@ func TestInstallZTEPlusMirrorFallbackAndSignatureEnforcement(t *testing.T) {
 		if m.Version != "1.2.0" || used != "https://edgeone.gh-proxy.org/" {
 			t.Fatalf("got version=%q used=%q, want 1.2.0 / https://edgeone.gh-proxy.org/", m.Version, used)
 		}
-		if len(fetched) != 3 {
-			t.Fatalf("fetched = %v, want 3 attempts (dl.zteplus.org -> gh-proxy -> edgeone)", fetched)
+		if len(fetched) != 5 {
+			t.Fatalf("fetched = %v, want 5 attempts (dl.zteplus.org -> cnb -> gitlab -> gh-proxy -> edgeone)", fetched)
 		}
 	})
 
@@ -929,6 +961,8 @@ func TestCheckUpdatesAndDownloadVerifiedToolUpdate(t *testing.T) {
 		wantOrder := []string{
 			"https://dl.zteplus.org/latest/manifest.json",
 			DefaultManifestURL,
+			"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
 			"https://gh-proxy.org/" + DefaultManifestURL,
 			winningMirror + DefaultManifestURL,
 			winningMirror + signed.Files[1].URL,

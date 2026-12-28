@@ -4615,23 +4615,39 @@ func TestMarketOfficialPluginCDNFirstAndFallback(t *testing.T) {
 		}
 	})
 
-	// 2. Tampered/HTTP-502 official CDN falls back cleanly to third-party mirror then direct.
+	// 2. Tampered/HTTP-502 official CDN falls back cleanly through official CNB (with asset.cnb.cool redirect) & GitLab to third-party mirror.
 	t.Run("official_cdn_failure_and_mismatch_fall_back", func(t *testing.T) {
+		const (
+			cnbPkg    = "https://cnb.cool/zteplus/zteplus-plugin-ddns/-/releases/download/v1.2.0/ddns.rpkg"
+			cnbPkgCOS = "https://asset.cnb.cool/assets/t/demo-ddns"
+			glPkg     = "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus-plugin-ddns/packages/generic/releases/v1.2.0/ddns.rpkg"
+			cnbKey    = "https://cnb.cool/zteplus/zteplus-plugin-ddns/-/releases/download/v1.2.0/publisher.pub"
+			glKey     = "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus-plugin-ddns/packages/generic/releases/v1.2.0/publisher.pub"
+		)
 		var order []string
 		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.String() {
 			case cdnPkg:
 				order = append(order, "cdn-bad")
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(badPkg)), ContentLength: int64(len(badPkg)), Request: req}, nil
-			case mirror1 + officialPkg:
-				order = append(order, "mirror")
+			case cnbPkg:
+				order = append(order, "cnb-302")
+				return &http.Response{StatusCode: 302, Header: http.Header{"Location": {cnbPkgCOS}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			case cnbPkgCOS:
+				order = append(order, "cnb-asset")
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(pkgBytes)), ContentLength: int64(len(pkgBytes)), Request: req}, nil
 			case cdnKey:
 				order = append(order, "cdn-key-502")
 				return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("bad gateway")), Request: req}, nil
-			case mirror1 + officialKey:
-				order = append(order, "mirror-key")
+			case cnbKey:
+				order = append(order, "cnb-key-502")
+				return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("cnb err")), Request: req}, nil
+			case glKey:
+				order = append(order, "gitlab-key")
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(keyBytes)), ContentLength: int64(len(keyBytes)), Request: req}, nil
+			case glPkg, mirror1 + officialPkg, mirror1 + officialKey:
+				order = append(order, "unexpected-extra")
+				return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 			default:
 				t.Fatalf("unexpected URL: %s", req.URL.String())
 				return nil, nil
@@ -4649,8 +4665,14 @@ func TestMarketOfficialPluginCDNFirstAndFallback(t *testing.T) {
 		}, &cache, nil); err != nil {
 			t.Fatalf("fallback pubkey failed: %v", err)
 		}
-		if strings.Join(order, ",") != "cdn-bad,mirror,cdn-key-502,mirror-key" {
+		if strings.Join(order, ",") != "cdn-bad,cnb-302,cnb-asset,cdn-key-502,cnb-key-502,gitlab-key" {
 			t.Fatalf("order=%v", order)
+		}
+		// Ensure asset.cnb.cool redirect is rejected for non-cnb mirror hosts.
+		nonCNBCheck := marketMirrorRedirect("gh-proxy.org")
+		evilReq, _ := http.NewRequest(http.MethodGet, cnbPkgCOS, nil)
+		if err := nonCNBCheck(evilReq, []*http.Request{evilReq}); err == nil {
+			t.Fatal("non-cnb mirror must not be allowed to redirect to asset.cnb.cool")
 		}
 	})
 

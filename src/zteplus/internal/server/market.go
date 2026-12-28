@@ -533,6 +533,8 @@ var (
 	marketMaxResumeAttempts   = 3
 	marketRetryBackoff        = 1 * time.Second
 	marketOfficialCDNBase     = "https://dl.zteplus.org"
+	marketOfficialCNBBase     = "https://cnb.cool/zteplus"
+	marketOfficialGitLabBase  = "https://gitlab.com/api/v4/projects"
 	marketAPIMirrorBase       = "https://dl.zteplus.org/market-api"
 	marketMirrorPrefixes      = []string{"https://edgeone.gh-proxy.org/", "https://gh-proxy.org/", "https://gh-proxy.com/"}
 	marketMirrorHeaderTimeout = 10 * time.Second
@@ -1513,6 +1515,8 @@ func marketMirrorRedirect(mirrorHost string) func(*http.Request, []*http.Request
 			switch strings.ToLower(next.URL.Host) {
 			case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
 				allowed = true
+			case "asset.cnb.cool":
+				allowed = strings.EqualFold(mirrorHost, "cnb.cool")
 			}
 		}
 		if !allowed {
@@ -1986,11 +1990,7 @@ type marketDownloadCandidate struct {
 	idleTimeout   time.Duration
 }
 
-func officialMarketAssetCDN(downloadURL string) (cdnURL, cdnHost, label string, ok bool) {
-	base, host := normalizeMarketMirrorPrefix(marketOfficialCDNBase)
-	if base == "" || host == "" {
-		return "", "", "", false
-	}
+func parseOfficialMarketAsset(downloadURL string) (repoName, tag, asset string, ok bool) {
 	u, err := url.Parse(strings.TrimSpace(downloadURL))
 	if err != nil || u.Opaque != "" || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
@@ -2004,8 +2004,8 @@ func officialMarketAssetCDN(downloadURL string) (cdnURL, cdnHost, label string, 
 	if !strings.EqualFold(decParts[0], "MiohalationM") || decParts[2] != "releases" || decParts[3] != "download" {
 		return "", "", "", false
 	}
-	repoName := decParts[1]
-	if !strings.HasPrefix(repoName, "zteplus-plugin-") || len(repoName) <= len("zteplus-plugin-") {
+	repo := decParts[1]
+	if !strings.HasPrefix(repo, "zteplus-plugin-") || len(repo) <= len("zteplus-plugin-") {
 		return "", "", "", false
 	}
 	for _, idx := range []int{1, 4, 5} {
@@ -2014,7 +2014,55 @@ func officialMarketAssetCDN(downloadURL string) (cdnURL, cdnHost, label string, 
 			return "", "", "", false
 		}
 	}
-	return base + "plugins/" + rawParts[1] + "/" + rawParts[4] + "/" + rawParts[5], host, "官方加速 " + host, true
+	return rawParts[1], rawParts[4], rawParts[5], true
+}
+
+func officialMarketAssetCDN(downloadURL string) (cdnURL, cdnHost, label string, ok bool) {
+	base, host := normalizeMarketMirrorPrefix(marketOfficialCDNBase)
+	if base == "" || host == "" {
+		return "", "", "", false
+	}
+	repo, tag, asset, ok := parseOfficialMarketAsset(downloadURL)
+	if !ok {
+		return "", "", "", false
+	}
+	return base + "plugins/" + repo + "/" + tag + "/" + asset, host, "官方加速 " + host, true
+}
+
+func officialMarketAssetMirrors(downloadURL string, headerTimeout, idleTimeout time.Duration) []marketDownloadCandidate {
+	var out []marketDownloadCandidate
+	if cdnURL, cdnHost, cdnLabel, ok := officialMarketAssetCDN(downloadURL); ok {
+		out = append(out, marketDownloadCandidate{
+			url:           cdnURL,
+			label:         cdnLabel,
+			mirrorHost:    cdnHost,
+			headerTimeout: headerTimeout,
+			idleTimeout:   idleTimeout,
+		})
+	}
+	repo, tag, asset, ok := parseOfficialMarketAsset(downloadURL)
+	if !ok {
+		return out
+	}
+	if cnbBase, cnbHost := normalizeMarketMirrorPrefix(marketOfficialCNBBase); cnbBase != "" && cnbHost != "" {
+		out = append(out, marketDownloadCandidate{
+			url:           cnbBase + repo + "/-/releases/download/" + tag + "/" + asset,
+			label:         "官方国内镜像 " + cnbHost,
+			mirrorHost:    cnbHost,
+			headerTimeout: headerTimeout,
+			idleTimeout:   idleTimeout,
+		})
+	}
+	if glBase, glHost := normalizeMarketMirrorPrefix(marketOfficialGitLabBase); glBase != "" && glHost != "" {
+		out = append(out, marketDownloadCandidate{
+			url:           glBase + "zteplus%2F" + repo + "/packages/generic/releases/" + tag + "/" + asset,
+			label:         "官方镜像 " + glHost,
+			mirrorHost:    glHost,
+			headerTimeout: headerTimeout,
+			idleTimeout:   idleTimeout,
+		})
+	}
+	return out
 }
 
 func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo string, pkg marketAsset, tmp *os.File, strictContentLength bool, obs *marketObserver) (int64, error) {
@@ -2024,15 +2072,7 @@ func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo st
 	// fallback loop before exiting (never risking an unverified same-size mirror
 	// payload bypassing fallback to direct GitHub).
 	if pkg.downloadURL != "" && pkg.sha256Hex != "" {
-		if cdnURL, cdnHost, cdnLabel, ok := officialMarketAssetCDN(pkg.downloadURL); ok {
-			candidates = append(candidates, marketDownloadCandidate{
-				url:           cdnURL,
-				label:         cdnLabel,
-				mirrorHost:    cdnHost,
-				headerTimeout: marketMirrorHeaderTimeout,
-				idleTimeout:   marketMirrorIdleTimeout,
-			})
-		}
+		candidates = append(candidates, officialMarketAssetMirrors(pkg.downloadURL, marketMirrorHeaderTimeout, marketMirrorIdleTimeout)...)
 		seen := make(map[string]bool, len(marketMirrorPrefixes))
 		for _, rawPrefix := range marketMirrorPrefixes {
 			prefix, host := normalizeMarketMirrorPrefix(rawPrefix)
@@ -2124,14 +2164,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 	}
 	var candidates []marketDownloadCandidate
 	if key.sha256Hex != "" && key.downloadURL != "" {
-		if cdnURL, cdnHost, cdnLabel, ok := officialMarketAssetCDN(key.downloadURL); ok {
-			candidates = append(candidates, marketDownloadCandidate{
-				url:           cdnURL,
-				label:         cdnLabel,
-				mirrorHost:    cdnHost,
-				headerTimeout: marketMirrorHeaderTimeout,
-			})
-		}
+		candidates = append(candidates, officialMarketAssetMirrors(key.downloadURL, marketMirrorHeaderTimeout, 0)...)
 		seen := make(map[string]bool, len(marketMirrorPrefixes))
 		for _, rawPrefix := range marketMirrorPrefixes {
 			prefix, host := normalizeMarketMirrorPrefix(rawPrefix)

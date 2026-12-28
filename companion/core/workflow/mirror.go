@@ -21,12 +21,22 @@ import (
 // for MiohalationM/zteplus GitHub Releases assets.
 const DefaultOfficialCDNBase = "https://dl.zteplus.org/"
 
-// DefaultGitHubMirrorPrefixes are the built-in HTTPS acceleration prefixes used
-// as primary/fallback mirrors for GitHub Releases downloads.
+// DefaultOfficialCNBBase and DefaultOfficialGitLabBase are first-party synced
+// release mirror origins for MiohalationM/zteplus (CNB for China direct access
+// and GitLab for independent overseas redundancy).
+const (
+	DefaultOfficialCNBBase    = "https://cnb.cool/zteplus/zteplus/-/releases/"
+	DefaultOfficialGitLabBase = "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/"
+)
+
+// DefaultGitHubMirrorPrefixes are the built-in HTTPS acceleration / mirror
+// prefixes used as primary/fallback sources for GitHub Releases downloads.
 // All fetched manifests remain Ed25519-verified against BuiltinReleasePublicKey
 // and all binaries remain SHA-256 verified.
 var DefaultGitHubMirrorPrefixes = []string{
 	DefaultOfficialCDNBase,
+	DefaultOfficialCNBBase,
+	DefaultOfficialGitLabBase,
 	"https://gh-proxy.org/",
 	"https://edgeone.gh-proxy.org/",
 	"https://gh-proxy.com/",
@@ -131,23 +141,22 @@ func MirrorCandidates(rawURL, mode, customPrefix string) ([]string, error) {
 	return out, nil
 }
 
-// OfficialCDNURL maps an official MiohalationM/zteplus GitHub Releases URL to
-// its corresponding path on https://dl.zteplus.org/ ("/<tag|latest>/<asset>").
-// Non-official URLs return ("", false).
-func OfficialCDNURL(rawURL string) (string, bool) {
+// parseOfficialReleaseAsset parses an official MiohalationM/zteplus GitHub
+// Releases URL into (tag, asset), where tag is "latest" or a tag string.
+func parseOfficialReleaseAsset(rawURL string) (tag, asset string, ok bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	u, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, "github.com") ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", false
+		return "", "", false
 	}
 	const latestPrefix = "/MiohalationM/zteplus/releases/latest/download/"
 	if strings.HasPrefix(u.Path, latestPrefix) {
-		asset := strings.TrimPrefix(u.Path, latestPrefix)
-		if asset != "" && !strings.Contains(asset, "/") && asset != "." && asset != ".." {
-			return DefaultOfficialCDNBase + "latest/" + asset, true
+		a := strings.TrimPrefix(u.Path, latestPrefix)
+		if a != "" && !strings.Contains(a, "/") && a != "." && a != ".." {
+			return "latest", a, true
 		}
-		return "", false
+		return "", "", false
 	}
 	const tagPrefix = "/MiohalationM/zteplus/releases/download/"
 	if strings.HasPrefix(u.Path, tagPrefix) {
@@ -155,10 +164,44 @@ func OfficialCDNURL(rawURL string) (string, bool) {
 		parts := strings.Split(rest, "/")
 		if len(parts) == 2 && parts[0] != "" && parts[1] != "" &&
 			parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-			return DefaultOfficialCDNBase + parts[0] + "/" + parts[1], true
+			return parts[0], parts[1], true
 		}
 	}
-	return "", false
+	return "", "", false
+}
+
+// OfficialCDNURL maps an official MiohalationM/zteplus GitHub Releases URL to
+// its corresponding path on https://dl.zteplus.org/ ("/<tag|latest>/<asset>").
+// Non-official URLs return ("", false).
+func OfficialCDNURL(rawURL string) (string, bool) {
+	tag, asset, ok := parseOfficialReleaseAsset(rawURL)
+	if !ok {
+		return "", false
+	}
+	return DefaultOfficialCDNBase + tag + "/" + asset, true
+}
+
+// OfficialCNBURL maps an official MiohalationM/zteplus GitHub Releases URL to
+// its first-party CNB mirror download URL.
+func OfficialCNBURL(rawURL string) (string, bool) {
+	tag, asset, ok := parseOfficialReleaseAsset(rawURL)
+	if !ok {
+		return "", false
+	}
+	if tag == "latest" {
+		return DefaultOfficialCNBBase + "latest/download/" + asset, true
+	}
+	return DefaultOfficialCNBBase + "download/" + tag + "/" + asset, true
+}
+
+// OfficialGitLabURL maps an official MiohalationM/zteplus GitHub Releases URL
+// to its first-party GitLab Generic Packages download URL.
+func OfficialGitLabURL(rawURL string) (string, bool) {
+	tag, asset, ok := parseOfficialReleaseAsset(rawURL)
+	if !ok {
+		return "", false
+	}
+	return DefaultOfficialGitLabBase + tag + "/" + asset, true
 }
 
 func rewriteMirrorURL(prefix, rawURL string) (string, bool) {
@@ -167,6 +210,12 @@ func rewriteMirrorURL(prefix, rawURL string) (string, bool) {
 	}
 	if strings.EqualFold(prefix, DefaultOfficialCDNBase) {
 		return OfficialCDNURL(rawURL)
+	}
+	if strings.EqualFold(prefix, DefaultOfficialCNBBase) {
+		return OfficialCNBURL(rawURL)
+	}
+	if strings.EqualFold(prefix, DefaultOfficialGitLabBase) {
+		return OfficialGitLabURL(rawURL)
 	}
 	return prefix + rawURL, true
 }
@@ -242,9 +291,37 @@ func unwrapMirroredURL(rawURL string) string {
 			return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
 		}
 	}
+	if strings.HasPrefix(low, strings.ToLower(DefaultOfficialCNBBase)) {
+		rest := trimmed[len(DefaultOfficialCNBBase):]
+		if strings.HasPrefix(rest, "latest/download/") {
+			asset := strings.TrimPrefix(rest, "latest/download/")
+			if asset != "" && !strings.Contains(asset, "/") {
+				return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + asset
+			}
+		}
+		if strings.HasPrefix(rest, "download/") {
+			parts := strings.Split(strings.TrimPrefix(rest, "download/"), "/")
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+			}
+		}
+	}
+	if strings.HasPrefix(low, strings.ToLower(DefaultOfficialGitLabBase)) {
+		rest := trimmed[len(DefaultOfficialGitLabBase):]
+		parts := strings.Split(rest, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			if parts[0] == "latest" {
+				return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + parts[1]
+			}
+			return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+		}
+	}
 	for _, prefix := range DefaultGitHubMirrorPrefixes {
 		np := normalizeBuiltinMirrorPrefix(prefix)
-		if np != "" && !strings.EqualFold(np, DefaultOfficialCDNBase) && strings.HasPrefix(low, strings.ToLower(np)) {
+		if np != "" && !strings.EqualFold(np, DefaultOfficialCDNBase) &&
+			!strings.EqualFold(np, DefaultOfficialCNBBase) &&
+			!strings.EqualFold(np, DefaultOfficialGitLabBase) &&
+			strings.HasPrefix(low, strings.ToLower(np)) {
 			return trimmed[len(np):]
 		}
 	}
@@ -262,6 +339,12 @@ func mirrorSourceLabel(prefix string) string {
 	}
 	if strings.EqualFold(prefix, DefaultOfficialCDNBase) {
 		return "官方加速 dl.zteplus.org"
+	}
+	if strings.EqualFold(prefix, DefaultOfficialCNBBase) {
+		return "官方国内镜像 cnb.cool"
+	}
+	if strings.EqualFold(prefix, DefaultOfficialGitLabBase) {
+		return "官方镜像 gitlab.com"
 	}
 	if u, err := url.Parse(prefix); err == nil && u.Host != "" {
 		return "镜像 " + u.Host

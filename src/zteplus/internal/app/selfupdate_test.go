@@ -2382,8 +2382,11 @@ func TestSelfUpdateMirrorFallback(t *testing.T) {
 				t.Fatalf("isOfficialGitHubReleaseURL(%q) = true, want false", u)
 			}
 		}
-		if len(defaultUpdateMirrorPrefixes) != 4 || defaultUpdateMirrorPrefixes[0] != defaultOfficialUpdateCDNBase {
-			t.Fatalf("defaultUpdateMirrorPrefixes = %v, want 4 built-in prefixes starting with %s", defaultUpdateMirrorPrefixes, defaultOfficialUpdateCDNBase)
+		if len(defaultUpdateMirrorPrefixes) != 6 ||
+			defaultUpdateMirrorPrefixes[0] != defaultOfficialUpdateCDNBase ||
+			defaultUpdateMirrorPrefixes[1] != defaultOfficialUpdateCNBBase ||
+			defaultUpdateMirrorPrefixes[2] != defaultOfficialUpdateGitLabBase {
+			t.Fatalf("defaultUpdateMirrorPrefixes = %v, want 6 built-in prefixes starting with dl.zteplus.org -> cnb -> gitlab", defaultUpdateMirrorPrefixes)
 		}
 		for _, p := range defaultUpdateMirrorPrefixes {
 			mirrored, ok := buildUpdateMirrorURL(normalizeUpdateMirrorPrefix(p), officialManifestURL)
@@ -2396,6 +2399,12 @@ func TestSelfUpdateMirrorFallback(t *testing.T) {
 		}
 		if got, ok := officialUpdateCDNURL(officialPkgURL); !ok || got != "https://dl.zteplus.org/v9.12.0/zteplus.xz" {
 			t.Fatalf("officialUpdateCDNURL(%q) = (%q, %v)", officialPkgURL, got, ok)
+		}
+		if got, ok := officialUpdateCNBURL(officialPkgURL); !ok || got != "https://cnb.cool/zteplus/zteplus/-/releases/download/v9.12.0/zteplus.xz" {
+			t.Fatalf("officialUpdateCNBURL(%q) = (%q, %v)", officialPkgURL, got, ok)
+		}
+		if got, ok := officialUpdateGitLabURL(officialPkgURL); !ok || got != "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/v9.12.0/zteplus.xz" {
+			t.Fatalf("officialUpdateGitLabURL(%q) = (%q, %v)", officialPkgURL, got, ok)
 		}
 	})
 
@@ -3661,6 +3670,12 @@ func TestSelfUpdateMidStreamStallFallbackAndNotesCap(t *testing.T) {
 	// Verify human-friendly mirror labels.
 	if got := updateMirrorLabel("https://dl.zteplus.org/"); got != "官方加速 dl.zteplus.org" {
 		t.Fatalf("dl label=%q", got)
+	}
+	if got := updateMirrorLabel(defaultOfficialUpdateCNBBase); got != "官方国内镜像 cnb.cool" {
+		t.Fatalf("cnb label=%q", got)
+	}
+	if got := updateMirrorLabel(defaultOfficialUpdateGitLabBase); got != "官方镜像 gitlab.com" {
+		t.Fatalf("gitlab label=%q", got)
 	}
 	if got := updateMirrorLabel(""); got != "GitHub 直连" {
 		t.Fatalf("direct label=%q", got)

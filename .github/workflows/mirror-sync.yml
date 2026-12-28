@@ -1,0 +1,79 @@
+name: Mirror Sync (GitLab & CNB)
+
+on:
+  push:
+    branches:
+      - main
+  release:
+    types:
+      - published
+      - edited
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repository under MiohalationM to mirror (default: zteplus; supports zteplus-plugin-*)"
+        required: false
+        default: "zteplus"
+      tag:
+        description: "Optional Release tag to mirror (e.g. v2.3.7); leave empty to sync latest release on dispatch"
+        required: false
+        default: ""
+      sync_latest_release:
+        description: "Sync latest GitHub Release assets when tag is empty"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-sync-${{ github.ref }}-${{ inputs.repo || 'zteplus' }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Sync to GitLab & CNB
+    runs-on: ubuntu-latest
+    if: github.repository == 'MiohalationM/zteplus'
+    continue-on-error: true
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Sync Git & Release assets to GitLab and CNB
+        env:
+          GITLAB_MIRROR_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+          CNB_MIRROR_TOKEN: ${{ secrets.CNB_MIRROR_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_SYNC_LATEST: ${{ inputs.sync_latest_release }}
+        run: |
+          target_repo="${INPUT_REPO:-zteplus}"
+          if ! printf '%s' "${target_repo}" | grep -Eq '^(zteplus|zteplus-plugin-[a-z0-9-]+)$'; then
+            echo "Unsupported target repository: ${target_repo}" >&2
+            exit 1
+          fi
+          repo_dir="."
+          tmp_bare=""
+          if [ "${target_repo}" != "zteplus" ]; then
+            tmp_bare="$(mktemp -d)/${target_repo}.git"
+            git clone --bare "https://github.com/MiohalationM/${target_repo}.git" "${tmp_bare}"
+            repo_dir="${tmp_bare}"
+          fi
+          trap '[ -n "${tmp_bare}" ] && rm -rf "$(dirname "${tmp_bare}")"' EXIT
+          args=(--owner MiohalationM --org zteplus --repo "${target_repo}" --repo-dir "${repo_dir}" --branch main)
+          if [ -n "${INPUT_TAG}" ]; then
+            args+=(--tag "${INPUT_TAG}")
+          elif [ "${EVENT_NAME}" = "release" ] && [ -n "${RELEASE_TAG}" ]; then
+            args+=(--tag "${RELEASE_TAG}")
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_SYNC_LATEST}" = "true" ]; then
+            args+=(--latest-release)
+          fi
+          python3 tools/mirror_sync.py "${args[@]}"

@@ -94,12 +94,16 @@ type updateStateDisk struct {
 // moveBinaryRename, writeUpdateSHAFile, writeUpdatePackageFile, and
 // updateMirrorPrefixes are package-internal test hooks.
 var (
-	moveBinaryRename             = os.Rename
-	writeUpdateSHAFile           = util.AtomicWriteFile
-	writeUpdatePackageFile       = copyFileAtomic
-	defaultOfficialUpdateCDNBase = "https://dl.zteplus.org/"
-	defaultUpdateMirrorPrefixes  = []string{
+	moveBinaryRename                = os.Rename
+	writeUpdateSHAFile              = util.AtomicWriteFile
+	writeUpdatePackageFile          = copyFileAtomic
+	defaultOfficialUpdateCDNBase    = "https://dl.zteplus.org/"
+	defaultOfficialUpdateCNBBase    = "https://cnb.cool/zteplus/zteplus/-/releases/"
+	defaultOfficialUpdateGitLabBase = "https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/"
+	defaultUpdateMirrorPrefixes     = []string{
 		defaultOfficialUpdateCDNBase,
+		defaultOfficialUpdateCNBBase,
+		defaultOfficialUpdateGitLabBase,
 		"https://gh-proxy.org/",
 		"https://edgeone.gh-proxy.org/",
 		"https://gh-proxy.com/",
@@ -1573,6 +1577,12 @@ func updateMirrorLabel(mirror string) string {
 	if strings.EqualFold(host, "dl.zteplus.org") {
 		return "官方加速 dl.zteplus.org"
 	}
+	if strings.EqualFold(host, "cnb.cool") {
+		return "官方国内镜像 cnb.cool"
+	}
+	if strings.EqualFold(host, "gitlab.com") {
+		return "官方镜像 gitlab.com"
+	}
 	return "镜像 " + host
 }
 
@@ -1925,21 +1935,21 @@ func normalizeUpdateMirrorPrefix(prefix string) string {
 	return p
 }
 
-func officialUpdateCDNURL(raw string) (string, bool) {
+func parseOfficialUpdateAsset(raw string) (tag, asset string, ok bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", false
+		return "", "", false
 	}
 	if u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
-		return "", false
+		return "", "", false
 	}
 	const latestPrefix = "/MiohalationM/zteplus/releases/latest/download/"
 	if strings.HasPrefix(u.Path, latestPrefix) {
-		asset := strings.TrimPrefix(u.Path, latestPrefix)
-		if asset != "" && !strings.Contains(asset, "/") && asset != "." && asset != ".." {
-			return defaultOfficialUpdateCDNBase + "latest/" + asset, true
+		a := strings.TrimPrefix(u.Path, latestPrefix)
+		if a != "" && !strings.Contains(a, "/") && a != "." && a != ".." {
+			return "latest", a, true
 		}
-		return "", false
+		return "", "", false
 	}
 	const tagPrefix = "/MiohalationM/zteplus/releases/download/"
 	if strings.HasPrefix(u.Path, tagPrefix) {
@@ -1947,10 +1957,37 @@ func officialUpdateCDNURL(raw string) (string, bool) {
 		parts := strings.Split(rest, "/")
 		if len(parts) == 2 && parts[0] != "" && parts[1] != "" &&
 			parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-			return defaultOfficialUpdateCDNBase + parts[0] + "/" + parts[1], true
+			return parts[0], parts[1], true
 		}
 	}
-	return "", false
+	return "", "", false
+}
+
+func officialUpdateCDNURL(raw string) (string, bool) {
+	tag, asset, ok := parseOfficialUpdateAsset(raw)
+	if !ok {
+		return "", false
+	}
+	return defaultOfficialUpdateCDNBase + tag + "/" + asset, true
+}
+
+func officialUpdateCNBURL(raw string) (string, bool) {
+	tag, asset, ok := parseOfficialUpdateAsset(raw)
+	if !ok {
+		return "", false
+	}
+	if tag == "latest" {
+		return defaultOfficialUpdateCNBBase + "latest/download/" + asset, true
+	}
+	return defaultOfficialUpdateCNBBase + "download/" + tag + "/" + asset, true
+}
+
+func officialUpdateGitLabURL(raw string) (string, bool) {
+	tag, asset, ok := parseOfficialUpdateAsset(raw)
+	if !ok {
+		return "", false
+	}
+	return defaultOfficialUpdateGitLabBase + tag + "/" + asset, true
 }
 
 func buildUpdateMirrorURL(prefix, rawURL string) (string, bool) {
@@ -1959,6 +1996,12 @@ func buildUpdateMirrorURL(prefix, rawURL string) (string, bool) {
 	}
 	if strings.EqualFold(prefix, defaultOfficialUpdateCDNBase) {
 		return officialUpdateCDNURL(rawURL)
+	}
+	if strings.EqualFold(prefix, defaultOfficialUpdateCNBBase) {
+		return officialUpdateCNBURL(rawURL)
+	}
+	if strings.EqualFold(prefix, defaultOfficialUpdateGitLabBase) {
+		return officialUpdateGitLabURL(rawURL)
 	}
 	return prefix + rawURL, true
 }
