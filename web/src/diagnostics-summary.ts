@@ -52,7 +52,10 @@ const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d
 const MAC_RE = /\b(?:[0-9a-fA-F]{2}(?:[:-]|%3[aA])){5}[0-9a-fA-F]{2}\b/g
 const IPV6_RE = /\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g
 const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
-const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi
+const AUTH_HDR_RE =
+  /\b(authorization)\s*:\s*(?:(?:Bearer|Basic|Token)\s+[^\s,;)\]|]+|Digest\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]|]+)/gi
+const DIGEST_RE = /\b(Digest)\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+/gi
+const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi
 const JSON_SECRET_RE =
   /("(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|cookie|authorization|session[_-]?id|ssid|host|hostname)"\s*:\s*)"(?:\\.|[^"\\])*"/gi
 const COOKIE_HDR_RE = /\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+/gi
@@ -71,6 +74,8 @@ export function redactDiagnosticText(
   if (!text) return ''
   text = text
     .replace(URL_CRED_RE, '$1<redacted>@')
+    .replace(AUTH_HDR_RE, '$1: <redacted>')
+    .replace(DIGEST_RE, '$1 <redacted>')
     .replace(BEARER_RE, '$1 <redacted>')
     .replace(COOKIE_HDR_RE, '$1: <redacted>')
     .replace(JSON_SECRET_RE, '$1"<redacted>"')
@@ -86,7 +91,8 @@ export function redactDiagnosticText(
 
 function formatRecentErrorLine(item: RecentApiFailure, ipState: DiagnosticIPRedactor): string {
   const stamp = item.time ? item.time.slice(11, 19) : ''
-  const tags = [item.code, item.status >= 400 ? `HTTP ${item.status}` : ''].filter(Boolean).join(' · ')
+  const safeCode = item.code ? redactDiagnosticText(item.code, 48, ipState) : ''
+  const tags = [safeCode, item.status >= 400 ? `HTTP ${item.status}` : ''].filter(Boolean).join(' · ')
   const head = `${stamp ? `[${stamp}] ` : ''}${item.method} ${redactDiagnosticText(item.path, 64, ipState)}`
   const detail = redactDiagnosticText(item.message, 140, ipState)
   return `${head}${tags ? ` [${tags}]` : ''}${detail ? `：${detail}` : ''}`

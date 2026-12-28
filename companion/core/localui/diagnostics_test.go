@@ -406,8 +406,8 @@ func TestDiagnosticRelationalIPsProgressCollapseAndAutoTriage(t *testing.T) {
 		t.Fatalf("expected <ssh-pubkey> and <fingerprint> placeholders, got: %q", pubSample)
 	}
 
-	hdrSample := sanitizeDiagnosticText("Authorization: Bearer tok_secret_12345; Cookie: sid=abc987; auth=qq1122 | Set-Cookie: session=xyz321 | listen=192.168.5.1:22,192.168.5.2:22,127.0.0.1:22")
-	for _, leak := range []string{"tok_secret_12345", "abc987", "qq1122", "xyz321", "192.168.5.1", "192.168.5.2", "127.0.0.1"} {
+	hdrSample := sanitizeDiagnosticText(`Authorization: Bearer tok_secret_12345; Authorization: Basic YTpB; Authorization: Digest username="admin", realm="r", nonce="n123", response="deadbeef" | Cookie: sid=abc987; auth=qq1122 | Set-Cookie: session=xyz321 | listen=192.168.5.1:22,192.168.5.2:22,127.0.0.1:22`)
+	for _, leak := range []string{"tok_secret_12345", "YTpB", "admin", "n123", "deadbeef", "abc987", "qq1122", "xyz321", "192.168.5.1", "192.168.5.2", "127.0.0.1"} {
 		if strings.Contains(hdrSample, leak) {
 			t.Fatalf("sanitizeDiagnosticText leaked %q in %q", leak, hdrSample)
 		}

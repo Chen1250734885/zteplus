@@ -250,7 +250,7 @@ def gitlab_list_package_files(project_enc: str, package_version: str, gl_token: 
         return []
     out: list[tuple[int, int]] = []
     for pkg in pkgs:
-        if pkg.get("version") != package_version or not pkg.get("id"):
+        if pkg.get("name") != "releases" or pkg.get("version") != package_version or not pkg.get("id"):
             continue
         pkg_id = int(pkg["id"])
         st_f, files = http_json(
@@ -282,6 +282,8 @@ def sync_release_gitlab(
     gl_token: str,
     update_latest: bool,
 ) -> None:
+    if not assets:
+        raise RuntimeError("GitLab release sync refused: empty asset list")
     tag = str(release["tag_name"])
     title = str(release.get("name") or tag)
     body = str(release.get("body") or "")
@@ -350,6 +352,8 @@ def sync_release_cnb(
     cnb_token: str,
     update_latest: bool,
 ) -> None:
+    if not assets:
+        raise RuntimeError("CNB release sync refused: empty asset list")
     tag = str(release["tag_name"])
     title = str(release.get("name") or tag)
     body = str(release.get("body") or "")
@@ -365,7 +369,7 @@ def sync_release_cnb(
             f"{base}/{rel_id}",
             method="PATCH",
             headers=hdr,
-            payload={"name": title, "body": body, "make_latest": "true" if update_latest else "false"},
+            payload={"name": title, "body": body, "make_latest": "false"},
         )
     else:
         st_cr, rel_obj = http_json(
@@ -378,7 +382,7 @@ def sync_release_cnb(
                 "body": body,
                 "draft": False,
                 "prerelease": bool(release.get("prerelease")),
-                "make_latest": "true" if update_latest else "false",
+                "make_latest": "false",
             },
         )
         if st_cr not in (200, 201) or not isinstance(rel_obj, dict) or not rel_obj.get("id"):
@@ -421,6 +425,16 @@ def sync_release_cnb(
             if st_ver not in (200, 201, 204):
                 raise RuntimeError(f"CNB asset verify {name} failed: HTTP {st_ver} {str(ver_resp)[:200]}")
 
+    if update_latest:
+        st_pr, pr_resp = http_json(
+            f"{base}/{rel_id}",
+            method="PATCH",
+            headers=hdr,
+            payload={"name": title, "body": body, "make_latest": "true"},
+        )
+        if st_pr not in (200, 201):
+            raise RuntimeError(f"CNB promote latest {tag} failed: HTTP {st_pr} {str(pr_resp)[:200]}")
+
     print(f"[release] synced {org}/{repo} {tag} ({len(assets)} assets, latest={update_latest}) -> cnb")
 
 
@@ -453,15 +467,18 @@ def main(argv: list[str] | None = None) -> int:
         if rel is None:
             print(f"[release] no GitHub release found for {args.owner}/{args.repo} ({args.tag or 'latest'})")
         else:
-            update_latest = not args.no_update_latest and not bool(rel.get("prerelease"))
-            if update_latest and args.tag:
-                # Only promote `latest` when syncing GitHub's actual latest stable
-                # release, preventing historical tag replays from rolling back latest.
+            def _confirm_is_latest() -> bool:
+                if args.no_update_latest or bool(rel.get("prerelease")):
+                    return False
                 latest_rel = fetch_github_release(args.owner, args.repo, None, gh_tok)
-                if latest_rel is not None and str(latest_rel.get("tag_name") or "") != str(rel.get("tag_name") or ""):
-                    update_latest = False
+                if latest_rel is None:
+                    return False
+                return str(latest_rel.get("tag_name") or "") == str(rel.get("tag_name") or "")
+
+            update_latest = _confirm_is_latest()
             with tempfile.TemporaryDirectory(prefix="zteplus-mirror-") as tmp:
                 assets: list[tuple[str, str]] = []
+                asset_err = False
                 for a in rel.get("assets") or []:
                     name = str(a.get("name") or "").strip()
                     dl_url = str(a.get("browser_download_url") or "").strip()
@@ -471,18 +488,35 @@ def main(argv: list[str] | None = None) -> int:
                     # Download public GitHub release assets anonymously so no token
                     # is sent or forwarded across CDN redirects.
                     size, digest = download_file(dl_url, dst)
+                    expected_size = a.get("size")
+                    if isinstance(expected_size, int) and expected_size >= 0 and size != expected_size:
+                        errors.append(f"download {name} size mismatch: got {size}, want {expected_size}")
+                        asset_err = True
+                        break
+                    expected_digest = str(a.get("digest") or "").strip().lower()
+                    if expected_digest.startswith("sha256:") and digest.lower() != expected_digest[len("sha256:"):]:
+                        errors.append(f"download {name} sha256 mismatch")
+                        asset_err = True
+                        break
                     print(f"[download] {name} ({size} B, sha256={digest[:12]}...)")
                     assets.append((name, dst))
-                if gl_tok:
-                    try:
-                        sync_release_gitlab(args.org, args.repo, rel, assets, gl_tok, update_latest)
-                    except Exception as exc:
-                        errors.append(redact_secrets(f"gitlab release: {exc}", [gl_tok, cnb_tok]))
-                if cnb_tok:
-                    try:
-                        sync_release_cnb(args.org, args.repo, rel, assets, cnb_tok, update_latest)
-                    except Exception as exc:
-                        errors.append(redact_secrets(f"cnb release: {exc}", [gl_tok, cnb_tok]))
+                if not asset_err and not assets:
+                    errors.append(f"release {rel.get('tag_name')} has no downloadable assets; refusing to mutate mirrors")
+                    asset_err = True
+                if not asset_err:
+                    # Recheck GitHub latest right before promoting to avoid stale-run rollback.
+                    if update_latest:
+                        update_latest = _confirm_is_latest()
+                    if gl_tok:
+                        try:
+                            sync_release_gitlab(args.org, args.repo, rel, assets, gl_tok, update_latest)
+                        except Exception as exc:
+                            errors.append(redact_secrets(f"gitlab release: {exc}", [gl_tok, cnb_tok]))
+                    if cnb_tok:
+                        try:
+                            sync_release_cnb(args.org, args.repo, rel, assets, cnb_tok, update_latest)
+                        except Exception as exc:
+                            errors.append(redact_secrets(f"cnb release: {exc}", [gl_tok, cnb_tok]))
 
     if errors:
         for e in errors:

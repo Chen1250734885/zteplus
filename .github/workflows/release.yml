@@ -1683,6 +1683,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'MiohalationM/zteplus'
     continue-on-error: true
+    concurrency:
+      group: mirror-sync-zteplus
+      cancel-in-progress: false
     steps:
       - name: Checkout full history
         uses: actions/checkout@v4

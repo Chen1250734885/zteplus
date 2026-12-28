@@ -20,10 +20,18 @@ const recentApiFailures: RecentApiFailure[] = []
 
 const API_PATH_MAC_RE = /\b(?:[0-9a-fA-F]{2}(?:[:-]|%3[aA])){5}[0-9a-fA-F]{2}\b/g
 const API_PATH_IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
+const SAFE_API_ERROR_CODE_RE = /^[a-z0-9_.:-]{1,64}$/i
 
 function sanitizeApiFailurePath(path: string): string {
   const base = String(path || '').split(/[?#]/)[0] || '/'
   return base.replace(API_PATH_MAC_RE, '<mac>').replace(API_PATH_IPV4_RE, '<ip>')
+}
+
+function sanitizeApiFailureCode(code: string): string {
+  const c = String(code || '').trim()
+  if (!c || !SAFE_API_ERROR_CODE_RE.test(c)) return ''
+  if (sanitizeApiFailurePath(c) !== c) return ''
+  return c
 }
 
 function recordApiFailure(method: string, path: string, err: unknown) {
@@ -35,7 +43,7 @@ function recordApiFailure(method: string, path: string, err: unknown) {
       method,
       path: cleanPath,
       status: err.status,
-      code: err.code || '',
+      code: sanitizeApiFailureCode(err.code),
       message: err.message || '',
     })
   } else if (err instanceof Error && err.name !== 'RequestAbortedError') {

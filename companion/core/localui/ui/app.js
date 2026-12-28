@@ -496,7 +496,9 @@
     var ipSeq = 0;
     return String(raw || "")
       .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
-      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 <redacted>")
+      .replace(/\b(authorization)\s*:\s*(?:(?:Bearer|Basic|Token)\s+[^\s,;)\]|]+|Digest\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]|]+)/gi, "$1: <redacted>")
+      .replace(/\b(Digest)\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+/gi, "$1 <redacted>")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 <redacted>")
       .replace(/\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+/gi, "$1: <redacted>")
       .replace(/(["']?(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|cookie|authorization|session[_-]?id|serial|sn)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]]+)/gi, "$1<redacted>")
       .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")

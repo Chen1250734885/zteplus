@@ -1668,6 +1668,9 @@ func runLiteStopDaemon(ctx context.Context, tr Transport) (string, string, int, 
 		if ctx.Err() != nil {
 			return "", "", 1, ctx.Err()
 		}
+		if _, isTelnet := tr.(*telnet.Client); isTelnet {
+			return "", "", 1, err
+		}
 		return tr.Run(ctx, stopLiteDaemonCmd())
 	}
 	out, stderr, code, err := tr.Run(ctx, liteStopRunCmd())

@@ -86,9 +86,10 @@ var (
 
 	diagURLCredRe         = regexp.MustCompile(`(?i)(https?://)[^/\s@]+@`)
 	diagURLQueryFragRe    = regexp.MustCompile(`(?i)(https?://[^\s"'` + "`" + `?#]+)([?#][^\s"'` + "`" + `]*?)([,;)\]]*(?:[\s"'` + "`" + `]|$))`)
-	diagBearerRe          = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	diagAuthHdrRe         = regexp.MustCompile(`(?i)\b(authorization)\s*:\s*(?:(?:Bearer|Basic|Token)\s+[^\s,;)\]|]+|Digest\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]|]+)`)
+	diagDigestRe          = regexp.MustCompile(`(?i)\b(Digest)\s+(?:[a-zA-Z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\\])*"|[^,\s;|]+)(?:\s*,\s*)?)+`)
+	diagBearerRe          = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
 	diagCookieHdrRe       = regexp.MustCompile(`(?i)\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+`)
-	diagAuthHdrRe         = regexp.MustCompile(`(?i)\b(authorization)\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]]+(?:\s+[A-Za-z0-9._~+/=-]{6,})?)`)
 	diagIPv4CoreRe        = regexp.MustCompile(`(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}`)
 	diagIPv4Re            = regexp.MustCompile(`(^|[^0-9A-Za-z.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?:/\d{1,2})?(:\d{1,5})?($|[^0-9A-Za-z.])`)
 	diagIPv6Re            = regexp.MustCompile(`(?i)\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\]?(?:/\d{1,3})?`)
@@ -253,9 +254,10 @@ func sanitizeDiagnosticTextWithIPs(raw string, ipMap *diagIPRedactor) string {
 		return ""
 	}
 	s = diagURLCredRe.ReplaceAllString(s, "${1}<cred>@")
+	s = diagAuthHdrRe.ReplaceAllString(s, "${1}: <redacted>")
+	s = diagDigestRe.ReplaceAllString(s, "${1} <redacted>")
 	s = diagBearerRe.ReplaceAllString(s, "${1} <redacted>")
 	s = diagCookieHdrRe.ReplaceAllString(s, "${1}: <redacted>")
-	s = diagAuthHdrRe.ReplaceAllString(s, "${1}: <redacted>")
 	s = diagURLQueryFragRe.ReplaceAllStringFunc(s, func(match string) string {
 		sub := diagURLQueryFragRe.FindStringSubmatch(match)
 		if len(sub) < 4 {

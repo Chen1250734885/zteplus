@@ -38,15 +38,29 @@ class _FakeMirrorHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self.log_entries.append(("GET", self.path, 0))
         if "/packages?" in self.path:
-            self._send_json(200, [{"id": 77, "version": "latest"}])
+            self._send_json(
+                200,
+                [
+                    {"id": 77, "name": "releases", "version": "latest"},
+                    {"id": 88, "name": "other-releases", "version": "latest"},
+                ],
+            )
             return
         if "/packages/77/package_files" in self.path:
             self._send_json(200, [{"id": 901, "file_name": "manifest.json"}])
+            return
+        if "/packages/88/package_files" in self.path:
+            self._send_json(200, [{"id": 902, "file_name": "keep.bin"}])
             return
         if "/releases/v2.3.7" in self.path or "/releases/tags/v2.3.7" in self.path:
             self._send_json(404, {"message": "not found"})
             return
         self._send_json(200, {})
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        body = self._read_body()
+        self.log_entries.append(("PATCH", self.path, len(body)))
+        self._send_json(200, {"id": "rel-42", "patched": json.loads(body.decode("utf-8")) if body else {}})
 
     def do_DELETE(self) -> None:  # noqa: N802
         self.log_entries.append(("DELETE", self.path, 0))
@@ -141,6 +155,12 @@ class MirrorSyncTests(unittest.TestCase):
                 if m == "DELETE" and "/packages/77/package_files/901" in p
             )
             self.assertLess(put_idx, del_idx)
+            # Other packages whose name is not exact "releases" must never be deleted.
+            self.assertFalse(any("/packages/88" in p for _, p, _ in _FakeMirrorHandler.log_entries if _ == "DELETE"))
+            # CNB promotes latest via PATCH strictly AFTER asset verification succeeds.
+            ver_idx = next(i for i, (m, p, _) in enumerate(_FakeMirrorHandler.log_entries) if m == "POST" and p == "/cnb-verify/manifest.json")
+            patch_idx = next(i for i, (m, p, _) in enumerate(_FakeMirrorHandler.log_entries) if m == "PATCH" and p.endswith("/-/releases/rel-42"))
+            self.assertLess(ver_idx, patch_idx)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -296,18 +316,95 @@ class MirrorSyncTests(unittest.TestCase):
 
         def fake_fetch(_owner, _repo, tag, _tok):
             if tag == "v2.3.6":
-                return {"tag_name": "v2.3.6", "name": "v2.3.6", "body": "", "prerelease": False, "assets": []}
+                return {
+                    "tag_name": "v2.3.6",
+                    "name": "v2.3.6",
+                    "body": "",
+                    "prerelease": False,
+                    "assets": [{"name": "manifest.json", "size": 4, "browser_download_url": "https://github.com/MiohalationM/zteplus/releases/download/v2.3.6/manifest.json"}],
+                }
             return {"tag_name": "v2.3.8", "name": "v2.3.8", "body": "", "prerelease": False, "assets": []}
+
+        def fake_dl(_url, dst, **_kw):
+            Path(dst).write_bytes(b"1234")
+            return 4, "0" * 64
 
         with (
             mock.patch.dict(os.environ, {"GITLAB_MIRROR_TOKEN": "gl", "CNB_MIRROR_TOKEN": "cnb"}, clear=False),
             mock.patch.object(mirror_sync, "fetch_github_release", side_effect=fake_fetch),
+            mock.patch.object(mirror_sync, "download_file", side_effect=fake_dl),
             mock.patch.object(mirror_sync, "sync_release_gitlab", side_effect=lambda *a: recorded.append(a[5])),
             mock.patch.object(mirror_sync, "sync_release_cnb", side_effect=lambda *a: recorded.append(a[5])),
         ):
             rc = mirror_sync.main(["--repo", "zteplus", "--skip-git", "--tag", "v2.3.6"])
         self.assertEqual(rc, 0)
         self.assertEqual(recorded, [False, False])
+
+        # Missing /releases/latest (404 -> None) must ALSO keep update_latest=False.
+        recorded.clear()
+
+        def fake_fetch_no_latest(_owner, _repo, tag, _tok):
+            if tag == "v2.3.6":
+                return {
+                    "tag_name": "v2.3.6",
+                    "name": "v2.3.6",
+                    "body": "",
+                    "prerelease": False,
+                    "assets": [{"name": "manifest.json", "size": 4, "browser_download_url": "https://github.com/MiohalationM/zteplus/releases/download/v2.3.6/manifest.json"}],
+                }
+            return None
+
+        with (
+            mock.patch.dict(os.environ, {"GITLAB_MIRROR_TOKEN": "gl", "CNB_MIRROR_TOKEN": "cnb"}, clear=False),
+            mock.patch.object(mirror_sync, "fetch_github_release", side_effect=fake_fetch_no_latest),
+            mock.patch.object(mirror_sync, "download_file", side_effect=fake_dl),
+            mock.patch.object(mirror_sync, "sync_release_gitlab", side_effect=lambda *a: recorded.append(a[5])),
+            mock.patch.object(mirror_sync, "sync_release_cnb", side_effect=lambda *a: recorded.append(a[5])),
+        ):
+            rc = mirror_sync.main(["--repo", "zteplus", "--skip-git", "--tag", "v2.3.6"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(recorded, [False, False])
+
+    def test_empty_or_truncated_assets_refused_before_mutation(self) -> None:
+        gl_called = False
+        cnb_called = False
+
+        def mark_gl(*_a):
+            nonlocal gl_called
+            gl_called = True
+
+        def mark_cnb(*_a):
+            nonlocal cnb_called
+            cnb_called = True
+
+        rel_empty = {"tag_name": "v2.3.8", "name": "v2.3.8", "body": "", "prerelease": False, "assets": []}
+        with (
+            mock.patch.dict(os.environ, {"GITLAB_MIRROR_TOKEN": "gl", "CNB_MIRROR_TOKEN": "cnb"}, clear=False),
+            mock.patch.object(mirror_sync, "fetch_github_release", return_value=rel_empty),
+            mock.patch.object(mirror_sync, "sync_release_gitlab", side_effect=mark_gl),
+            mock.patch.object(mirror_sync, "sync_release_cnb", side_effect=mark_cnb),
+        ):
+            rc = mirror_sync.main(["--repo", "zteplus", "--skip-git", "--tag", "v2.3.8"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(gl_called or cnb_called)
+
+        rel_trunc = {
+            "tag_name": "v2.3.8",
+            "name": "v2.3.8",
+            "body": "",
+            "prerelease": False,
+            "assets": [{"name": "zteplus.xz", "size": 4096, "browser_download_url": "https://github.com/MiohalationM/zteplus/releases/download/v2.3.8/zteplus.xz"}],
+        }
+        with (
+            mock.patch.dict(os.environ, {"GITLAB_MIRROR_TOKEN": "gl", "CNB_MIRROR_TOKEN": "cnb"}, clear=False),
+            mock.patch.object(mirror_sync, "fetch_github_release", return_value=rel_trunc),
+            mock.patch.object(mirror_sync, "download_file", return_value=(5, "a" * 64)),
+            mock.patch.object(mirror_sync, "sync_release_gitlab", side_effect=mark_gl),
+            mock.patch.object(mirror_sync, "sync_release_cnb", side_effect=mark_cnb),
+        ):
+            rc = mirror_sync.main(["--repo", "zteplus", "--skip-git", "--tag", "v2.3.8"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(gl_called or cnb_called)
 
     def test_sync_release_cnb_retries_transient_404_after_create(self) -> None:
         _FakeMirrorHandler.log_entries = []

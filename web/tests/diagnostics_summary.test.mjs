@@ -353,10 +353,24 @@ test('api tracks last 3 failures, strips query strings, skips /auth/state 401, a
     assert.equal(JSON.stringify(list).includes('AA%3ABB'), false)
     assert.equal(JSON.stringify(list).includes('k=v'), false)
 
-    const { redactDiagnosticText } = await diagModPromise
-    const red = redactDiagnosticText('PATCH /api/v1/devices/aa%3Abb%3Acc%3A11%3A22%3A33 failed')
-    assert.equal(red.includes('aa%3Abb'), false)
+    const { redactDiagnosticText, formatStandaloneErrorSummary } = await diagModPromise
+    const red = redactDiagnosticText('PATCH /api/v1/devices/aa%3Abb%3Acc%3A11%3A22%3A33 Authorization: Basic YTpB Digest username="u", response="deadbeef"')
+    for (const leak of ['aa%3Abb', 'YTpB', 'deadbeef']) {
+      assert.equal(red.includes(leak), false, `leaked ${leak} in ${red}`)
+    }
     assert.ok(red.includes('<mac>'))
+    const standaloneRawCode = formatStandaloneErrorSummary('boom', [
+      {
+        time: '2026-12-28T15:30:01.000Z',
+        method: 'POST',
+        path: '/api/v1/test',
+        status: 500,
+        code: '192.168.5.9 Bearer YTpB',
+        message: 'failed',
+      },
+    ])
+    assert.equal(standaloneRawCode.includes('192.168.5.9'), false)
+    assert.equal(standaloneRawCode.includes('YTpB'), false)
 
     setSession('')
     assert.equal(getRecentApiFailures().length, 0, 'logout must clear recent failures')
