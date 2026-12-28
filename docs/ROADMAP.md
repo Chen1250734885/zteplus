@@ -2,7 +2,7 @@
 
 **ZTEPlus 是面向自有中兴零售路由器的零刷机本地管理与扩展平台。** 家庭用户在不替换原厂固件的前提下，完整保留原厂 Wi-Fi 驱动与 FFE/NPU 硬件加速，获得严格可逆的安装与恢复、全屋加密 DNS（DoT/DoH）与本地隐私/恶意/追踪域名过滤、设备管控、`.rpkg` 常驻插件生态与 AI MCP 运维能力。
 
-> **当前版本与机型基线**：线上公开发行基线为 **`v2.3.8`**（主程序正式版，插件生态与 USB 外置存储标注 Beta），已完成 **12 款**中兴零售机型登记（其中 **11 款**完成全链路真机闭环验收）与 `ZTEPlus-Lite 0.2.2-beta` ARM64/ARMv5 双架构演进。
+> **当前版本与机型基线**：线上公开发行基线为 **`v2.3.9`**（主程序正式版，插件生态与 USB 外置存储标注 Beta），已完成 **12 款**中兴零售机型登记（其中 **11 款**完成全链路真机闭环验收）与 `ZTEPlus-Lite 0.2.2-beta` ARM64/ARMv5 双架构演进。
 
 | 阅读目的 | 入口 |
 | :--- | :--- |
@@ -10,7 +10,7 @@
 | 安装、卸载与紧急救援 | [安装与恢复指南](INSTALL-AND-RESTORE.md) · [ZTEPlus 工具箱](../companion/README.md) |
 | 了解控制面与工具箱设计 | [总体架构设计](design/ARCHITECTURE-DESIGN.md) · [五端工具箱架构](design/COMPANION-ARCHITECTURE.md) |
 | 查阅插件包格式、权限与救援 | [插件 Beta 操作手册](PLUGIN-BETA.md) · [RPKG v1/v1.1/v1.2](design/RPKG-V1.md) · [插件生态与长期兼容](design/PLUGIN-ECOSYSTEM.md) |
-| 查阅历史版本变更与验收记录 | [发行说明（v2.0.0–v2.3.8）](versions/README.md) · [机主复验回执](design/DEVICE-VALIDATION.md) |
+| 查阅历史版本变更与验收记录 | [发行说明（v2.0.0–v2.3.9）](versions/README.md) · [机主复验回执](design/DEVICE-VALIDATION.md) |
 | 本机诊断、自动化与 AI 运维 | [健康中心与自动化](AUTOMATION.md) · [面板、事件时间线与 MCP](design/CONSOLE-AND-TIMELINE.md) |
 
 ---
@@ -79,7 +79,7 @@
 
 ## 5. 当前控制面、工具箱与已发布里程碑
 
-### 5.1 已发布版本演进（`v2.0.0` → `v2.3.8`）
+### 5.1 已发布版本演进（`v2.0.0` → `v2.3.9`）
 
 | 里程碑 | 核心交付 | 状态 |
 | :--- | :--- | :---: |
@@ -95,12 +95,13 @@
 | **`v2.3.6` 设备链路拓扑、市场加速查更新与开放底座** | 新增联网设备页有线口号/Wi-Fi 频段/Mesh 所属节点与链路详情（PR #40）、已安装插件手动检查更新与升级角标（Issue #39）、插件市场官方加速源与自动回退、第 9 款官方插件「组播转单播」及双开放社区底座（`zteplus-box v2.5.0` / `zteplus-runtime`）、工具箱局域网 HTTP 高速拉取 Dropbear、SR7420 交换芯片端口计数（PR #41）、AX3000 轻量版开 SSH 修复（PR #38）、桥接上行开机巡检优化（PR #35）、Mesh 子路由在线探活（PR #42）及防火墙数据面与更新竞态加固 | ✅ 已发布 |
 | **`v2.3.7` SSH 自动重绑、DNS 恢复与排障升级** | 修复原厂 DNS 断网恢复后长期误报超时及兜底预算不足（PR #49 @conversun）、AP/桥接模式开机切换局域网 IP 后 SSH 绑死旧地址断连（#34）、conntrack 去重与非 WAN/本机 DNS 过滤修复连接数与估算速率失真（#46）、ZTEPlus-Lite DoH 256M 长稳加固与重装指引（#47）、工具箱 `401` 中文指引/截图指纹/现场脱敏复制及 `:9099` 面板错误码与文字诊断摘要 | ✅ 已发布 |
 | **`v2.3.8` 设备流量账本、原厂备注同步与多源容灾** | 新增原厂设备备注一键同步/回写与 30 天分 MAC 流量账本/导出、GitLab 与 CNB 官方多源自动同步及全端无感容灾、星云 MAX PoE 识别与 BE7200 Max 3B6 适配（PR #50 @WSJAAS）、`ZTEPlus-Lite 0.2.2-beta` 时区与拦截记录渲染修复、Lite 面板清理死锁与 Telnet 缓冲修复（#47）、SSH 多 IP 绑定与 `/proc/net/tcp` 诊断兜底（#36）及高信噪比脱敏诊断升级 | ✅ 已发布 |
+| **`v2.3.9` 纯内存遥测、只读 MCP 体检与工具箱发现** | 新增纯内存分档遥测环与异常快照、33 工具只读 MCP 扩展（`router_digest` 一键体检、Conntrack/内核/启动日志/进程/路由深度只读、DNS 聚合与隐私分层）、工具箱默认网关探测/局域网扫描/AP 接错口提示与跨主机密码隔离、NAS 局域网互传防 PCDN 误报、SR7410 硬件计数/多 IPv6/冷启动时钟护栏及 RPKG 只读 `traffic/dns/system:read` 与按需 `$RPKG_USB_DATA_DIR` | ✅ 已发布 |
 
 ### 5.2 当前能力基线摘要
 
 - **路由器控制面（`src/zteplus/` + `web/`）**：零第三方依赖单文件 Go 控制面 + 内嵌离线 Preact/Vite 控制台；`:1054` 全屋加密 DNS（DoT/DoH）与零指针紧凑内存 `dnsguard` 过滤（16 槽位 / 17 套预设 / `compact`–`ultra` 四档）；按设备限速/暂停、24h 流量与异常上传预警、防蹭网推送、HA 桥接、IPv6 动态放行墙、WOL、安全护盾与抓包 `netcap`；分档本机快照、便携备份（`ZTEP0`/`ZTEP1`）与 80 字节 `ZTEPSIG1` Ed25519 验签自升级（35s 只读试用 + 零拷贝 `.prev` 自动回退）。
 - **五端独立工具箱（`companion/` + `tools/`）**：覆盖 Windows (`amd64`)、macOS (`arm64`/`amd64`)、Linux (`amd64`/`arm64`)、Android (`arm64` APK) 与 iOS 16+（未签名 IPA），内嵌 3 套 MIT Dropbear 2026.94（含静态 `musl libc` ARM64/ARMv5）；提供离线冷备库、同机身份校验、`standard`/`full` 两档零残留复原与主程序失联时的网络/插件独立救援；`tools/` 保留零 pip 依赖 Python 3.10+ 离线契约与只读巡检工具。
-- **AI 运维与插件生态（`plugins/` + `skills/`）**：原生 `/api/v1/mcp` 提供 32 个路由器工具（18 标准只读 + 6 标准写 + 6 默认锁定的原厂底层调优 + 2 验证原厂密码解锁的原厂网页接口工具）与 `zteplus-tool ctl` / `mcp`；完整版支持 RPKG v1.2 多插件、9 款 MIT 官方插件、双开放公共底座（`zteplus-box v2.5.0+` / `zteplus-runtime`，内置 Lua 5.1 安全沙箱与微工具集）、原生 DNS/`REDIRECT` 钩子与社区市场按架构/空间自动分发，Lite 保留单槽运行与独立救援。
+- **AI 运维与插件生态（`plugins/` + `skills/`）**：原生 `/api/v1/mcp` 提供 33 个路由器工具（19 标准只读［含 `router_digest` 一键体检］ + 6 标准写 + 6 默认锁定的原厂底层调优 + 2 验证原厂密码解锁的原厂网页接口工具）与 `zteplus-tool ctl` / `mcp`；完整版支持 RPKG v1.2 多插件、9 款 MIT 官方插件、双开放公共底座（`zteplus-box v2.5.0+` / `zteplus-runtime`，内置 Lua 5.1 安全沙箱与微工具集）、只读 `host_api` 权限域、原生 DNS/`REDIRECT` 钩子与社区市场按架构/空间自动分发，Lite 保留单槽运行与独立救援。
 
 ---
 

@@ -79,7 +79,7 @@ const groups: DocGroup[] = [
       { file: 'docs/PLUGIN-BETA.md', title: '插件安装与救援', summary: '通过市场或本地包安装插件，含 USB 外置存储、配置配方恢复与一键救援' },
       { file: 'skills/zteplus-router/SKILL.md', title: 'AI 运维与 MCP 接入', summary: '3 步接入 AI 客户端，只读诊断与授权调优路由器' },
       { file: 'plugins/README.md', title: '官方插件与打包上架', summary: '9 款 MIT 官方插件、双开放公共底座（zteplus-box / zteplus-runtime）与社区市场发布指南' },
-      { file: 'docs/versions/README.md', title: '版本发行记录', summary: '查看 v2.3.8 / v2.3.7 / v2.3.6 / v2.3.5 / v2.3.3 / v2.3.2 / v2.3.1 / v2.3.0 / v2.2.0 / v2.1.0 / v2.0.5 / v2.0.4 / v2.0.3 / v2.0.2 / v2.0.1 / v2.0.0 更新亮点与升级建议' },
+      { file: 'docs/versions/README.md', title: '版本发行记录', summary: '查看 v2.3.9 / v2.3.8 / v2.3.7 / v2.3.6 / v2.3.5 / v2.3.3 / v2.3.2 / v2.3.1 / v2.3.0 / v2.2.0 / v2.1.0 / v2.0.5 / v2.0.4 / v2.0.3 / v2.0.2 / v2.0.1 / v2.0.0 更新亮点与升级建议' },
     ],
   },
   {
@@ -126,6 +126,7 @@ const groups: DocGroup[] = [
       { file: 'docs/design/COMPANION-ARCHITECTURE.md', title: '工具箱架构', summary: '全平台统一核心、冷备校验与离线恢复流程' },
       { file: 'web/README.md', title: 'Web 控制台', summary: 'Preact + Vite 离线构建与体积预算规范' },
       { file: 'tools/README.md', title: '离线核验与只读巡检', summary: '零 pip 依赖 Python 校验脚本与静态 Dropbear 构建' },
+      { file: 'docs/versions/v2.3.9.md', title: 'v2.3.9 发行说明', summary: '纯内存遥测与异常快照、33 工具只读 MCP 一键体检、工具箱自动发现与接错口提示、跨主机密码隔离、NAS 防误报 PCDN 及插件只读接口扩展' },
       { file: 'docs/versions/v2.3.8.md', title: 'v2.3.8 发行说明', summary: '原厂设备备注同步、30 天分 MAC 流量账本与导出、GitLab/CNB 官方多源自动容灾、ZTEPlus-Lite 0.2.2-beta 时区与清理修复、SSH 多 IP 与诊断升级' },
       { file: 'docs/versions/v2.3.7.md', title: 'v2.3.7 发行说明', summary: '原厂 DNS 恢复自愈、AP/桥接模式 SSH 开机换 IP 自动重绑、设备连接数与估算速率修复、Lite DoH 256M 长稳加固与排障脱敏摘要升级' },
       { file: 'docs/versions/v2.3.6.md', title: 'v2.3.6 发行说明', summary: '联网设备有线口号/Wi-Fi 频段/Mesh 所属节点展示、插件市场官方加速与手动查更新、开放社区公共组件底座、工具箱局域网高速固化 SSH 及多项社区稳定性修复' },
