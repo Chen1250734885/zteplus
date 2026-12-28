@@ -25,7 +25,7 @@ A **standalone cross-platform SSH toolbox** and a **zero-flash web dashboard** f
 
 <p>
   <a href="#highlights">Highlights</a> ·
-  <a href="#end-to-end-ai-workflow">AI Workflow</a> ·
+  <a href="#ai--mcp">AI &amp; MCP</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#plugin-ecosystem">Plugins</a> ·
@@ -58,15 +58,13 @@ A **standalone cross-platform SSH toolbox** and a **zero-flash web dashboard** f
 
 ---
 
-## End-to-End AI Workflow
+## AI & MCP
 
-Ships a built-in LAN **MCP (Model Context Protocol)** server alongside dedicated AI Skills covering the entire lifecycle — from **adding new routers** to **writing plugins** and **daily operations**:
+Includes a built-in LAN **MCP (Model Context Protocol)** server and ready-to-use AI guides — whether you want to manage your router, build a new plugin, or add support for another ZTE model, you can hand the heavy lifting to your AI assistant:
 
-| Stage | What AI Can Do for You | Guides & Contracts |
-| :--- | :--- | :--- |
-| **1. Adapt New Routers** | Share sanitized hardware probe output so AI agents can draft isolated `DeviceProfile` PRs across our 3-layer multi-device architecture (including international `ZXHN` models) | [`Device Adapt Skill`](skills/zteplus-device-adapt/SKILL.md) · [`AGENTS.md`](AGENTS.md) |
-| **2. Build New Plugins** | Feed the plugin Skill and MIT starter templates to AI to generate zero-compile Lua 5.1 (`3–20 KiB`) or static binary `.rpkg` apps with router-free local dev (`rpkg dev`) | [`Plugin Adapt Skill`](skills/zteplus-plugin-adapt/SKILL.md) · [`Templates`](plugins/README.md) |
-| **3. Daily MCP Control & Tuning** | 32 built-in LAN MCP tools for diagnostics, stock `:80` admin control, and backup-verified Wi-Fi/hardware tuning; installed plugins plug in automatically with pre-write snapshots & rollback | [`Router Ops Skill`](skills/zteplus-router/SKILL.md) · [`API & MCP Contract`](docs/design/API-CONTRACT.md) |
+- **Manage & Tune Your Router**: 32 built-in LAN MCP tools for diagnostics, stock `:80` admin controls, and backup-verified Wi-Fi/hardware tuning; installed plugins plug in automatically with pre-write snapshots and one-click rollback ([`Router Ops Guide`](skills/zteplus-router/SKILL.md) · [`API & MCP Docs`](docs/design/API-CONTRACT.md)).
+- **Build New Plugins**: Hand the [`Plugin Guide`](skills/zteplus-plugin-adapt/SKILL.md) and MIT starter templates ([`plugins/README.md`](plugins/README.md)) to your AI assistant to generate lightweight Lua 5.1 (`3–20 KiB`) or static binary `.rpkg` apps and test them locally with `rpkg dev`.
+- **Adapt New ZTE Models**: Have an unlisted retail or carrier `ZXHN` router? Share sanitized hardware probe output and follow [`Device Adapt Guide`](skills/zteplus-device-adapt/SKILL.md) + [`AGENTS.md`](AGENTS.md) so AI can help draft an isolated adaptation PR.
 
 ---
 

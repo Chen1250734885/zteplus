@@ -8,7 +8,7 @@
 
 面向中兴原厂路由器的 **独立五端开 SSH 工具箱** 与 **免刷机增强面板**——按需二选一：不装面板也能用工具箱安全冷备、固化持久 SSH；装上面板则可**全程一部手机搞定**热加载插件应用、加密 DNS 与原生 AI（MCP）运维，保留原厂 Wi-Fi 7 与硬件加速，随时一键还原。
 
-<sub>独立开 SSH 工具箱 · 手机直装应用 · 零遥测离线可用 · 热加载插件 · AI 全链路</sub>
+<sub>独立开 SSH 工具箱 · 手机直装应用 · 零遥测离线可用 · 热加载插件 · 原生 AI (MCP)</sub>
 
 <p>
   <a href="https://github.com/MiohalationM/zteplus/actions/workflows/ci.yml"><img src="https://github.com/MiohalationM/zteplus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -26,7 +26,7 @@
 
 <p>
   <a href="#核心特点">核心特点</a> ·
-  <a href="#ai-全链路">AI 全链路</a> ·
+  <a href="#ai-与-mcp">AI 与 MCP</a> ·
   <a href="#3-分钟上手">快速开始</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#插件生态">插件生态</a> ·
@@ -57,15 +57,13 @@
 
 ---
 
-## AI 全链路
+## AI 与 MCP
 
-内置局域网 MCP 服务端与配套 AI Skill，打通 **「新机型适配 → 插件开发 → 日常操控调优」** 完整闭环：
+内置局域网 MCP 服务和配套 AI 指南——日常管路由、自己写插件，甚至适配手里的中兴新机型，都能直接交给 AI 帮忙做：
 
-| 阶段 | AI 能帮你做什么 | 指南与契约 |
-| :--- | :--- | :--- |
-| **① 适配新机型** | 贴出脱敏后的硬件探测信息，基于三层多机型架构让 AI 直接协助起草新机型适配 PR | [`机型适配 Skill`](skills/zteplus-device-adapt/SKILL.md) · [`AGENTS.md`](AGENTS.md) |
-| **② 开发新插件** | 把 Skill 与 MIT 起步模板喂给 AI，几分钟生成零编译 Lua 或静态二进制 `.rpkg` 应用，支持免真机本地联调 | [`插件开发 Skill`](skills/zteplus-plugin-adapt/SKILL.md) · [`开发模板`](plugins/README.md) |
-| **③ 日常 MCP 操控** | 内置 32 项 MCP 工具，自然语言排障、管理原厂 `:80` 网页设置、冷备二次确认后调优无线与硬件加速；已装插件自动接入（修改前自动快照、支持一键回滚） | [`AI 运维 Skill`](skills/zteplus-router/SKILL.md) · [`API 与 MCP 契约`](docs/design/API-CONTRACT.md) |
+- **日常管路由与调优**：内置 32 项 MCP 工具，直接用自然语言查网速、排障、管原厂 `:80` 网页设置，或在冷备二次确认后调优无线与硬件加速；装好的插件也会自动接入（修改前自动快照、随时可回滚）。详见 [`AI 运维指南`](skills/zteplus-router/SKILL.md) · [`API 与 MCP 说明`](docs/design/API-CONTRACT.md)。
+- **帮写新插件**：把 [`插件开发指南`](skills/zteplus-plugin-adapt/SKILL.md) 和 MIT 起步模板喂给 AI，几分钟就能做出轻量 Lua 或静态二进制 `.rpkg` 应用，支持免真机本地联调（模板见 [`plugins/README.md`](plugins/README.md)）。
+- **帮适配新机型**：手里的中兴型号还没支持？贴出脱敏后的硬件探测信息，照着 [`机型适配指南`](skills/zteplus-device-adapt/SKILL.md) 和 [`AGENTS.md`](AGENTS.md) 就能让 AI 协助起草适配 PR。
 
 ---
 
