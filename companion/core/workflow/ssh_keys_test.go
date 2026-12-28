@@ -87,9 +87,27 @@ func TestSSH32RebindScriptPortable(t *testing.T) {
 	writeFile("dropbear", "#!/bin/sh\nexit 0\n")
 	writeFile("addresses", " inet addr:192.168.5.1\n")
 	writeFile("bin/ifconfig", "#!/bin/sh\n[ \"$1\" = br0 ] && cat addresses\n")
-	writeFile("bin/busybox", "#!/bin/sh\ncase \"$1\" in setsid) shift; exec \"$@\" ;; pgrep) exit 1 ;; *) exit 2 ;; esac\n")
+	writeFile("bin/busybox", "#!/bin/sh\ncase \"$1\" in\n    setsid)\n        shift\n        case \"$*\" in\n            *--watch-lan*|*--wait-lan*)\n                _m=\"watcher.$$.alive\"\n                : > \"$_m\"\n                \"$@\"\n                _rc=$?\n                rm -f \"$_m\"\n                exit $_rc\n                ;;\n        esac\n        exec \"$@\"\n        ;;\n    pgrep) exit 1 ;;\n    *) exit 2 ;;\nesac\n")
 	writeFile("bin/sleep", "#!/bin/sh\nif [ \"$1\" = 5 ] && [ ! -e switched ]; then echo yes > switched; printf ' inet addr:192.0.2.33\\n' > addresses; fi\nexit 0\n")
 	writeFile("loader", "#!/bin/sh\necho \"launch $*\" >> launches\n")
+	t.Cleanup(func() {
+		_ = os.Remove(filepath.Join(dir, "ssh32-wait"))
+		_ = os.Remove(filepath.Join(dir, "ssh32-watch"))
+		_ = os.RemoveAll(filepath.Join(dir, "ssh32.lock"))
+		quiet := 0
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			matches, _ := filepath.Glob(filepath.Join(dir, "watcher.*.alive"))
+			if len(matches) == 0 {
+				quiet++
+				if quiet >= 2 {
+					break
+				}
+			} else {
+				quiet = 0
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
 
 	cmd := exec.Command(sh, "start.sh")
 	cmd.Dir = dir

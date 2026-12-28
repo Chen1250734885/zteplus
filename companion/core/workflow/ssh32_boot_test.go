@@ -50,7 +50,20 @@ func newSSH32Boot(t *testing.T) ssh32Boot {
 	b.write("bin/sleep", "#!/bin/sh\nexit 0\n")
 	b.write("bin/busybox", `#!/bin/sh
 case "$1" in
-    setsid) shift; exec "$@" ;;
+    setsid)
+        shift
+        case "$*" in
+            *--watch-lan*|*--wait-lan*)
+                _m="watcher.$$.alive"
+                : > "$_m"
+                "$@"
+                _rc=$?
+                rm -f "$_m"
+                exit $_rc
+                ;;
+        esac
+        exec "$@"
+        ;;
     pgrep) exit 1 ;;
     *) exit 2 ;;
 esac
@@ -58,6 +71,25 @@ esac
 	b.write("loader", `#!/bin/sh
 echo "launch $*" >> launches
 `)
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(b.dir, "release"), []byte("yes"), 0o644)
+		_ = os.Remove(filepath.Join(b.dir, "ssh32-wait"))
+		_ = os.Remove(filepath.Join(b.dir, "ssh32-watch"))
+		_ = os.RemoveAll(filepath.Join(b.dir, "ssh32.lock"))
+		quiet := 0
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			matches, _ := filepath.Glob(filepath.Join(b.dir, "watcher.*.alive"))
+			if len(matches) == 0 {
+				quiet++
+				if quiet >= 2 {
+					break
+				}
+			} else {
+				quiet = 0
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
 	return b
 }
 
@@ -134,7 +166,7 @@ func TestSSH32DeferredBoot(t *testing.T) {
 			b.write("addresses", " inet addr:0.0.0.0\n")
 			b.write("bin/sleep", `#!/bin/sh
 [ "$1" = 1 ] && exit 0
-echo waiting > state
+[ ! -e release ] && echo waiting > state
 while [ -e start.sh ] && [ ! -e release ]; do /bin/sleep 0.01; done
 `)
 			b.run("start.sh")
