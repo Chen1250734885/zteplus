@@ -131,6 +131,24 @@ func TestPartialInventoryDoesNotHideZlinkOn3B6(t *testing.T) {
 	}
 }
 
+func TestAbsentUpgradeTableInventoryEdgeCases(t *testing.T) {
+	t.Run("failing_DB_all_is_not_absence", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.shell.commands["sendcmd 1 DB all 2>/dev/null"] = fakeResult{code: 124}
+		e.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{stdout: "V1.0.0.4B8.8000"}
+		if _, err := LockUpgradeSwitches(context.Background(), e.req(), e.deps, nil); err == nil || e.shell.wroteCommand("DB set") {
+			t.Fatal("transient DB all failure must not infer optional table absence")
+		}
+	})
+	t.Run("valid_catalog_confirms_absence_without_softVersion", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{code: 1}
+		if !absentUpgradeTable(context.Background(), e.shell, zlinkUpgradeTable) {
+			t.Fatal("valid DB all catalog containing CloudServer without ZlinkUpgradeCfg should confirm absence even without softVersion")
+		}
+	})
+}
+
 func TestUnknownFirmwareCannotReplaceSwitchSnapshot(t *testing.T) {
 	env := newTestEnv(t)
 	req := env.req()

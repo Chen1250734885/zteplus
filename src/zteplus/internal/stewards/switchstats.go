@@ -14,7 +14,7 @@ type portReader func(port byte) (netCounters, bool)
 
 // isVerifiedSwitchtstSHA256 gates direct /dev/switch_dev ioctl access to stock
 // /bin/switchtst binaries whose Command=56 request layout (0x4a8 B, inbytes at
-// +16, outbytes at +112) has been disassembled and verified.
+// +16, outbytes at +112) has been verified on live firmware.
 func isVerifiedSwitchtstSHA256(sum string) bool {
 	switch sum {
 	case "4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 V1.0.0.2B4.8000

@@ -1393,22 +1393,33 @@ func (a *App) discoverDevices() []model.Device {
 
 func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 	// A single visible client can still share a Mesh backhaul. Resolve
-	// its attachment before attributing a physical switch port to it.
-	switchLinks := a.links.Switch != nil && a.mesh != nil
-	if switchLinks {
-		stewards.ApplyDeviceLinkMeta(devs, a.mesh.ClientLinks())
+	// its attachment before attributing a physical switch port to it, then
+	// re-apply the same snapshot after Sample so LinkMeter's counter reset
+	// does not wipe wired/Mesh metadata from DeviceRegistry.
+	var meshLinks map[string]stewards.DeviceLinkMeta
+	if a.links.Switch != nil && a.mesh != nil {
+		meshLinks = a.mesh.ClientLinks()
+		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	a.links.Sample(devs, commandRunner{})
 	// Refresh per-IP connection counts at discovery cadence. Only scan the
 	// full table between discoveries when an online client needs an estimate.
+	appliedPost := false
 	for _, d := range devs {
 		if d.Online && !d.Internal && (discovery || d.RateSource == "") {
-			if a.mesh != nil && !switchLinks {
-				stewards.ApplyDeviceLinkMeta(devs, a.mesh.ClientLinks())
+			if a.mesh != nil {
+				if meshLinks == nil {
+					meshLinks = a.mesh.ClientLinks()
+				}
+				stewards.ApplyDeviceLinkMeta(devs, meshLinks)
+				appliedPost = true
 			}
 			devs = a.mon.EstimateDevices(devs)
 			break
 		}
+	}
+	if a.mesh != nil && meshLinks != nil && !appliedPost {
+		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	a.devs.SetTraffic(devs)
 }

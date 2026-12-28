@@ -881,6 +881,7 @@ func absentUpgradeTable(ctx context.Context, tr Transport, table string) bool {
 	if err != nil {
 		return false
 	}
+	hasRequiredCatalog := false
 	if code == 0 {
 		for _, name := range strings.FieldsFunc(out, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
@@ -888,12 +889,27 @@ func absentUpgradeTable(ctx context.Context, tr Transport, table string) bool {
 			if name == table {
 				return false
 			}
+			if name == "CloudServer" {
+				hasRequiredCatalog = true
+			}
 		}
+	} else {
+		// A failing DB inventory command cannot confirm that a table is absent.
+		return false
 	}
-	// Legacy builds can lack both the table and the inventory. This is
-	// never a safe inference on 3B6 or when firmware identity is unknown.
 	fw := liveFirmware(ctx, tr)
-	return fw != "" && fw != sr7420Firmware3B6
+	// Never infer ZlinkUpgradeCfg absence on 3B6 from a missing or partial catalog.
+	if strings.EqualFold(fw, sr7420Firmware3B6) {
+		return false
+	}
+	// A valid DB catalog containing CloudServer (and not table) confirms absence
+	// even if /proc/zte/verinfo/softVersion is unavailable on a legacy build.
+	if hasRequiredCatalog {
+		return true
+	}
+	// Legacy builds can lack both the table and DB all output; require a known
+	// non-3B6 firmware when the catalog itself is empty.
+	return fw != ""
 }
 
 var switchRowRE = regexp.MustCompile(`(?s)<Row\s+No="(\d+)"[^>]*>.*?</Row>`)
