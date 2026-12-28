@@ -172,6 +172,8 @@ LOG=/var/log/ssh-boot.log
 PIDFILE=/var/run/dropbear.pid
 BB=/lxc/lxclower/bin/busybox
 WAITFILE=/var/run/ssh32-wait
+WATCHFILE=/var/run/ssh32-watch
+IPFILE=/var/run/ssh32-ip
 
 [ -d /var/log ] || mkdir -p /var/log
 
@@ -228,6 +230,76 @@ check_waiter() {
         exit 0
     fi
 }
+
+check_watcher() {
+    if [ "$(cat "$WATCHFILE" 2>/dev/null)" != "$1" ] ||
+       [ ! -x "$BASE/dropbear" ] || [ ! -s "$BASE/dbd/authorized_keys" ]; then
+        exit 0
+    fi
+}
+
+stop_listener() {
+    if [ -r "$PIDFILE" ]; then
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        case "$pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && [ -d "/proc/$pid" ]; then
+                    kill "$pid" 2>/dev/null
+                    _w=0
+                    while [ "$_w" -lt 5 ] && [ -d "/proc/$pid" ]; do
+                        sleep 1
+                        _w=$((_w + 1))
+                    done
+                    [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null && sleep 1
+                fi
+                ;;
+        esac
+    fi
+    rm -f "$PIDFILE"
+}
+
+start_dropbear() {
+    _lip="$1"
+    rm -f "$PIDFILE"
+    echo "$_lip" >"$IPFILE" 2>/dev/null
+    HOME=/root LD_LIBRARY_PATH=/kmodule/lib:/lib detach \
+        /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
+        "$BASE/dropbear" -r "$BASE/host_ed25519" \
+        -D "$BASE/dbd" \
+        -p "$_lip:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
+        </dev/null >>"$LOG" 2>&1 &
+    echo "dropbear: start requested on $_lip:22 (pid $!)"
+}
+
+spawn_watcher() {
+    echo "$$" >"$WATCHFILE" 2>/dev/null || return 0
+    detach /bin/sh "$BASE/start.sh" --watch-lan "$$" "$1" </dev/null >>"$LOG" 2>&1 &
+}
+
+if [ "$1" = "--watch-lan" ]; then
+    TOKEN="$2"
+    BOUND="$3"
+    ROUND=0
+    # Watch for 6 minutes (72 x 5s) after boot so AP/bridge DHCP transitions
+    # (e.g. factory 192.168.5.1 -> upstream LAN IP) automatically rebind
+    # Dropbear without keeping a permanent background shell.
+    while [ "$ROUND" -lt 72 ]; do
+        sleep 5
+        check_watcher "$TOKEN"
+        CUR=$(detect_lan_ip)
+        if [ -n "$CUR" ] && [ "$CUR" != "$BOUND" ]; then
+            echo "[$(date)] dropbear: br0 IPv4 changed ($BOUND -> $CUR); rebinding" >>"$LOG" 2>&1
+            stop_listener
+            check_watcher "$TOKEN"
+            start_dropbear "$CUR" >>"$LOG" 2>&1
+            BOUND="$CUR"
+        fi
+        ROUND=$((ROUND + 1))
+    done
+    [ "$(cat "$WATCHFILE" 2>/dev/null)" = "$TOKEN" ] && rm -f "$WATCHFILE"
+    exit 0
+fi
 
 if [ "$1" = "--wait-lan" ]; then
     WAIT=0
@@ -356,16 +428,18 @@ can_overlay_dev() {
         rm -f "$WAITFILE"
     fi
     if running; then
-        echo "dropbear: already running"
+        OLDIP=$(cat "$IPFILE" 2>/dev/null)
+        if [ -n "$OLDIP" ] && [ "$OLDIP" != "$LANIP" ]; then
+            echo "dropbear: br0 IPv4 changed ($OLDIP -> $LANIP); rebinding"
+            stop_listener
+            start_dropbear "$LANIP"
+            spawn_watcher "$LANIP"
+        else
+            echo "dropbear: already running"
+        fi
     else
-        rm -f "$PIDFILE"
-        HOME=/root LD_LIBRARY_PATH=/kmodule/lib:/lib detach \
-            /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
-            "$BASE/dropbear" -r "$BASE/host_ed25519" \
-            -D "$BASE/dbd" \
-            -p "$LANIP:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
-            </dev/null >>"$LOG" 2>&1 &
-        echo "dropbear: start requested on $LANIP:22 (pid $!)"
+        start_dropbear "$LANIP"
+        spawn_watcher "$LANIP"
     fi
 } >>"$LOG" 2>&1
 `
@@ -376,7 +450,7 @@ const ssh32StopScript = `#!/bin/sh
 
 BASE=/Plugin/ssh32
 BB=/lxc/lxclower/bin/busybox
-rm -f /var/run/ssh32-wait
+rm -f /var/run/ssh32-wait /var/run/ssh32-watch /var/run/ssh32-ip
 
 dropbear_pids() {
     if command -v pgrep >/dev/null 2>&1; then

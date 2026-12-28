@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"zteplus-companion/core/sshclient"
 )
@@ -28,6 +29,7 @@ func TestSSH32FastPathRequiresDeferredLANStart(t *testing.T) {
 	probe := strings.NewReplacer(SSH32Dir, ".", SSH32AppDir+"/start.sh", "./wrapper.sh").Replace(fastPathProbeCmd)
 	for _, tc := range []struct{ script, want string }{
 		{"sync_dev_nodes() ( true )\nLANIP=192.168.5.1\n", "missing"},
+		{"sync_dev_nodes() ( true )\nWAITFILE=/var/run/ssh32-wait\n", "missing"},
 		{ssh32StartScript, "ready"},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte(tc.script), 0o755); err != nil {
@@ -37,6 +39,89 @@ func TestSSH32FastPathRequiresDeferredLANStart(t *testing.T) {
 		cmd.Dir = dir
 		if got, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(got)) != tc.want {
 			t.Errorf("probe = %q, %v, want %s", got, err, tc.want)
+		}
+	}
+}
+
+func TestSSH32RebindScriptPortable(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	for _, sub := range []string{"dbd", "dev/pts", "bin"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"awk", "cat", "chmod", "cp", "date", "grep", "mkdir", "rm", "rmdir", "sed"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("missing %s", name)
+		}
+		if err := os.Symlink(p, filepath.Join(dir, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := strings.NewReplacer(
+		"/Plugin/ssh32", dir,
+		"/var/log", dir,
+		"/var/run", dir,
+		"/lib/ld-linux.so.3", dir+"/loader",
+		"/lxc/lxclower/bin/busybox", dir+"/bin/busybox",
+		"/proc/mounts", dir+"/mounts",
+		"/dev/null", "/dev/null",
+		"/dev", dir+"/dev",
+	)
+	writeFile := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("start.sh", rep.Replace(ssh32StartScript))
+	writeFile("stop.sh", rep.Replace(ssh32StopScript))
+	writeFile("mounts", "")
+	writeFile("host_ed25519", "fixture")
+	writeFile("dbd/authorized_keys", "fixture")
+	writeFile("dropbear", "#!/bin/sh\nexit 0\n")
+	writeFile("addresses", " inet addr:192.168.5.1\n")
+	writeFile("bin/ifconfig", "#!/bin/sh\n[ \"$1\" = br0 ] && cat addresses\n")
+	writeFile("bin/busybox", "#!/bin/sh\ncase \"$1\" in setsid) shift; exec \"$@\" ;; pgrep) exit 1 ;; *) exit 2 ;; esac\n")
+	writeFile("bin/sleep", "#!/bin/sh\nif [ \"$1\" = 5 ] && [ ! -e switched ]; then echo yes > switched; printf ' inet addr:192.0.2.33\\n' > addresses; fi\nexit 0\n")
+	writeFile("loader", "#!/bin/sh\necho \"launch $*\" >> launches\n")
+
+	cmd := exec.Command(sh, "start.sh")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + filepath.Join(dir, "bin")}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("start.sh failed: %v %s", err, out)
+	}
+	var launches string
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		if b, err := os.ReadFile(filepath.Join(dir, "launches")); err == nil && strings.Contains(string(b), "192.0.2.33:22") {
+			launches = string(b)
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(launches, "-p 192.168.5.1:22 -p 127.0.0.1:22") || !strings.Contains(launches, "-p 192.0.2.33:22 -p 127.0.0.1:22") {
+		logOut, _ := os.ReadFile(filepath.Join(dir, "ssh-boot.log"))
+		t.Fatalf("expected initial 192.168.5.1 bind + 192.0.2.33 rebind, launches=%q log=%s", launches, logOut)
+	}
+	// Verify all three SSH start scripts pass sh -n syntax check.
+	for name, src := range map[string]string{
+		"ssh32StartScript":      ssh32StartScript,
+		"ssh32StopScript":       ssh32StopScript,
+		"ssh32StartScriptARM64": ssh32StartScriptARM64,
+		"ssh32StopScriptARM64":  ssh32StopScriptARM64,
+		"liteSSHStartScript":    liteSSHStartScript,
+		"liteSSHStopScript":     liteSSHStopScript,
+	} {
+		chk := exec.Command(sh, "-n")
+		chk.Stdin = strings.NewReader(src)
+		if out, err := chk.CombinedOutput(); err != nil {
+			t.Fatalf("%s sh -n failed: %v %s", name, err, out)
 		}
 	}
 }

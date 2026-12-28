@@ -185,9 +185,83 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 BASE=/Plugin/ssh32
 LOG=/var/log/ssh-boot.log
 PIDFILE=/var/run/dropbear.pid
+WATCHFILE=/var/run/ssh32-watch
+IPFILE=/var/run/ssh32-ip
 
 [ -d /var/log ] || mkdir -p /var/log
 [ -x "$BASE/dropbear" ] || { echo "dropbear: missing" >>"$LOG" 2>&1; exit 1; }
+
+detect_lan_ip() {
+    _ip=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
+    [ -n "$_ip" ] || _ip=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
+    [ -n "$_ip" ] || _ip=$(ip -4 addr show br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
+    printf '%s' "$_ip"
+}
+
+check_watcher() {
+    if [ "$(cat "$WATCHFILE" 2>/dev/null)" != "$1" ] ||
+       [ ! -x "$BASE/dropbear" ] || [ ! -s "$BASE/dbd/authorized_keys" ]; then
+        exit 0
+    fi
+}
+
+stop_listener() {
+    if [ -r "$PIDFILE" ]; then
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        case "$pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && [ -d "/proc/$pid" ]; then
+                    kill "$pid" 2>/dev/null
+                    _w=0
+                    while [ "$_w" -lt 5 ] && [ -d "/proc/$pid" ]; do
+                        sleep 1
+                        _w=$((_w + 1))
+                    done
+                    [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null && sleep 1
+                fi
+                ;;
+        esac
+    fi
+    rm -f "$PIDFILE"
+}
+
+start_dropbear() {
+    _lip="$1"
+    rm -f "$PIDFILE"
+    echo "$_lip" >"$IPFILE" 2>/dev/null
+    (HOME=/root "$BASE/dropbear" -r "$BASE/host_ed25519" \
+        -D "$BASE/dbd" \
+        -p "$_lip:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
+        </dev/null >>"$LOG" 2>&1 &)
+    echo "dropbear: start requested on $_lip:22"
+}
+
+spawn_watcher() {
+    echo "$$" >"$WATCHFILE" 2>/dev/null || return 0
+    (/bin/sh "$BASE/start.sh" --watch-lan "$$" "$1" </dev/null >>"$LOG" 2>&1 &)
+}
+
+if [ "$1" = "--watch-lan" ]; then
+    TOKEN="$2"
+    BOUND="$3"
+    ROUND=0
+    while [ "$ROUND" -lt 72 ]; do
+        sleep 5
+        check_watcher "$TOKEN"
+        CUR=$(detect_lan_ip)
+        if [ -n "$CUR" ] && [ "$CUR" != "$BOUND" ]; then
+            echo "[$(date)] dropbear: br0 IPv4 changed ($BOUND -> $CUR); rebinding" >>"$LOG" 2>&1
+            stop_listener
+            check_watcher "$TOKEN"
+            start_dropbear "$CUR" >>"$LOG" 2>&1
+            BOUND="$CUR"
+        fi
+        ROUND=$((ROUND + 1))
+    done
+    [ "$(cat "$WATCHFILE" 2>/dev/null)" = "$TOKEN" ] && rm -f "$WATCHFILE"
+    exit 0
+fi
 
 is_dropbear_pid() {
     p="$1"
@@ -272,24 +346,28 @@ sync_dev_nodes() (
     chmod 600 "$BASE/host_ed25519" 2>/dev/null
 
     if running; then
-        echo "dropbear: already running"
+        CUR=$(detect_lan_ip)
+        OLDIP=$(cat "$IPFILE" 2>/dev/null)
+        if [ -n "$CUR" ] && [ -n "$OLDIP" ] && [ "$OLDIP" != "$CUR" ]; then
+            echo "dropbear: br0 IPv4 changed ($OLDIP -> $CUR); rebinding"
+            stop_listener
+            start_dropbear "$CUR"
+            spawn_watcher "$CUR"
+        else
+            echo "dropbear: already running"
+        fi
     else
         WAIT=0
         LANIP=""
         while [ "$WAIT" -lt 60 ]; do
-            LANIP=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
-            [ -n "$LANIP" ] || LANIP=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
+            LANIP=$(detect_lan_ip)
             [ -n "$LANIP" ] && break
             WAIT=$((WAIT + 1))
             sleep 1
         done
         [ -n "$LANIP" ] || LANIP=192.168.5.1
-        rm -f "$PIDFILE"
-        (HOME=/root "$BASE/dropbear" -r "$BASE/host_ed25519" \
-            -D "$BASE/dbd" \
-            -p "$LANIP:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
-            </dev/null >>"$LOG" 2>&1 &)
-        echo "dropbear: start requested on $LANIP:22"
+        start_dropbear "$LANIP"
+        spawn_watcher "$LANIP"
     fi
 } >>"$LOG" 2>&1
 exit 0
@@ -303,6 +381,7 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 
 BASE=/Plugin/ssh32
 PIDFILE=/var/run/dropbear.pid
+rm -f /var/run/ssh32-watch /var/run/ssh32-ip
 
 signal_dropbear() {
     sig="$1"

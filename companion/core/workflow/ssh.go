@@ -895,10 +895,12 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 var ErrSSHNotVerified = errors.New("workflow: SSH 验证失败")
 
 // Redeploy older PluginInfo launchers on the next SSH setup, even if they
-// already prepopulate devtmpfs. They still wait for DHCP in the foreground.
+// already prepopulate devtmpfs or wait for DHCP, so AP/bridge boot IP transitions
+// automatically rebind Dropbear.
 const fastPathProbeCmd = "test -x " + SSH32Dir + "/dropbear && test -x " + SSH32Dir + "/start.sh && " +
 	"grep 'sync_dev_nodes' " + SSH32Dir + "/start.sh >/dev/null 2>&1 && " +
 	"grep 'ssh32-wait' " + SSH32Dir + "/start.sh >/dev/null 2>&1 && " +
+	"grep 'ssh32-watch' " + SSH32Dir + "/start.sh >/dev/null 2>&1 && " +
 	"test -x " + SSH32AppDir + "/start.sh && echo ready || echo missing"
 
 // sshVerifyDiagCmd is a compact, read-only BusyBox-safe diagnostic one-liner

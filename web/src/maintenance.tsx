@@ -21,6 +21,7 @@ import {
   mergeUpdateProgress,
   parseReleaseNotesBlocks,
   resolveUpdateCheckState,
+  type HardwareProfile,
   type ReleaseNoteBlock,
   type Status,
   type UpdateProgress,
@@ -1079,7 +1080,7 @@ export function UpdateCard() {
   )
 }
 
-export function DiagnosticsCard() {
+export function DiagnosticsCard({ hardware }: { hardware?: HardwareProfile } = {}) {
   const { status, reload, sample, notify } = useConsole()
   const action = useAction()
   const [busyOp, setBusyOp] = useState('')
@@ -1151,7 +1152,7 @@ export function DiagnosticsCard() {
   }
   async function copySummary() {
     try {
-      await copyText(formatRouterDiagnosticSummary({ status, sample, report, network }))
+      await copyText(formatRouterDiagnosticSummary({ status, hardware, sample, report, network }))
       notify(t.diagSummaryCopied)
     } catch {
       notify('复制失败，请手动导出脱敏诊断包或重试', 'warn')

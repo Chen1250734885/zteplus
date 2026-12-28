@@ -1758,6 +1758,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
   background: var(--surface-2);
   margin-bottom: 12px;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .env-stamp {
@@ -1777,9 +1779,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
   gap: 8px;
   align-items: center;
   margin-top: 6px;
-}
-  flex-direction: column;
-  gap: 8px;
 }
 
 .about-section p {

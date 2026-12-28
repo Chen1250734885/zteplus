@@ -59,15 +59,34 @@ test('formatApiError appends concise machine code and HTTP status without duplic
     formatApiError(new ApiError('plugins: gate space: 空间不足', 'plugins: gate space: 空间不足', 0, 409)),
     'plugins: gate space: 空间不足 [HTTP 409]',
   )
+  assert.equal(
+    formatApiError(new ApiError('io', 'connection failed', 0, 502)),
+    'connection failed [io · HTTP 502]',
+  )
   assert.equal(formatApiError(new Error('请求超时')), '请求超时')
+  assert.equal(formatApiError({ weird: true }), '请求失败')
 })
 
 test('redactDiagnosticText strips IPs, MACs, URL credentials, tokens, and secrets', async () => {
   const { redactDiagnosticText } = await diagModPromise
   const raw =
-    'dial https://user:topsecret@192.168.5.1/api token=abc123456 Bearer secret_bearer_tok AA:BB:CC:DD:EE:FF 2409:8a00::1234\npassword=my_wifi_pwd'
-  const clean = redactDiagnosticText(raw, 300)
-  for (const forbidden of ['topsecret', '192.168.5.1', 'abc123456', 'secret_bearer_tok', 'AA:BB:CC:DD:EE:FF', '2409:8a00::1234', 'my_wifi_pwd']) {
+    'dial https://user:topsecret@192.168.5.1/api {"access_token":"tok_json_99"} Cookie: a=1; b=2 token=abc123456 Bearer secret_bearer_tok AA:BB:CC:DD:EE:FF [2001:db8::21] ::1\npassword=my_wifi_pwd ssid=Lab-Net host=nas.lan'
+  const clean = redactDiagnosticText(raw, 400)
+  for (const forbidden of [
+    'topsecret',
+    '192.168.5.1',
+    'tok_json_99',
+    'a=1',
+    'b=2',
+    'abc123456',
+    'secret_bearer_tok',
+    'AA:BB:CC:DD:EE:FF',
+    '2001:db8::21',
+    '::1',
+    'my_wifi_pwd',
+    'Lab-Net',
+    'nas.lan',
+  ]) {
     assert.equal(clean.includes(forbidden), false, `should redact ${forbidden}, got: ${clean}`)
   }
   assert.equal(clean.includes('\n'), false)
@@ -109,6 +128,9 @@ test('formatRouterDiagnosticSummary formats complete status and redacts leaked s
       adblock: {
         enabled: true,
         paused: false,
+        smart_running: false,
+        real_running: true,
+        capture_active: true,
         pause_remaining_seconds: 0,
         blocked_today: 12,
         allowed_today: 100,
@@ -118,7 +140,7 @@ test('formatRouterDiagnosticSummary formats complete status and redacts leaked s
         block_mode: 'null',
         anti_dot: true,
         quic_reject: false,
-        last_error: 'upstream 223.5.5.5 timeout token=secret999',
+        last_error: '',
       },
       clock: {
         time: '2026-12-28T01:00:00Z',
@@ -164,13 +186,13 @@ test('formatRouterDiagnosticSummary formats complete status and redacts leaked s
         },
       },
       alerts: [
-        {
-          id: 'a1',
-          time: '2026-12-28T00:50:00Z',
-          code: 'dns_timeout',
-          level: 'warn',
-          message: 'client 192.168.5.88 AA:BB:CC:11:22:33 failed',
-        },
+        { id: 'a0', time: '2026-12-28T00:00:00Z', code: 'old_alert_0', level: 'info', message: 'old' },
+        { id: 'a1', time: '2026-12-28T00:10:00Z', code: 'old_alert_1', level: 'info', message: 'old' },
+        { id: 'a2', time: '2026-12-28T00:20:00Z', code: 'new_alert_2', level: 'warn', message: 'ssid=Lab-Test host=nas.lan access_token=DEMO42' },
+        { id: 'a3', time: '2026-12-28T00:30:00Z', code: 'new_alert_3', level: 'warn', message: 'client 192.168.5.88 AA:BB:CC:11:22:33 failed' },
+        { id: 'a4', time: '2026-12-28T00:40:00Z', code: 'new_alert_4', level: 'warn', message: 'msg4' },
+        { id: 'a5', time: '2026-12-28T00:50:00Z', code: 'new_alert_5', level: 'warn', message: 'msg5' },
+        { id: 'a6', time: '2026-12-28T00:55:00Z', code: 'dns_timeout', level: 'warn', message: 'snapshot=PrivateBackup' },
       ],
     },
     sample: {
@@ -197,10 +219,25 @@ test('formatRouterDiagnosticSummary formats complete status and redacts leaked s
   assert.ok(summary.includes('v2.3.6（2.3.6+abc1234）'))
   assert.ok(summary.includes('BE7200 Pro+（SR7410）'))
   assert.ok(summary.includes('1天1小时1分'))
+  assert.ok(summary.includes('WAN 状态未知（ppp0）'))
+  assert.ok(summary.includes('广告过滤：过滤中（32000 条）'))
+  assert.equal(summary.includes('异常/未运行'), false)
   assert.ok(summary.includes('Mesh 节点在线 2/2'))
   assert.ok(summary.includes('adguard(DNS)'))
+  assert.ok(summary.includes('[warn] dns_timeout'))
+  assert.equal(summary.includes('old_alert_0'), false, 'should take newest 5 alerts')
   assert.ok(summary.includes('[warn] IPv6 出口'))
-  for (const secret of ['192.168.5.10', '192.168.5.88', '223.5.5.5', 'secret999', 'AA:BB:CC:11:22:33', '2409:8a00::1']) {
+  assert.ok(summary.includes('人工复核'))
+  for (const secret of [
+    '192.168.5.10',
+    '192.168.5.88',
+    'AA:BB:CC:11:22:33',
+    '2409:8a00::1',
+    'Lab-Test',
+    'nas.lan',
+    'DEMO42',
+    'PrivateBackup',
+  ]) {
     assert.equal(summary.includes(secret), false, `summary leaked ${secret}:\n${summary}`)
   }
 })

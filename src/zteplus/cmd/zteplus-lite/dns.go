@@ -1368,7 +1368,9 @@ func (s *DNSServer) forwardUpstreamCtx(ctx context.Context, req []byte) (resp []
 					s.dotBackoffUntil.Store(0)
 					return r, upstreamProtoDoH, false, nil
 				}
-				tlsFailed++
+				if !errors.Is(e, errTLSDialBusy) {
+					tlsFailed++
+				}
 				lastErr = e
 			} else if u.TLS {
 				tlsTotal++
@@ -1377,7 +1379,9 @@ func (s *DNSServer) forwardUpstreamCtx(ctx context.Context, req []byte) (resp []
 					s.dotBackoffUntil.Store(0)
 					return r, upstreamProtoDoT, false, nil
 				}
-				tlsFailed++
+				if !errors.Is(e, errTLSDialBusy) {
+					tlsFailed++
+				}
 				lastErr = e
 			} else {
 				r, e := queryUDPCtx(ctx, u.Addr, req)
@@ -1419,6 +1423,8 @@ func (s *DNSServer) queryDoT(u UpstreamTarget, caPool *x509.CertPool, req []byte
 	return s.queryDoTCtx(context.Background(), u, caPool, req)
 }
 
+var errTLSDialBusy = errors.New("TLS dial concurrency limit reached")
+
 func (s *DNSServer) acquireTLSDial(ctx context.Context) (func(), error) {
 	if s.tlsDialSem == nil {
 		return func() {}, nil
@@ -1431,8 +1437,40 @@ func (s *DNSServer) acquireTLSDial(ctx context.Context) (func(), error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, errors.New("TLS dial concurrency limit reached")
+		return nil, errTLSDialBusy
 	}
+}
+
+func (s *DNSServer) dialDoTConn(ctx context.Context, u UpstreamTarget, caPool *x509.CertPool, poolKey string, allowPool bool) (*tls.Conn, bool, error) {
+	releaseDial, err := s.acquireTLSDial(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer releaseDial()
+	if allowPool {
+		if conn := s.dotPool.take(poolKey); conn != nil {
+			return conn, true, nil
+		}
+	}
+	dialer := &net.Dialer{Timeout: dnsDialTimeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
+	if err != nil {
+		return nil, false, err
+	}
+	tlsCfg := &tls.Config{
+		ServerName:         u.SNI,
+		MinVersion:         tls.VersionTLS12,
+		RootCAs:            caPool,
+		ClientSessionCache: s.dotPool.sessionCache,
+		Time:               clampedNow,
+	}
+	tconn := tls.Client(rawConn, tlsCfg)
+	_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
+	if err := tconn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return nil, false, err
+	}
+	return tconn, false, nil
 }
 
 func (s *DNSServer) queryDoTCtx(ctx context.Context, u UpstreamTarget, caPool *x509.CertPool, req []byte) ([]byte, error) {
@@ -1448,35 +1486,18 @@ func (s *DNSServer) queryDoTCtx(ctx context.Context, u UpstreamTarget, caPool *x
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		conn := s.dotPool.take(poolKey)
-		reused := conn != nil
+		var conn *tls.Conn
+		var reused bool
+		if attempt == 0 {
+			conn = s.dotPool.take(poolKey)
+			reused = conn != nil
+		}
 		if conn == nil {
-			releaseDial, err := s.acquireTLSDial(ctx)
+			var err error
+			conn, reused, err = s.dialDoTConn(ctx, u, caPool, poolKey, attempt == 0)
 			if err != nil {
 				return nil, err
 			}
-			dialer := &net.Dialer{Timeout: dnsDialTimeout}
-			rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
-			if err != nil {
-				releaseDial()
-				return nil, err
-			}
-			tlsCfg := &tls.Config{
-				ServerName:         u.SNI,
-				MinVersion:         tls.VersionTLS12,
-				RootCAs:            caPool,
-				ClientSessionCache: s.dotPool.sessionCache,
-				Time:               clampedNow,
-			}
-			tconn := tls.Client(rawConn, tlsCfg)
-			_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
-			if err := tconn.HandshakeContext(ctx); err != nil {
-				releaseDial()
-				_ = rawConn.Close()
-				return nil, err
-			}
-			releaseDial()
-			conn = tconn
 		}
 		stopWatch := closeOnCancel(ctx, conn)
 		_ = conn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
@@ -1524,6 +1545,42 @@ func (s *DNSServer) queryDoH(u UpstreamTarget, caPool *x509.CertPool, req []byte
 	return s.queryDoHCtx(context.Background(), u, caPool, req)
 }
 
+func (s *DNSServer) dialDoHConn(ctx context.Context, u UpstreamTarget, caPool *x509.CertPool, poolKey string, allowPool bool) (*dohConn, bool, error) {
+	releaseDial, err := s.acquireTLSDial(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer releaseDial()
+	if allowPool {
+		if dc := s.dohPool.take(poolKey); dc != nil {
+			return dc, true, nil
+		}
+	}
+	dialer := &net.Dialer{Timeout: dnsDialTimeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
+	if err != nil {
+		return nil, false, err
+	}
+	tlsCfg := &tls.Config{
+		ServerName:         u.SNI,
+		MinVersion:         tls.VersionTLS12,
+		RootCAs:            caPool,
+		ClientSessionCache: s.dotPool.sessionCache,
+		NextProtos:         []string{"http/1.1"},
+		Time:               clampedNow,
+	}
+	tconn := tls.Client(rawConn, tlsCfg)
+	_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
+	if err := tconn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return nil, false, err
+	}
+	return &dohConn{
+		conn: tconn,
+		br:   bufio.NewReaderSize(tconn, 4096),
+	}, false, nil
+}
+
 func (s *DNSServer) queryDoHCtx(ctx context.Context, u UpstreamTarget, caPool *x509.CertPool, req []byte) ([]byte, error) {
 	if len(req) < dnsHeaderLen || len(req) > maxDNSPacketLen {
 		return nil, errors.New("dns query size out of range")
@@ -1554,38 +1611,17 @@ func (s *DNSServer) queryDoHCtx(ctx context.Context, u UpstreamTarget, caPool *x
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		dc := s.dohPool.take(poolKey)
-		reused := dc != nil
+		var dc *dohConn
+		var reused bool
+		if attempt == 0 {
+			dc = s.dohPool.take(poolKey)
+			reused = dc != nil
+		}
 		if dc == nil {
-			releaseDial, err := s.acquireTLSDial(ctx)
+			var err error
+			dc, reused, err = s.dialDoHConn(ctx, u, caPool, poolKey, attempt == 0)
 			if err != nil {
 				return nil, err
-			}
-			dialer := &net.Dialer{Timeout: dnsDialTimeout}
-			rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
-			if err != nil {
-				releaseDial()
-				return nil, err
-			}
-			tlsCfg := &tls.Config{
-				ServerName:         u.SNI,
-				MinVersion:         tls.VersionTLS12,
-				RootCAs:            caPool,
-				ClientSessionCache: s.dotPool.sessionCache,
-				NextProtos:         []string{"http/1.1"},
-				Time:               clampedNow,
-			}
-			tconn := tls.Client(rawConn, tlsCfg)
-			_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
-			if err := tconn.HandshakeContext(ctx); err != nil {
-				releaseDial()
-				_ = rawConn.Close()
-				return nil, err
-			}
-			releaseDial()
-			dc = &dohConn{
-				conn: tconn,
-				br:   bufio.NewReaderSize(tconn, 4096),
 			}
 		}
 		stopWatch := closeOnCancel(ctx, dc.conn)

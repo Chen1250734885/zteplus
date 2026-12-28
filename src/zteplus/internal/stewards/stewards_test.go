@@ -532,6 +532,40 @@ func TestConntrackDedupSkipsExpiringAndExcludesNonWANFromEstimates(t *testing.T)
 	if est[4].ConnCount != 3 || est[4].TxBpsEst != 1000 || est[4].TxBytesEst != 10000 {
 		t.Fatalf("IPv6 client estimate = %+v", est[4])
 	}
+
+	// 10) Reply-src local DNS redirect / hairpin NAT, order-independent UNREPLIED dedup,
+	//     invalid source exclusion, and dual-stack expanded IPv6 matching.
+	edgeCT := strings.Join([]string{
+		// Local DNS REDIRECT to router: orig dst is 8.8.8.8, but reply src is 192.168.5.1 -> excluded from WAN
+		"ipv4 2 udp 17 28 src=192.168.5.20 dst=8.8.8.8 sport=52000 dport=53 src=192.168.5.1 dst=192.168.5.20 sport=1054 dport=52000",
+		// Real WAN flow for .20 where UNREPLIED row appears BEFORE replied duplicate row -> still 1 WAN conn
+		"ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.20 dst=1.1.1.1 sport=52001 dport=443 [UNREPLIED] src=1.1.1.1 dst=203.0.113.5 sport=443 dport=52001",
+		"ipv4 2 tcp 6 300 ESTABLISHED src=192.168.5.20 dst=1.1.1.1 sport=52001 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=52001 [ASSURED]",
+		// Dual-stack IPv6 WAN flow for the same device using expanded form
+		"ipv6 10 tcp 6 300 ESTABLISHED src=2001:0db8:0000:0000:0000:0000:0000:0020 dst=2606:4700::1111 sport=52002 dport=443 src=2606:4700::1111 dst=2001:db8::20 sport=443 dport=52002 [ASSURED]",
+		// Malformed src must never enter WAN denominator
+		"ipv4 2 tcp 6 300 ESTABLISHED src=bad-ip dst=1.1.1.1 sport=1 dport=443 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=1 [ASSURED]",
+	}, "\n") + "\n"
+	edgeProc := &fakeProc{files: map[string]string{
+		"/proc/net/route":        "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":          netdevLine(0, 0),
+		"/proc/meminfo":          "",
+		"/proc/stat":             "",
+		"/proc/net/nf_conntrack": edgeCT,
+	}}
+	m2 := NewMonitor(edgeProc, "ppp0", func() time.Time { return now }, nil)
+	m2.Tick()
+	m2.mu.Lock()
+	m2.lastStatus.RxBps = 8000
+	m2.lastStatus.TxBps = 4000
+	m2.mu.Unlock()
+	dual := m2.EstimateDevices([]model.Device{
+		{MAC: "02:00:00:00:00:20", IP: "192.168.5.20", IPv6: "2001:0db8::20"},
+	})
+	// 1 DNS redirect (non-WAN) + 1 deduped IPv4 WAN + 1 IPv6 WAN = 3 total conns, 2/2 WAN share = 100%
+	if dual[0].ConnCount != 3 || dual[0].RxBpsEst != 8000 || dual[0].TxBpsEst != 4000 {
+		t.Fatalf("dual-stack + redirect + order-independent dedup = %+v", dual[0])
+	}
 }
 
 // ---- notify ----

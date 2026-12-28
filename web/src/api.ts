@@ -62,6 +62,11 @@ export function parseApiError(status: number, raw: string, retryAfterHeader?: st
 
 const MACHINE_ERROR_CODE_RE = /^[a-z0-9][a-z0-9_.:-]{1,47}$/
 
+function containsWholeToken(haystack: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[^a-zA-Z0-9_.:-])${escaped}(?:$|[^a-zA-Z0-9_.:-])`).test(haystack)
+}
+
 /**
  * Formats an error for UI display, preserving concise machine code and HTTP status
  * tags (e.g. `[insufficient_space · HTTP 409]`) so screenshots and copied errors
@@ -72,7 +77,7 @@ export function formatApiError(error: unknown): string {
     const msg = (error.message || '').trim() || error.code || (error.status ? `HTTP ${error.status}` : '请求失败')
     const tags: string[] = []
     const code = (error.code || '').trim()
-    if (code && MACHINE_ERROR_CODE_RE.test(code) && !msg.includes(code)) {
+    if (code && MACHINE_ERROR_CODE_RE.test(code) && !containsWholeToken(msg, code)) {
       tags.push(code)
     }
     if (error.status >= 400 && !msg.includes(`HTTP ${error.status}`)) {
@@ -81,7 +86,8 @@ export function formatApiError(error: unknown): string {
     return tags.length ? `${msg} [${tags.join(' · ')}]` : msg
   }
   if (error instanceof Error) return error.message || '请求失败'
-  return String(error || '请求失败')
+  if (typeof error === 'string') return error || '请求失败'
+  return '请求失败'
 }
 
 export class RequestAbortedError extends Error {

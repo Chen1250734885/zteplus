@@ -383,44 +383,59 @@
     }
   }
 
+  function sanitizeClientModel(raw) {
+    var s = String(raw || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    if (!s || s.length > 48) { return ""; }
+    if (!/^(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H)[0-9]{3,4}[A-Z0-9+]{0,5}(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]{1,2}[A-Z]?)){0,2}$/i.test(s)) {
+      return "";
+    }
+    return s;
+  }
+
+  function sanitizeClientFirmware(raw) {
+    var s = String(raw || "").trim();
+    return /^V[0-9]{1,3}(?:\.[0-9]{1,6}){2,5}(?:B[0-9]{1,5})?(?:\.[0-9]{1,6})?$/.test(s) ? s : "";
+  }
+
   function redactClientText(raw) {
     return String(raw || "")
+      .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 <redacted>")
+      .replace(/(["']?(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|cookie|authorization|session[_-]?id|serial|sn)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;)\]]+)/gi, "$1<redacted>")
       .replace(/(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/g, "<mac>")
       .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, "<ip>")
+      .replace(/\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g, function (m) {
+        return (m.indexOf("::") !== -1 || m.split(":").length >= 3) ? "<ipv6>" : m;
+      })
       .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")
-      .replace(/[A-Za-z]:\\[^\s"'`,;)\]]+/g, "<path>")
-      .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated)[^\s"'`,;)\]]*/g, "<path>");
+      .replace(/\b(?:ZTE|ZX)[A-Z0-9]{8,}\b/g, "<serial>")
+      .replace(/["'`][A-Za-z]:\\[^"'`]+["'`]/g, "<path>")
+      .replace(/["'`]\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)[^"'`]*["'`]/g, "<path>")
+      .replace(/[A-Za-z]:\\(?:[^\s"'`,;)\]]| (?=[A-Za-z0-9_.-]+(?:\\|\/)))+/g, "<path>")
+      .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)(?:\/[^\s"'`,;)\]]+| Application Support)*/g, "<path>");
   }
 
   function buildLocalFallbackDiagnostics(extraErr, extraCode) {
     var meta = readBootMeta();
     var lines = ["### ZTEPlus 工具箱脱敏排障摘要（客户端兜底）", ""];
-    lines.push("- **工具版本**：`zteplus-tool " + (meta.version || "unknown") + "` (" + (meta.platform || "unknown") + ")");
+    lines.push("- **工具版本**：`zteplus-tool " + redactClientText(meta.version || "unknown") + "` (" + redactClientText(meta.platform || "unknown") + ")");
     if (state.hadURLToken !== undefined) {
       lines.push("- **打开链接含令牌**：`" + String(!!state.hadURLToken) + "`");
     }
     var ins = state.lastInspect;
     if (ins) {
-      lines.push("- **检测机型 / 固件**：`" + (ins.profile_id || "auto") + "` · " + (ins.model || "未知") + " / `" + (ins.firmware || "未知") + "`");
+      var safeModel = sanitizeClientModel(ins.model) || "未识别";
+      var safeFw = sanitizeClientFirmware(ins.firmware) || "未知";
+      lines.push("- **检测机型 / 固件**：`" + redactClientText(ins.profile_id || "auto") + "` · " + safeModel + " / `" + safeFw + "`");
     }
     if (extraCode || state.lastErrorCode) {
-      lines.push("- **错误分类**：`" + (extraCode || state.lastErrorCode) + "`");
+      lines.push("- **错误分类**：`" + redactClientText(extraCode || state.lastErrorCode) + "`");
     }
     var errText = extraErr || state.lastGateError || state.lastRunStage || "";
     if (errText) {
       lines.push("- **错误摘要**：`" + redactClientText(errText).slice(0, 240) + "`");
     }
-    var logEl = $("log");
-    if (logEl && logEl.textContent) {
-      var tail = logEl.textContent.trim().split("\n").slice(-10);
-      if (tail.length) {
-        lines.push("- **最近日志（已脱敏）**：");
-        tail.forEach(function (line) {
-          lines.push("  - `" + redactClientText(line).slice(0, 140) + "`");
-        });
-      }
-    }
-    lines.push("", "> 已自动替换 IP、MAC、指纹与本机路径；贴群或 GitHub Issue 前请再确认不含密码。");
+    lines.push("", "> 已自动替换常见敏感字段（IP/MAC/指纹/路径/令牌）；公开发送前仍建议人工复核。");
     return lines.join("\n");
   }
 
@@ -843,7 +858,7 @@
     var box = $("gate-error");
     var fullMsg = msg ? (msg + (code && code !== "unknown" && String(msg).indexOf("[" + code + "]") === -1 ? " [" + code + "]" : "")) : "";
     state.lastGateError = fullMsg;
-    if (code) { state.lastErrorCode = code; }
+    state.lastErrorCode = (msg && code) ? code : "";
     if (box) {
       if (!fullMsg) {
         box.hidden = true;
@@ -3969,22 +3984,45 @@
       .catch(function () { return null; });
   }
 
+  function showManualCopyFallback(text) {
+    var dlg = $("diag-dialog");
+    var pre = $("diag-preview");
+    if (dlg && pre && typeof dlg.showModal === "function") {
+      pre.textContent = text;
+      if (!dlg.open) { dlg.showModal(); }
+    }
+  }
+
   function copyTextToClipboard(text, okMsg) {
     if (!text) { return; }
+    var onCopied = function () {
+      var msg = okMsg || "已复制到剪贴板";
+      appendLog(msg);
+      showToast(msg, "ok");
+    };
+    var fallbackExec = function () {
+      try {
+        if (typeof document !== "undefined" && typeof document.createElement === "function" && typeof document.execCommand === "function") {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "true");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          if (ok) { onCopied(); return; }
+        }
+      } catch (_e) { /* fall through to manual preview */ }
+      showManualCopyFallback(text);
+      appendLog("提示: 剪贴板写入失败，已打开预览框供手动复制");
+      showToast("剪贴板写入失败，请手动选中复制", "warn");
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text)
-        .then(function () {
-          var msg = okMsg || "已复制到剪贴板";
-          appendLog(msg);
-          showToast(msg, "ok");
-        })
-        .catch(function () {
-          appendLog("提示: 剪贴板写入失败，请手动选中复制");
-          showToast("剪贴板写入失败，请手动选中复制", "warn");
-        });
+      navigator.clipboard.writeText(text).then(onCopied).catch(fallbackExec);
     } else {
-      appendLog("提示: 当前环境不支持自动复制，请手动选中文本复制");
-      showToast("当前环境不支持自动复制，请手动复制", "warn");
+      fallbackExec();
     }
   }
 
@@ -4926,7 +4964,7 @@
       var text = $("log") ? $("log").textContent : "";
       if (!text) { return; }
       var header = "# " + buildEnvStampText() + (state.lastErrorCode ? " [" + state.lastErrorCode + "]" : "") + "\n";
-      copyTextToClipboard(header + redactClientText(text), "脱敏日志已复制到剪贴板");
+      copyTextToClipboard(redactClientText(header + text), "脱敏日志已复制到剪贴板");
     });
     if ($("btn-gate-copy-diag")) {
       $("btn-gate-copy-diag").addEventListener("click", function () {

@@ -4352,6 +4352,112 @@ func TestLiteTLSPoolsEvictIdleAndCapConcurrentDials(t *testing.T) {
 		t.Fatalf("expected acquireTLSDial to succeed after release: %v", err)
 	}
 	rel()
+
+	// 4. Local dial semaphore exhaustion (errTLSDialBusy) must NOT set dotBackoffUntil.
+	udpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, rerr := udpConn.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			if n >= dnsHeaderLen {
+				resp := append([]byte(nil), buf[:n]...)
+				resp[2] |= 0x80
+				_, _ = udpConn.WriteTo(resp, addr)
+			}
+		}
+	}()
+	cfg := DefaultConfig()
+	cfg.AllowUDPFallbk = true
+	busySrv := NewDNSServer(cfg, NewAdblock(), nil, false)
+	busySrv.overrideUpstreams = func() ([]UpstreamTarget, []UpstreamTarget) {
+		return []UpstreamTarget{{Addr: "127.0.0.1:1", SNI: "dns.alidns.com", DoH: true, DoHPath: "/dns-query", DoHHost: "dns.alidns.com"}},
+			[]UpstreamTarget{{Addr: udpConn.LocalAddr().String()}}
+	}
+	var held []func()
+	for i := 0; i < maxConcurrentTLSDials; i++ {
+		r, aerr := busySrv.acquireTLSDial(context.Background())
+		if aerr != nil {
+			t.Fatal(aerr)
+		}
+		held = append(held, r)
+	}
+	query := buildDNSQuery(0x1234, "busy.example.com", 1)
+	if _, _, usedFB, ferr := busySrv.forwardUpstreamCtx(context.Background(), query); ferr != nil || !usedFB {
+		for _, r := range held {
+			r()
+		}
+		t.Fatalf("expected UDP fallback during dial throttle, usedFB=%v err=%v", usedFB, ferr)
+	}
+	for _, r := range held {
+		r()
+	}
+	if got := busySrv.dotBackoffUntil.Load(); got != 0 {
+		t.Fatalf("local dial throttle must NOT trigger global dotBackoffUntil, got %d", got)
+	}
+
+	// 5. Retrying DoH after a broken pooled conn forces a fresh dial instead of picking another dead pooled conn.
+	_, caPool, srvCert := makeSelfSignedCAAndServer(t)
+	dohLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{srvCert},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dohLn.Close()
+	go func() {
+		for {
+			c, aerr := dohLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReaderSize(conn, 4096)
+				if _, rerr := readLimitedLine(br, 2048); rerr != nil {
+					return
+				}
+				cl := 0
+				for {
+					l, rerr := readLimitedLine(br, 2048)
+					if rerr != nil || l == "" {
+						break
+					}
+					if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "content-length") {
+						cl, _ = strconv.Atoi(strings.TrimSpace(v))
+					}
+				}
+				reqBody := make([]byte, cl)
+				if _, rerr := io.ReadFull(br, reqBody); rerr != nil {
+					return
+				}
+				resp := append([]byte(nil), reqBody...)
+				resp[2] |= 0x80
+				_, _ = io.WriteString(conn, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(resp)))
+				_, _ = conn.Write(resp)
+			}(c)
+		}
+	}()
+	retrySrv := NewDNSServer(DefaultConfig(), NewAdblock(), caPool, false)
+	target := UpstreamTarget{Addr: dohLn.Addr().String(), SNI: "dot.test", DoH: true, DoHPath: "/dns-query", DoHHost: "dot.test"}
+	poolKey := target.Addr + "|" + target.SNI
+	for i := 0; i < 2; i++ {
+		p1, p2 := net.Pipe()
+		_ = p2.Close()
+		tc := tls.Client(p1, &tls.Config{ServerName: "dot.test"})
+		retrySrv.dohPool.put(poolKey, &dohConn{conn: tc, br: bufio.NewReaderSize(tc, 256)})
+	}
+	if resp, err := retrySrv.queryDoHCtx(context.Background(), target, caPool, buildDNSQuery(0x5678, "retry.example.com", 1)); err != nil || len(resp) < dnsHeaderLen {
+		t.Fatalf("DoH retry should bypass remaining dead pooled conn and dial fresh: err=%v len=%d", err, len(resp))
+	}
 }
 
 // Test-only wrappers moved out of production files to keep the ARMv5 binary minimal.

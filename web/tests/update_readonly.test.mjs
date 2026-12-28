@@ -399,7 +399,7 @@ async function loadMaintenanceAutoCheck() {
           export const api = async () => ({}), isRequestAborted = () => false, uploadForm = async () => ({}), useRemote = () => ({}), waitAndReload = () => {}
           export const t = {}
           export const networkRows = () => []
-          export const describeSystemUpdateProgress = () => undefined, mergeUpdateProgress = (a) => a, parseReleaseNotesBlocks = () => [], resolveUpdateCheckState = () => ({ state: 'unchecked', label: '', tone: 'muted' })
+          export const describeSystemUpdateProgress = () => undefined, mergeUpdateProgress = (a) => a, parseReleaseNotesBlocks = () => [], resolveGuardQuickState = () => ({ label: '过滤中', tone: 'green' }), resolveUpdateCheckState = () => ({ state: 'unchecked', label: '', tone: 'muted' })
           export const describeUploadProgress = () => undefined, newMarketOpId = () => 'op'
           export const Badge = noop, Button = noop, Card = noop, Confirm = noop, CopyButton = noop, Facts = noop, Failure = noop, Modal = noop, Toggle = noop, bytes = () => '', copyText = async () => {}, time = () => '', useAction = () => ({}), useConsole = () => ({ status: {} })
         `,

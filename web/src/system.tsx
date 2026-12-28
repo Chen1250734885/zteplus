@@ -1268,7 +1268,7 @@ export default function System() {
           {activeMeshNode && <MeshNodeModal node={activeMeshNode} close={() => setActiveMeshNodeId('')} />}
           <UpdateCard />
           <BackupCard />
-          <DiagnosticsCard />
+          <DiagnosticsCard hardware={hw} />
           <details
             class="card span adv-maint"
             open={advOpen}

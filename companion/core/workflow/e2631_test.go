@@ -1419,8 +1419,8 @@ func TestLiteInstallFlashPeakE2631Budgets(t *testing.T) {
 				sh.files[LiteAdsGZPath] = adsGZ
 				if _, e := runLiteInstallPreflight(context.Background(), sh, profile, "preserve", 0, staged, nil); !errors.Is(e, ErrFlashFloor) {
 					t.Fatalf("credited obsolete storage before safely switching, free=%d err=%v", free, e)
-				} else if strings.Contains(e.Error(), "/Plugin") || !strings.Contains(e.Error(), "/status") || !strings.Contains(e.Error(), "标准卸载") {
-					t.Fatalf("lite reinstall floor error should mention /status and standard uninstall (never /Plugin), got: %v", e)
+				} else if strings.Contains(e.Error(), "/Plugin") || !strings.Contains(e.Error(), "/status") || !strings.Contains(e.Error(), "仅卸载面板") || !strings.Contains(e.Error(), "脱敏导出") {
+					t.Fatalf("lite reinstall floor error should mention /status, uninstall-panel button, and redaction caveat (never /Plugin), got: %v", e)
 				}
 				sh.statusFreeKB = 5 * 1024
 				pf, e := runLiteInstallPreflight(context.Background(), sh, profile, "preserve", 0, staged, nil)

@@ -271,10 +271,35 @@ func TestSanitizeSafeModelTokenAndRawModelInReport(t *testing.T) {
 			t.Errorf("sanitizeSafeModelToken(%q) = %q, want %q", good, got, good)
 		}
 	}
-	for _, bad := range []string{"SN123456789012", "AA:BB:CC:DD:EE:FF", "192.168.5.1", "abcdef0123456789", "foo\nbar", "ZXSLC SR1010 <script>"} {
+	for _, bad := range []string{
+		"SN123456789012",
+		"AA:BB:CC:DD:EE:FF",
+		"192.168.5.1",
+		"abcdef0123456789",
+		"foo\nbar",
+		"ZXSLC SR1010 <script>",
+		"Home-7.lan",
+		"E192.0.2.11",
+		"E02-00-00-00-00-42",
+		"ZXSN7QA98XY1",
+	} {
 		if got := sanitizeSafeModelToken(bad); got != "" {
 			t.Errorf("sanitizeSafeModelToken(%q) = %q, want empty", bad, got)
 		}
+	}
+
+	// Ensure a model/board matching Serial is always stripped from the report.
+	repSerial := buildDiagnosticReport(diagnosticBuildInput{
+		ToolVersion: "2.3.6",
+		Platform:    "darwin",
+		LastInspect: &workflow.InspectResult{
+			Model:  "SR1010P",
+			Serial: "SR1010P",
+			WebOK:  true,
+		},
+	})
+	if repSerial.Inspect == nil || repSerial.Inspect.RawModel != "" || strings.Contains(repSerial.Markdown, "SR1010P") {
+		t.Fatalf("RawModel equal to Serial must be stripped: %+v", repSerial.Inspect)
 	}
 
 	rep := buildDiagnosticReport(diagnosticBuildInput{

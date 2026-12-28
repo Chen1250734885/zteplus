@@ -1394,6 +1394,9 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 	// full table between discoveries when an online client needs an estimate.
 	for _, d := range devs {
 		if d.Online && !d.Internal && (discovery || d.RateSource == "") {
+			if a.mesh != nil {
+				stewards.ApplyDeviceLinkMeta(devs, a.mesh.ClientLinks())
+			}
 			devs = a.mon.EstimateDevices(devs)
 			break
 		}

@@ -595,9 +595,13 @@ while [ "$STOPPING" -eq 0 ]; do
     NOW=$(mono_sec)
     case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
     case "$WIN_START" in ''|*[!0-9]*) WIN_START=0 ;; esac
-    if [ "$NOW" -gt 0 ] && [ "$WIN_START" -gt 0 ] && [ $((NOW - WIN_START)) -ge 180 ]; then
-        WIN_START=$NOW
-        RESTARTS=0
+    if [ "$NOW" -gt 0 ]; then
+        if [ "$WIN_START" -le 0 ]; then
+            WIN_START=$NOW
+        elif [ $((NOW - WIN_START)) -ge 180 ]; then
+            WIN_START=$NOW
+            RESTARTS=0
+        fi
     fi
     RESTARTS=$((RESTARTS + 1))
     if [ "$RESTARTS" -gt 5 ]; then
@@ -611,6 +615,9 @@ while [ "$STOPPING" -eq 0 ]; do
         3) sleep 15 ;;
         *) sleep 30 ;;
     esac
+    [ "$STOPPING" -eq 0 ] || break
+    [ ! -e "$BASE/config.json.pending" ] || break
+    [ ! -e "$BASE/config.json.direct" ] || break
 done
 rm -f "$SUPPID"
 cleanup_fw
@@ -2619,7 +2626,7 @@ func runLiteInstallPreflight(
 	effectiveFree := free - reservedBytes
 	if effectiveFree-pf.actualPeak < FlashFloorBytes {
 		if pf.hasExistingConfig {
-			return nil, fmt.Errorf("%w: %s 当前剩余 %s，不足以同时保留新旧两份安装包（需保持 ≥%s）；无需重置路由器，请先在工具箱执行「标准卸载（保留 SSH）」释放空间，再重新安装 ZTEPlus-Lite（如需保留设置请先在面板导出配置）",
+			return nil, fmt.Errorf("%w: %s 当前剩余 %s，不足以同时保留新旧两份安装包（需保持 ≥%s）；无需重置路由器，请先在工具箱执行「仅卸载面板」（保留 SSH）释放空间，再重新安装 ZTEPlus-Lite。注意：卸载会清空 Lite 配置与单槽插件，面板脱敏导出不含自定义 DoH 路径/令牌，请先单独记录关键配置并备份插件包",
 				ErrFlashFloor, LiteRoot, humanBytes(free), humanBytes(FlashFloorBytes))
 		}
 		if reservedBytes > 0 {
@@ -2990,9 +2997,9 @@ func installZTEPlusLite(
 	}
 	if !ready {
 		if lastHTTPErr != nil {
-			return nil, fmt.Errorf("workflow: ZTEPlus-Lite 健康检查失败（%s），请查看 %s", safeErr(lastHTTPErr), liteDaemonLogFile)
+			return nil, fmt.Errorf("workflow: ZTEPlus-Lite 健康检查失败（%s），请查看 /tmp/zteplus-lite/lite.log 与 %s", safeErr(lastHTTPErr), liteDaemonLogFile)
 		}
-		return nil, fmt.Errorf("workflow: ZTEPlus-Lite 未在 30 秒内就绪，请查看 %s", liteDaemonLogFile)
+		return nil, fmt.Errorf("workflow: ZTEPlus-Lite 未在 30 秒内就绪，请查看 /tmp/zteplus-lite/lite.log 与 %s", liteDaemonLogFile)
 	}
 
 	// Persist install-record.json on flash BEFORE final space verification and

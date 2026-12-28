@@ -1,4 +1,4 @@
-import type { Sample, Status } from './model'
+import { resolveGuardQuickState, type HardwareProfile, type Sample, type Status } from './model'
 import { networkRows, type NetworkSummary } from './network-summary'
 
 export interface DiagnosticDoctorCheck {
@@ -20,6 +20,7 @@ export interface DiagnosticDoctorReport {
 
 export interface RouterDiagSummaryInput {
   status: Status
+  hardware?: HardwareProfile
   sample?: Sample
   report?: DiagnosticDoctorReport
   network?: NetworkSummary
@@ -27,11 +28,14 @@ export interface RouterDiagSummaryInput {
 
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
 const MAC_RE = /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g
-const IPV6_RE = /\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b/g
+const IPV6_RE = /\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g
 const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
 const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi
+const JSON_SECRET_RE =
+  /("(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|cookie|authorization|session[_-]?id|ssid|host|hostname)"\s*:\s*)"[^"]*"/gi
+const COOKIE_HDR_RE = /\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"[^"]*"|[^;\s,]+)(?:\s*;\s*)?)+/gi
 const SECRET_KV_RE =
-  /\b(password|passwd|pwd|pass|token|secret|api[_-]?key|wpa[_-]?key|pppoe[_-]?(?:user|pass|pwd)|cookie|authorization|session[_-]?id)\s*([=:])\s*([^\s,;]+)/gi
+  /\b(password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|pppoe[_-]?(?:user|pass|pwd)|cookie|authorization|session[_-]?id|ssid|host|hostname)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi
 const SAFE_IFACE_RE = /^[a-zA-Z0-9_.:-]{1,20}$/
 
 export function redactDiagnosticText(input?: string, maxLen = 160): string {
@@ -41,6 +45,8 @@ export function redactDiagnosticText(input?: string, maxLen = 160): string {
   text = text
     .replace(URL_CRED_RE, '$1<redacted>@')
     .replace(BEARER_RE, '$1 <redacted>')
+    .replace(COOKIE_HDR_RE, '$1: <redacted>')
+    .replace(JSON_SECRET_RE, '$1"<redacted>"')
     .replace(SECRET_KV_RE, '$1$2<redacted>')
     .replace(MAC_RE, '<mac>')
     .replace(IPV4_RE, '<ip>')
@@ -87,6 +93,7 @@ function safeIfaceName(iface?: string): string {
 
 export function formatRouterDiagnosticSummary({
   status,
+  hardware,
   sample,
   report,
   network,
@@ -96,7 +103,7 @@ export function formatRouterDiagnosticSummary({
   lines.push(`- **版本**：${cleanVersion(status)}`)
 
   const model = redactDiagnosticText((status.model || '未知机型').replace(' (dev-mock)', ''), 64)
-  const hw = status.hardware
+  const hw = hardware ?? status.hardware
   const modelParts = [model]
   if (hw?.board_type) {
     const board = redactDiagnosticText(hw.board_type, 32)
@@ -129,18 +136,17 @@ export function formatRouterDiagnosticSummary({
 
   const wan = status.wan
   const wanIface = safeIfaceName(wan?.iface)
-  const wanUp = wan?.interfaces?.length ? wan.interfaces.some((w) => w.up) : Boolean(wanIface)
+  const hasWANIfaces = Boolean(wan?.interfaces?.length)
+  const wanUp = hasWANIfaces ? wan!.interfaces!.some((w) => w.up) : undefined
   const wanLabel = wan?.dual_wan?.enabled
-    ? `双 WAN（${redactDiagnosticText(wan.dual_wan.mode || 'enabled', 24)}，${wanUp ? '在线' : '离线'}）`
-    : `${wanUp ? '在线' : '离线'}${wanIface ? `（${wanIface}）` : ''}`
+    ? `双 WAN（${redactDiagnosticText(wan.dual_wan.mode || 'enabled', 24)}，${wanUp === true ? '在线' : wanUp === false ? '离线' : '状态未知'}）`
+    : wanUp !== undefined
+      ? `${wanUp ? '在线' : '离线'}${wanIface ? `（${wanIface}）` : ''}`
+      : `状态未知${wanIface ? `（${wanIface}）` : ''}`
   const ad = status.adblock
-  const adState = !ad?.enabled
-    ? '已停用'
-    : ad.paused
-      ? '已暂停'
-      : ad.smart_running === false
-        ? '异常/未运行'
-        : `运行中（${ad.blocklist_domains ?? 0} 条）`
+  const guardLabel = ad ? resolveGuardQuickState(status).label : '未知'
+  const adState =
+    ad?.enabled && ad.blocklist_domains > 0 ? `${guardLabel}（${ad.blocklist_domains} 条）` : guardLabel
   const netParts = [
     `WAN ${wanLabel}`,
     `DNS 接管：${status.dns_capture_active ? '已激活' : '未激活'}`,
@@ -186,14 +192,15 @@ export function formatRouterDiagnosticSummary({
   }
   lines.push(`- **终端与插件**：${ecoParts.join(' · ')}`)
 
-  const alerts = status.alerts?.slice(0, 5) ?? []
+  // Only emit structured alert level + code (never arbitrary free-text messages)
+  // and take the newest 5 items (backend returns alerts oldest-to-newest).
+  const alerts = status.alerts?.slice(-5) ?? []
   if (alerts.length) {
     lines.push('- **最近告警**：')
     for (const a of alerts) {
       const lvl = redactDiagnosticText(a.level || 'info', 16)
       const code = redactDiagnosticText(a.code || 'alert', 40)
-      const msg = redactDiagnosticText(a.message || '', 120)
-      lines.push(`  - [${lvl}] ${code}: ${msg}`)
+      lines.push(`  - [${lvl}] ${code}`)
     }
   }
 
@@ -222,6 +229,6 @@ export function formatRouterDiagnosticSummary({
     }
   }
 
-  lines.push('> 已自动剔除 IP、MAC、密码与令牌，可直接粘贴到 GitHub Issue 或交流群。')
+  lines.push('> 已自动剔除常见敏感字段，公开发送前仍建议人工复核。')
   return lines.join('\n')
 }

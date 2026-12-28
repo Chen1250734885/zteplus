@@ -93,6 +93,10 @@ type Monitor struct {
 	dualWANCheckedAt time.Time
 	curWANBytes      map[string]model.WANBucketBytes
 	dailyWANBytes    map[string]model.WANBucketBytes
+
+	ctScanMu sync.Mutex
+	ctSeen4  map[ctTuple4Key]bool
+	ctSeen6  map[ctTuple6Key]bool
 }
 
 // NewMonitor creates a monitor.  wanIface may be empty for auto-detection.
@@ -497,6 +501,17 @@ func (m *Monitor) readConntrackLocked() {
 
 func (m *Monitor) readConntrackTable() conntrackStats {
 	const path = "/proc/net/nf_conntrack"
+	m.ctScanMu.Lock()
+	defer m.ctScanMu.Unlock()
+	if m.ctSeen4 == nil {
+		m.ctSeen4 = make(map[ctTuple4Key]bool, 256)
+	} else {
+		clear(m.ctSeen4)
+	}
+	if m.ctSeen6 != nil {
+		clear(m.ctSeen6)
+	}
+	var ct conntrackStats
 	if r, ok := m.r.(interface {
 		Open(string) (io.ReadCloser, error)
 	}); ok {
@@ -505,13 +520,22 @@ func (m *Monitor) readConntrackTable() conntrackStats {
 			return conntrackStats{}
 		}
 		defer f.Close()
-		return scanConntrackStats(f)
+		ct, m.ctSeen6 = scanConntrackStatsWithScratch(f, m.ctSeen4, m.ctSeen6)
+	} else {
+		b, err := m.r.ReadFile(path)
+		if err != nil {
+			return conntrackStats{}
+		}
+		ct, m.ctSeen6 = scanConntrackStatsWithScratch(bytes.NewReader(b), m.ctSeen4, m.ctSeen6)
 	}
-	b, err := m.r.ReadFile(path)
-	if err != nil {
-		return conntrackStats{}
+	// Release oversized scratch tables after transient traffic spikes.
+	if len(m.ctSeen4) > 32768 {
+		m.ctSeen4 = nil
 	}
-	return scanConntrackStats(bytes.NewReader(b))
+	if len(m.ctSeen6) > 8192 {
+		m.ctSeen6 = nil
+	}
+	return ct
 }
 
 func (m *Monitor) wanStatusLocked(now time.Time, rxBps, txBps int64, nc netCounters) (model.WANStatus, *model.Event) {
@@ -643,10 +667,18 @@ func (m *Monitor) EstimateDevices(devices []model.Device) []model.Device {
 	}
 	out := make([]model.Device, 0, len(devices))
 	for _, d := range devices {
-		d.ConnCount = perIP[d.IP]
+		ip4 := canonicalConntrackIP(d.IP)
+		ip6 := canonicalConntrackIP(d.IPv6)
+		conns := perIP[ip4]
+		wanConns := wanPerIP[ip4]
+		if ip6 != "" && ip6 != ip4 {
+			conns += perIP[ip6]
+			wanConns += wanPerIP[ip6]
+		}
+		d.ConnCount = conns
 		d.RxBpsEst, d.TxBpsEst = 0, 0
 		d.RxBytesEst, d.TxBytesEst = 0, 0
-		if wanConns := wanPerIP[d.IP]; totalWAN > 0 && wanConns > 0 {
+		if totalWAN > 0 && wanConns > 0 {
 			share := float64(wanConns) / float64(totalWAN)
 			d.RxBpsEst = int64(float64(down) * share)
 			d.TxBpsEst = int64(float64(up) * share)
@@ -879,12 +911,32 @@ func isWANConntrackDst(dst netip.Addr) bool {
 	return true
 }
 
+func canonicalConntrackIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.IndexByte(s, ':') < 0 {
+		return s
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().String()
+	}
+	return s
+}
+
 func scanConntrackStats(r io.Reader) conntrackStats {
+	ct, _ := scanConntrackStatsWithScratch(r, make(map[ctTuple4Key]bool, 256), nil)
+	return ct
+}
+
+func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen6 map[ctTuple6Key]bool) (conntrackStats, map[ctTuple6Key]bool) {
 	// Scanner reuses its buffer. Only allocate a stable key once per unique source.
 	sources := make(map[string]*int, 32)
 	wanSources := make(map[string]*int, 32)
-	seen4 := make(map[ctTuple4Key]struct{}, 256)
-	var seen6 map[ctTuple6Key]struct{}
+	if seen4 == nil {
+		seen4 = make(map[ctTuple4Key]bool, 256)
+	}
 	count := 0
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
@@ -895,7 +947,7 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 
 		var hdr [6][]byte
 		hdrLen := 0
-		var srcRaw, dstRaw []byte
+		var srcRaw, dstRaw, replySrcRaw []byte
 		var sport, dport uint16
 		var icmpType, icmpCode uint8
 		var icmpID uint16
@@ -922,7 +974,8 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 				continue
 			}
 			if inOrigTuple {
-				if bytes.HasPrefix(f, []byte("src=")) {
+				if v, ok := bytes.CutPrefix(f, []byte("src=")); ok {
+					replySrcRaw = v
 					inOrigTuple = false
 					doneOrigTuple = true
 					continue
@@ -988,6 +1041,33 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 
 		srcAddr, srcOK := parseAddrBytes(srcRaw)
 		dstAddr, dstOK := parseAddrBytes(dstRaw)
+		replySrcAddr, replySrcOK := parseAddrBytes(replySrcRaw)
+		// Exclude hairpin NAT and local router redirects (e.g. PREROUTING REDIRECT
+		// for port 53) where the reply tuple source is a private/local address.
+		isWAN := srcOK && !unreplied && dstOK && isWANConntrackDst(dstAddr) && (!replySrcOK || isWANConntrackDst(replySrcAddr))
+
+		addWAN := func(keyStr string) {
+			w := wanSources[keyStr]
+			if w == nil {
+				w = new(int)
+				wanSources[keyStr] = w
+			}
+			*w++
+		}
+
+		srcKey := ""
+		resolveSrcKey := func() string {
+			if srcKey != "" {
+				return srcKey
+			}
+			if srcOK && !srcAddr.Is4() {
+				srcKey = srcAddr.Unmap().String()
+			} else {
+				srcKey = string(srcRaw)
+			}
+			return srcKey
+		}
+
 		if srcOK {
 			sp, dp := sport, dport
 			if hasICMP && sport == 0 && dport == 0 {
@@ -1005,13 +1085,17 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 				if dstOK {
 					key.dst = dstAddr.As4()
 				}
-				if _, dup := seen4[key]; dup {
+				if prevWAN, dup := seen4[key]; dup {
+					if isWAN && !prevWAN {
+						seen4[key] = true
+						addWAN(resolveSrcKey())
+					}
 					continue
 				}
-				seen4[key] = struct{}{}
+				seen4[key] = isWAN
 			} else {
 				if seen6 == nil {
-					seen6 = make(map[ctTuple6Key]struct{}, 64)
+					seen6 = make(map[ctTuple6Key]bool, 64)
 				}
 				key := ctTuple6Key{
 					src:   srcAddr.As16(),
@@ -1023,32 +1107,32 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 				if dstOK {
 					key.dst = dstAddr.As16()
 				}
-				if _, dup := seen6[key]; dup {
+				if prevWAN, dup := seen6[key]; dup {
+					if isWAN && !prevWAN {
+						seen6[key] = true
+						addWAN(resolveSrcKey())
+					}
 					continue
 				}
-				seen6[key] = struct{}{}
+				seen6[key] = isWAN
 			}
 		}
 
 		count++
-		counter := sources[string(srcRaw)]
+		k := resolveSrcKey()
+		counter := sources[k]
 		if counter == nil {
 			counter = new(int)
-			sources[string(srcRaw)] = counter
+			sources[k] = counter
 		}
 		*counter++
 
-		if !unreplied && dstOK && isWANConntrackDst(dstAddr) {
-			w := wanSources[string(srcRaw)]
-			if w == nil {
-				w = new(int)
-				wanSources[string(srcRaw)] = w
-			}
-			*w++
+		if isWAN {
+			addWAN(k)
 		}
 	}
 	if sc.Err() != nil {
-		return conntrackStats{}
+		return conntrackStats{}, seen6
 	}
 	perIP := make(map[string]int, len(sources))
 	for ip, counter := range sources {
@@ -1058,5 +1142,5 @@ func scanConntrackStats(r io.Reader) conntrackStats {
 	for ip, counter := range wanSources {
 		wanPerIP[ip] = *counter
 	}
-	return conntrackStats{total: count, perIP: perIP, wanPerIP: wanPerIP}
+	return conntrackStats{total: count, perIP: perIP, wanPerIP: wanPerIP}, seen6
 }

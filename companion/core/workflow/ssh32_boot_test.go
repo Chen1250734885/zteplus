@@ -213,3 +213,28 @@ case "$4" in *devtmp-*) [ ! -e fail-mount ] ;; esac
 		})
 	}
 }
+
+func TestSSH32RebindsWhenBridgeIPChanges(t *testing.T) {
+	b := newSSH32Boot(t)
+	b.write("addresses", " inet addr:192.168.5.1\n")
+	// On the first watcher sleep (5s), simulate AP/bridge DHCP changing br0
+	// from factory 192.168.5.1 to upstream 192.0.2.33.
+	b.write("bin/sleep", `#!/bin/sh
+if [ "$1" = 5 ] && [ ! -e switched ]; then
+    echo yes > switched
+    printf ' inet addr:192.0.2.33\n' > addresses
+fi
+exit 0
+`)
+	b.run("start.sh")
+	b.waitFor("launches", "192.0.2.33:22")
+	args, _ := os.ReadFile(filepath.Join(b.dir, "launches"))
+	if !strings.Contains(string(args), " -p 192.168.5.1:22 -p 127.0.0.1:22 ") ||
+		!strings.Contains(string(args), " -p 192.0.2.33:22 -p 127.0.0.1:22 ") {
+		t.Fatalf("expected initial 192.168.5.1 bind followed by 192.0.2.33 rebind, got:\n%s", args)
+	}
+	logBytes, _ := os.ReadFile(filepath.Join(b.dir, "ssh-boot.log"))
+	if !strings.Contains(string(logBytes), "br0 IPv4 changed (192.168.5.1 -> 192.0.2.33); rebinding") {
+		t.Fatalf("expected rebind log line, got:\n%s", logBytes)
+	}
+}
