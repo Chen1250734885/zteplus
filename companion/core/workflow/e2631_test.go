@@ -1281,8 +1281,9 @@ func TestLiteScriptsSafeAgainstSelfKillAndReextract(t *testing.T) {
 		"/tmp/zteplus-lite/supervise.sh",
 		"trap on_term TERM INT",
 		"cleanup_fw",
+		"mono_sec",
 		"RESTARTS",
-		"120",
+		"180",
 		"hexdump -n 20 -e '20/1 \"%02x\"'",
 		"7f454c460101????????????????????????2800",
 	} {
@@ -1418,6 +1419,8 @@ func TestLiteInstallFlashPeakE2631Budgets(t *testing.T) {
 				sh.files[LiteAdsGZPath] = adsGZ
 				if _, e := runLiteInstallPreflight(context.Background(), sh, profile, "preserve", 0, staged, nil); !errors.Is(e, ErrFlashFloor) {
 					t.Fatalf("credited obsolete storage before safely switching, free=%d err=%v", free, e)
+				} else if strings.Contains(e.Error(), "/Plugin") || !strings.Contains(e.Error(), "/status") || !strings.Contains(e.Error(), "标准卸载") {
+					t.Fatalf("lite reinstall floor error should mention /status and standard uninstall (never /Plugin), got: %v", e)
 				}
 				sh.statusFreeKB = 5 * 1024
 				pf, e := runLiteInstallPreflight(context.Background(), sh, profile, "preserve", 0, staged, nil)

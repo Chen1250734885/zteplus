@@ -265,6 +265,36 @@ func TestQuietInspectSkipsSSEAndPreservesFailureState(t *testing.T) {
 	}
 }
 
+func TestSanitizeSafeModelTokenAndRawModelInReport(t *testing.T) {
+	for _, good := range []string{"ZXSLC SR1010P", "SR1010P", "ZXHN E2631", "E3630V10a", "BE7200 Pro+"} {
+		if got := sanitizeSafeModelToken(good); got != good {
+			t.Errorf("sanitizeSafeModelToken(%q) = %q, want %q", good, got, good)
+		}
+	}
+	for _, bad := range []string{"SN123456789012", "AA:BB:CC:DD:EE:FF", "192.168.5.1", "abcdef0123456789", "foo\nbar", "ZXSLC SR1010 <script>"} {
+		if got := sanitizeSafeModelToken(bad); got != "" {
+			t.Errorf("sanitizeSafeModelToken(%q) = %q, want empty", bad, got)
+		}
+	}
+
+	rep := buildDiagnosticReport(diagnosticBuildInput{
+		ToolVersion: "2.3.6",
+		Platform:    "windows",
+		LastInspect: &workflow.InspectResult{
+			ProfileID: "sr1010",
+			Model:     "ZXSLC SR1010P",
+			Firmware:  "V1.0.0.2B7.8000",
+			Facts:     []workflow.SSHFact{{Name: "机型", Value: "SR1010P"}},
+		},
+	})
+	if rep.Inspect == nil || rep.Inspect.RawModel != "ZXSLC SR1010P" || rep.Inspect.BoardType != "SR1010P" {
+		t.Fatalf("expected raw model and board type preserved, got %+v", rep.Inspect)
+	}
+	if !strings.Contains(rep.Markdown, "Model=`ZXSLC SR1010P`") || !strings.Contains(rep.Markdown, "Board=`SR1010P`") {
+		t.Fatalf("markdown missing raw model/board line:\n%s", rep.Markdown)
+	}
+}
+
 func containsStr(list []string, target string) bool {
 	for _, v := range list {
 		if v == target {

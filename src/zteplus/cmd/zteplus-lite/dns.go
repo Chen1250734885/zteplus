@@ -34,17 +34,19 @@ const (
 	dnsRcodeServFail = 2
 	dnsRcodeNXDomain = 3
 
-	dnsMinCacheTTL     = 30 * time.Second
-	dnsMaxCacheTTL     = 1800 * time.Second
-	dnsUDPFallbackTTL  = 30 * time.Second
-	dnsLocalTTL        = uint32(60)
-	dnsDialTimeout     = 3 * time.Second
-	dnsQueryTimeout    = 3 * time.Second
-	dotBackoffDur      = 30 * time.Second
-	maxDNSPacketLen    = 4096
-	maxCacheEntryBytes = 4096
-	cacheEvictSample   = 32
-	maxIdleDoTPerHost  = 3
+	dnsMinCacheTTL        = 30 * time.Second
+	dnsMaxCacheTTL        = 1800 * time.Second
+	dnsUDPFallbackTTL     = 30 * time.Second
+	dnsLocalTTL           = uint32(60)
+	dnsDialTimeout        = 3 * time.Second
+	dnsQueryTimeout       = 3 * time.Second
+	dotBackoffDur         = 30 * time.Second
+	idleTLSConnTTL        = 45 * time.Second
+	maxDNSPacketLen       = 4096
+	maxCacheEntryBytes    = 4096
+	cacheEvictSample      = 32
+	maxIdleDoTPerHost     = 3
+	maxConcurrentTLSDials = 6
 
 	upstreamProtoUDP uint8 = iota
 	upstreamProtoDoT
@@ -540,62 +542,103 @@ func (c *dnsCache) evictOneLocked(now time.Time) bool {
 	return false
 }
 
+type dotEntry struct {
+	conn   *tls.Conn
+	idleAt int64 // monotonic nanos since bootTime
+}
+
 type dotPool struct {
 	mu           sync.Mutex
-	conns        map[string][]*tls.Conn
+	conns        map[string][]dotEntry
 	sessionCache tls.ClientSessionCache
+	nowNano      func() int64
 }
 
 func newDotPool() *dotPool {
 	return &dotPool{
-		conns:        make(map[string][]*tls.Conn),
+		conns:        make(map[string][]dotEntry),
 		sessionCache: tls.NewLRUClientSessionCache(8),
+		nowNano:      monoNowNano,
 	}
 }
 
+func (p *dotPool) now() int64 {
+	if p.nowNano != nil {
+		return p.nowNano()
+	}
+	return monoNowNano()
+}
+
 func (p *dotPool) take(key string) *tls.Conn {
+	now := p.now()
+	var expired []*tls.Conn
+	var picked *tls.Conn
 	p.mu.Lock()
 	list := p.conns[key]
-	if len(list) == 0 {
-		p.mu.Unlock()
-		return nil
+	for len(list) > 0 {
+		last := len(list) - 1
+		ent := list[last]
+		list[last] = dotEntry{}
+		list = list[:last]
+		if ent.conn == nil {
+			continue
+		}
+		if now-ent.idleAt > int64(idleTLSConnTTL) {
+			expired = append(expired, ent.conn)
+			continue
+		}
+		picked = ent.conn
+		break
 	}
-	last := len(list) - 1
-	c := list[last]
-	list[last] = nil
-	if last == 0 {
+	if len(list) == 0 {
 		delete(p.conns, key)
 	} else {
-		p.conns[key] = list[:last]
+		p.conns[key] = list
 	}
 	p.mu.Unlock()
-	return c
+	for _, c := range expired {
+		_ = c.Close()
+	}
+	return picked
 }
 
 func (p *dotPool) put(key string, c *tls.Conn) {
 	if c == nil {
 		return
 	}
-	var evicted *tls.Conn
+	now := p.now()
+	var evicted []*tls.Conn
 	p.mu.Lock()
 	list := p.conns[key]
+	live := list[:0]
 	for _, existing := range list {
-		if existing == c {
+		if existing.conn == c {
 			p.mu.Unlock()
+			for _, old := range evicted {
+				_ = old.Close()
+			}
 			return
 		}
+		if existing.conn != nil && now-existing.idleAt <= int64(idleTLSConnTTL) {
+			live = append(live, existing)
+		} else if existing.conn != nil {
+			evicted = append(evicted, existing.conn)
+		}
 	}
-	if len(list) >= maxIdleDoTPerHost {
-		evicted = list[0]
-		copy(list, list[1:])
-		list[len(list)-1] = c
-		p.conns[key] = list
+	for i := len(live); i < len(list); i++ {
+		list[i] = dotEntry{}
+	}
+	if len(live) >= maxIdleDoTPerHost {
+		evicted = append(evicted, live[0].conn)
+		copy(live, live[1:])
+		live[len(live)-1] = dotEntry{conn: c, idleAt: now}
+		p.conns[key] = live
 	} else {
-		p.conns[key] = append(list, c)
+		p.conns[key] = append(live, dotEntry{conn: c, idleAt: now})
 	}
 	p.mu.Unlock()
-	if evicted != nil {
-		_ = evicted.Close()
+	for _, old := range evicted {
+		_ = old.Close()
 	}
 }
 
@@ -603,7 +646,11 @@ func (p *dotPool) closeAll() {
 	p.mu.Lock()
 	var toClose []*tls.Conn
 	for k, list := range p.conns {
-		toClose = append(toClose, list...)
+		for _, ent := range list {
+			if ent.conn != nil {
+				toClose = append(toClose, ent.conn)
+			}
+		}
 		delete(p.conns, k)
 	}
 	p.mu.Unlock()
@@ -613,64 +660,102 @@ func (p *dotPool) closeAll() {
 }
 
 type dohConn struct {
-	conn *tls.Conn
-	br   *bufio.Reader
+	conn   *tls.Conn
+	br     *bufio.Reader
+	idleAt int64 // monotonic nanos since bootTime
 }
 
 type dohPool struct {
-	mu    sync.Mutex
-	conns map[string][]*dohConn
+	mu      sync.Mutex
+	conns   map[string][]*dohConn
+	nowNano func() int64
 }
 
 func newDohPool() *dohPool {
 	return &dohPool{
-		conns: make(map[string][]*dohConn),
+		conns:   make(map[string][]*dohConn),
+		nowNano: monoNowNano,
 	}
 }
 
+func (p *dohPool) now() int64 {
+	if p.nowNano != nil {
+		return p.nowNano()
+	}
+	return monoNowNano()
+}
+
 func (p *dohPool) take(key string) *dohConn {
+	now := p.now()
+	var expired []*dohConn
+	var picked *dohConn
 	p.mu.Lock()
 	list := p.conns[key]
-	if len(list) == 0 {
-		p.mu.Unlock()
-		return nil
+	for len(list) > 0 {
+		last := len(list) - 1
+		c := list[last]
+		list[last] = nil
+		list = list[:last]
+		if c == nil || c.conn == nil {
+			continue
+		}
+		if now-c.idleAt > int64(idleTLSConnTTL) {
+			expired = append(expired, c)
+			continue
+		}
+		picked = c
+		break
 	}
-	last := len(list) - 1
-	c := list[last]
-	list[last] = nil
-	if last == 0 {
+	if len(list) == 0 {
 		delete(p.conns, key)
 	} else {
-		p.conns[key] = list[:last]
+		p.conns[key] = list
 	}
 	p.mu.Unlock()
-	return c
+	for _, c := range expired {
+		_ = c.conn.Close()
+	}
+	return picked
 }
 
 func (p *dohPool) put(key string, c *dohConn) {
 	if c == nil || c.conn == nil {
 		return
 	}
-	var evicted *dohConn
+	now := p.now()
+	c.idleAt = now
+	var evicted []*dohConn
 	p.mu.Lock()
 	list := p.conns[key]
+	live := list[:0]
 	for _, existing := range list {
 		if existing == c {
 			p.mu.Unlock()
+			for _, old := range evicted {
+				_ = old.conn.Close()
+			}
 			return
 		}
+		if existing != nil && existing.conn != nil && now-existing.idleAt <= int64(idleTLSConnTTL) {
+			live = append(live, existing)
+		} else if existing != nil && existing.conn != nil {
+			evicted = append(evicted, existing)
+		}
 	}
-	if len(list) >= maxIdleDoTPerHost {
-		evicted = list[0]
-		copy(list, list[1:])
-		list[len(list)-1] = c
-		p.conns[key] = list
+	for i := len(live); i < len(list); i++ {
+		list[i] = nil
+	}
+	if len(live) >= maxIdleDoTPerHost {
+		evicted = append(evicted, live[0])
+		copy(live, live[1:])
+		live[len(live)-1] = c
+		p.conns[key] = live
 	} else {
-		p.conns[key] = append(list, c)
+		p.conns[key] = append(live, c)
 	}
 	p.mu.Unlock()
-	if evicted != nil {
-		_ = evicted.conn.Close()
+	for _, old := range evicted {
+		_ = old.conn.Close()
 	}
 }
 
@@ -705,10 +790,11 @@ type DNSStats struct {
 }
 
 type DNSServer struct {
-	adblock *Adblock
-	cache   *dnsCache
-	dotPool *dotPool
-	dohPool *dohPool
+	adblock    *Adblock
+	cache      *dnsCache
+	dotPool    *dotPool
+	dohPool    *dohPool
+	tlsDialSem chan struct{}
 
 	cfgMu       sync.RWMutex
 	cfg         Config
@@ -744,12 +830,13 @@ type DNSServer struct {
 
 func NewDNSServer(cfg Config, adblock *Adblock, caPool *x509.CertPool, caLoaded bool) *DNSServer {
 	s := &DNSServer{
-		adblock:  adblock,
-		cache:    newDNSCache(cfg.CacheSize),
-		dotPool:  newDotPool(),
-		dohPool:  newDohPool(),
-		caPool:   caPool,
-		caLoaded: caLoaded,
+		adblock:    adblock,
+		cache:      newDNSCache(cfg.CacheSize),
+		dotPool:    newDotPool(),
+		dohPool:    newDohPool(),
+		tlsDialSem: make(chan struct{}, maxConcurrentTLSDials),
+		caPool:     caPool,
+		caLoaded:   caLoaded,
 	}
 	s.ApplyConfig(cfg)
 	return s
@@ -1332,6 +1419,22 @@ func (s *DNSServer) queryDoT(u UpstreamTarget, caPool *x509.CertPool, req []byte
 	return s.queryDoTCtx(context.Background(), u, caPool, req)
 }
 
+func (s *DNSServer) acquireTLSDial(ctx context.Context) (func(), error) {
+	if s.tlsDialSem == nil {
+		return func() {}, nil
+	}
+	timer := time.NewTimer(dnsDialTimeout)
+	defer timer.Stop()
+	select {
+	case s.tlsDialSem <- struct{}{}:
+		return func() { <-s.tlsDialSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errors.New("TLS dial concurrency limit reached")
+	}
+}
+
 func (s *DNSServer) queryDoTCtx(ctx context.Context, u UpstreamTarget, caPool *x509.CertPool, req []byte) ([]byte, error) {
 	if len(req) > 65535 {
 		return nil, errors.New("dns query too large")
@@ -1348,9 +1451,14 @@ func (s *DNSServer) queryDoTCtx(ctx context.Context, u UpstreamTarget, caPool *x
 		conn := s.dotPool.take(poolKey)
 		reused := conn != nil
 		if conn == nil {
+			releaseDial, err := s.acquireTLSDial(ctx)
+			if err != nil {
+				return nil, err
+			}
 			dialer := &net.Dialer{Timeout: dnsDialTimeout}
 			rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
 			if err != nil {
+				releaseDial()
 				return nil, err
 			}
 			tlsCfg := &tls.Config{
@@ -1363,9 +1471,11 @@ func (s *DNSServer) queryDoTCtx(ctx context.Context, u UpstreamTarget, caPool *x
 			tconn := tls.Client(rawConn, tlsCfg)
 			_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
 			if err := tconn.HandshakeContext(ctx); err != nil {
+				releaseDial()
 				_ = rawConn.Close()
 				return nil, err
 			}
+			releaseDial()
 			conn = tconn
 		}
 		stopWatch := closeOnCancel(ctx, conn)
@@ -1447,9 +1557,14 @@ func (s *DNSServer) queryDoHCtx(ctx context.Context, u UpstreamTarget, caPool *x
 		dc := s.dohPool.take(poolKey)
 		reused := dc != nil
 		if dc == nil {
+			releaseDial, err := s.acquireTLSDial(ctx)
+			if err != nil {
+				return nil, err
+			}
 			dialer := &net.Dialer{Timeout: dnsDialTimeout}
 			rawConn, err := dialer.DialContext(ctx, "tcp", u.Addr)
 			if err != nil {
+				releaseDial()
 				return nil, err
 			}
 			tlsCfg := &tls.Config{
@@ -1463,9 +1578,11 @@ func (s *DNSServer) queryDoHCtx(ctx context.Context, u UpstreamTarget, caPool *x
 			tconn := tls.Client(rawConn, tlsCfg)
 			_ = tconn.SetDeadline(effectiveDeadline(ctx, dnsQueryTimeout))
 			if err := tconn.HandshakeContext(ctx); err != nil {
+				releaseDial()
 				_ = rawConn.Close()
 				return nil, err
 			}
+			releaseDial()
 			dc = &dohConn{
 				conn: tconn,
 				br:   bufio.NewReaderSize(tconn, 4096),
@@ -1506,6 +1623,9 @@ func (s *DNSServer) queryDoHCtx(ctx context.Context, u UpstreamTarget, caPool *x
 		if _, err := copyHTTPBodyToWriter(dc.br, headers, &bodyBuf, maxDNSPacketLen); err != nil {
 			stopWatch()
 			_ = dc.conn.Close()
+			if reused && ctx.Err() == nil {
+				continue
+			}
 			return nil, err
 		}
 		stopWatch()

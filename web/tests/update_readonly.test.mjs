@@ -394,14 +394,14 @@ async function loadMaintenanceAutoCheck() {
           const noop = () => null
           export const jsx = noop, jsxs = noop, Fragment = noop
           export const useEffect = () => {}, useRef = (v) => ({ current: v }), useState = (v) => [v, () => {}]
-          export const CheckCircle2 = noop, Clock = noop, Download = noop, FileDown = noop, LoaderCircle = noop, RefreshCw = noop, Stethoscope = noop, Trash2 = noop, Upload = noop
+          export const CheckCircle2 = noop, Clock = noop, Copy = noop, Download = noop, FileDown = noop, LoaderCircle = noop, RefreshCw = noop, Stethoscope = noop, Trash2 = noop, Upload = noop
           export class ApiError extends Error {}
           export const api = async () => ({}), isRequestAborted = () => false, uploadForm = async () => ({}), useRemote = () => ({}), waitAndReload = () => {}
           export const t = {}
           export const networkRows = () => []
           export const describeSystemUpdateProgress = () => undefined, mergeUpdateProgress = (a) => a, parseReleaseNotesBlocks = () => [], resolveUpdateCheckState = () => ({ state: 'unchecked', label: '', tone: 'muted' })
           export const describeUploadProgress = () => undefined, newMarketOpId = () => 'op'
-          export const Badge = noop, Button = noop, Card = noop, Confirm = noop, CopyButton = noop, Facts = noop, Failure = noop, Modal = noop, Toggle = noop, bytes = () => '', time = () => '', useAction = () => ({}), useConsole = () => ({ status: {} })
+          export const Badge = noop, Button = noop, Card = noop, Confirm = noop, CopyButton = noop, Facts = noop, Failure = noop, Modal = noop, Toggle = noop, bytes = () => '', copyText = async () => {}, time = () => '', useAction = () => ({}), useConsole = () => ({ status: {} })
         `,
         loader: 'js',
       }))

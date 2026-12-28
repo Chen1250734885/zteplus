@@ -23,7 +23,7 @@ import {
 } from 'lucide-preact'
 import { t } from './i18n'
 import type { Rate, Sample, Status } from './model'
-import type { Remote } from './api'
+import { formatApiError, type Remote } from './api'
 import { cycleTheme, useTheme } from './theme'
 import mark from './mark.svg'
 
@@ -718,7 +718,7 @@ export function useAction() {
       }
       done?.()
     } catch (error) {
-      setError((error as Error).message)
+      setError(formatApiError(error))
     } finally {
       lock.current = false
       setBusy(false)

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   FileDown,
   LoaderCircle,
@@ -12,6 +13,7 @@ import {
   Upload,
 } from 'lucide-preact'
 import { ApiError, api, isRequestAborted, uploadForm, useRemote, waitAndReload } from './api'
+import { formatRouterDiagnosticSummary } from './diagnostics-summary'
 import { t } from './i18n'
 import { networkRows, type NetworkSummary } from './network-summary'
 import {
@@ -35,6 +37,7 @@ import {
   Modal,
   Toggle,
   bytes,
+  copyText,
   time,
   useAction,
   useConsole,
@@ -1077,7 +1080,7 @@ export function UpdateCard() {
 }
 
 export function DiagnosticsCard() {
-  const { status, reload } = useConsole()
+  const { status, reload, sample, notify } = useConsole()
   const action = useAction()
   const [busyOp, setBusyOp] = useState('')
   const [syncedClock, setSyncedClock] = useState<Status['clock']>()
@@ -1146,6 +1149,14 @@ export function DiagnosticsCard() {
     window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
     return result
   }
+  async function copySummary() {
+    try {
+      await copyText(formatRouterDiagnosticSummary({ status, sample, report, network }))
+      notify(t.diagSummaryCopied)
+    } catch {
+      notify('复制失败，请手动导出脱敏诊断包或重试', 'warn')
+    }
+  }
 
   return (
     <Card
@@ -1177,6 +1188,9 @@ export function DiagnosticsCard() {
           </Button>
           <Button kind="primary" icon={<Stethoscope />} busy={busyOp === 'doctor'} disabled={action.busy} onClick={() => runOp('doctor', runDoctor, t.doctorDone)}>
             {t.doctorRun}
+          </Button>
+          <Button icon={<Copy />} disabled={action.busy} onClick={() => void copySummary()}>
+            {t.diagCopySummary}
           </Button>
           <Button icon={<FileDown />} busy={busyOp === 'export'} disabled={action.busy} onClick={() => runOp('export', exportBundle, t.diagExported)}>
             {t.diagExport}

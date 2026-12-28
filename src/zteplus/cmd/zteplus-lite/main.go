@@ -70,16 +70,16 @@ func closeLogger() {
 	appLogger.mu.Unlock()
 }
 
-func (l *boundedLogger) writeLine(line string) {
+func (l *boundedLogger) writeLine(line string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.path == "" {
-		return
+		return false
 	}
 	if l.file == nil {
 		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
-			return
+			return false
 		}
 		l.file = f
 		if st, err := f.Stat(); err == nil {
@@ -92,14 +92,16 @@ func (l *boundedLogger) writeLine(line string) {
 		_ = os.Rename(l.path, l.path+".1")
 		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			return
+			return false
 		}
 		l.file = f
 		l.size = 0
 	}
 	if n, err := l.file.WriteString(line); err == nil {
 		l.size += int64(n)
+		return true
 	}
+	return false
 }
 
 func main() {
@@ -358,6 +360,10 @@ func logMsg(format string, args ...any) {
 	}
 	ts := time.Now().Format("2006-01-02 15:04:05")
 	line := "[" + ts + "] zteplus-lite: " + msg + "\n"
-	appLogger.writeLine(line)
-	_, _ = io.WriteString(os.Stderr, line)
+	// Once the bounded 128 KiB tmpfs log is open, avoid mirroring routine log
+	// lines to stderr (which supervise.sh redirects to /var/log/zteplus-lite.log
+	// and only rotates on restart). Go panics and runtime crashes still go to stderr.
+	if !appLogger.writeLine(line) {
+		_, _ = io.WriteString(os.Stderr, line)
+	}
 }

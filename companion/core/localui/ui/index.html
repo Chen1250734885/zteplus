@@ -8,12 +8,12 @@
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/app.css">
 </head>
-<body>
+<body data-tool-version="{{TOOL_VERSION}}" data-tool-platform="{{TOOL_PLATFORM}}">
 <header class="topbar">
   <div class="brand">
     <span class="dot" aria-hidden="true"></span>
     <h1>ZTEPlus 工具箱</h1>
-    <span class="ver" id="version"></span>
+    <span class="ver" id="version">{{TOOL_VERSION_LABEL}}</span>
   </div>
   <div class="topbar-right">
     <span id="update-pill" class="tag info clickable" hidden title="发现新版本"></span>
@@ -118,6 +118,9 @@
       </details>
 
       <div id="gate-error" class="alert error" role="alert" hidden></div>
+      <div id="gate-error-actions" class="error-diag-actions" hidden>
+        <button id="btn-gate-copy-diag" type="button" class="ghost tiny">一键复制脱敏排障信息</button>
+      </div>
       <div id="gate-hints" class="hint-list" hidden></div>
 
       <div class="gate-actions">
@@ -125,6 +128,7 @@
         <button id="btn-forget-saved" type="button" class="ghost small" hidden>清除已存密码</button>
       </div>
     </form>
+    <div id="gate-env-stamp" class="env-stamp">{{TOOL_ENV_STAMP}}</div>
     <div id="rescue-gate">
       <details class="action stock-tuning-card" id="card-plugin-rescue">
         <summary><strong>网络与插件救援</strong> · 已有 SSH 即可使用</summary>
@@ -542,11 +546,15 @@
         <h2 id="progress-title">执行进度</h2>
         <span id="run-badge" class="tag neutral">就绪</span>
       </div>
+      <div id="run-env-stamp" class="env-stamp" hidden></div>
       <div class="progress-wrap">
         <div class="progress"><div id="bar" class="bar"></div></div>
         <span id="percent" class="percent">0%</span>
       </div>
       <div id="stage-caption" class="muted" hidden></div>
+      <div id="run-error-actions" class="error-diag-actions" hidden>
+        <button id="btn-run-copy-diag" type="button" class="ghost tiny">一键复制脱敏排障报告</button>
+      </div>
       <div id="install-success-card" class="install-done-card" role="status" hidden>
         <div class="install-done-head">
           <strong id="install-success-title">安装完成</strong>

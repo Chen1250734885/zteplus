@@ -819,7 +819,8 @@ aside {
 .account { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; padding: 10px 11px; border: 1px solid transparent; border-radius: 14px; background: transparent; color: var(--text); }
 .account:hover { background: var(--nav-hover); border-color: var(--border); color: var(--text); }
 .account > svg:first-child { width: 35px; height: 35px; color: var(--primary-text); padding: 6px; background: var(--primary-soft); border-radius: 50%; }
-.account small { font-size: 11px; }
+.account > span { min-width: 0; }
+.account small { display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account .push { width: 16px; color: var(--muted); }
 .workspace { margin-left: var(--rail); padding: 0 clamp(22px, 2.7vw, 44px) 46px; }
 .workspace > * { max-width: 1180px; margin-inline: auto; }

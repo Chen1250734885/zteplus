@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -735,7 +736,10 @@ func (s *server) security(next http.Handler) http.Handler {
 		if r.URL.Path == "/" {
 			if q := r.URL.Query().Get("token"); q != "" {
 				if !s.validToken(q) {
-					http.Error(w, "invalid token", http.StatusForbidden)
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.Header().Set("Cache-Control", "no-store")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZTEPlus 工具箱 — 令牌已失效</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:12vh auto;padding:0 20px;line-height:1.6;color:#1f2937}h1{font-size:18px;margin-bottom:8px}p{color:#4b5563;font-size:14px}code{background:#f3f4f6;padding:2px 6px;border-radius:4px}</style></head><body><h1>页面令牌已失效（invalid token）</h1><p>常见于从浏览器收藏夹、历史记录打开了旧地址，或刚刚重启了工具箱进程。</p><p>请关闭此标签页后，<strong>重新双击打开 ZTEPlus 工具箱</strong>，使用它自动弹出的新页面即可。</p></body></html>`)
 					return
 				}
 				http.SetCookie(w, &http.Cookie{
@@ -848,11 +852,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // apiError is the JSON error shape.
 type apiError struct {
 	OK    bool   `json:"ok"`
+	Code  string `json:"code,omitempty"`
 	Error string `json:"error"`
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, apiError{OK: false, Error: workflow.Redact(err.Error())})
+	writeJSON(w, status, apiError{
+		OK:    false,
+		Code:  classifyDiagnosticError(err),
+		Error: workflow.Redact(err.Error()),
+	})
 }
 
 func firstNonEmpty(values ...string) string {
@@ -866,6 +875,14 @@ func firstNonEmpty(values ...string) string {
 
 // --- handlers --------------------------------------------------------------
 
+func (s *server) toolPlatformLabel() string {
+	p := strings.ToLower(strings.TrimSpace(s.platform))
+	if p == "android" || p == "ios" {
+		return p + "/" + runtime.GOARCH
+	}
+	return runtime.GOOS + "/" + runtime.GOARCH
+}
+
 func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -876,12 +893,28 @@ func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ui missing", http.StatusInternalServerError)
 		return
 	}
+	ver := strings.TrimSpace(s.version)
+	if ver == "" {
+		ver = DefaultVersion
+	}
+	verLabel := ver
+	if !strings.HasPrefix(strings.ToLower(verLabel), "v") {
+		verLabel = "v" + verLabel
+	}
+	plat := s.toolPlatformLabel()
+	stamp := fmt.Sprintf("ZTEPlus 工具箱 %s · %s", verLabel, plat)
+	rendered := strings.NewReplacer(
+		"{{TOOL_VERSION}}", html.EscapeString(ver),
+		"{{TOOL_VERSION_LABEL}}", html.EscapeString(verLabel),
+		"{{TOOL_PLATFORM}}", html.EscapeString(plat),
+		"{{TOOL_ENV_STAMP}}", html.EscapeString(stamp),
+	).Replace(string(data))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	// A strict CSP: no external origins, no inline script beyond our own file.
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'")
-	_, _ = w.Write(data)
+	_, _ = io.WriteString(w, rendered)
 }
 
 func (s *server) handleStatic(name, contentType string) http.HandlerFunc {

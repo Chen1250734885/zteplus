@@ -533,7 +533,23 @@ SUPPID=/var/run/zteplus-lite-sup.pid
 CHILD=""
 STOPPING=0
 RESTARTS=0
-WIN_START=$(date +%s 2>/dev/null || echo 0)
+
+mono_sec() {
+    if [ -r /proc/uptime ]; then
+        _up=$(cat /proc/uptime 2>/dev/null)
+        set -- $_up
+        _up=${1%%.*}
+        case "$_up" in
+            ''|*[!0-9]*) ;;
+            *) printf '%s' "$_up"; return 0 ;;
+        esac
+    fi
+    _d=$(date +%s 2>/dev/null || echo 0)
+    case "$_d" in ''|*[!0-9]*) _d=0 ;; esac
+    printf '%s' "$_d"
+}
+
+WIN_START=$(mono_sec)
 
 cleanup_fw() {
 ` + liteFlushFirewallBody + `
@@ -576,20 +592,25 @@ while [ "$STOPPING" -eq 0 ]; do
     [ ! -e "$BASE/config.json.pending" ] || break
     [ ! -e "$BASE/config.json.direct" ] || break
     echo "[$(date)] lite-sup: zteplus-lite exited rc=$RC, fail-open DNS chains cleared" >>"$LOG" 2>&1
-    NOW=$(date +%s 2>/dev/null || echo 0)
+    NOW=$(mono_sec)
     case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
     case "$WIN_START" in ''|*[!0-9]*) WIN_START=0 ;; esac
-    if [ "$NOW" -gt 0 ] && [ "$WIN_START" -gt 0 ] && [ $((NOW - WIN_START)) -ge 120 ]; then
+    if [ "$NOW" -gt 0 ] && [ "$WIN_START" -gt 0 ] && [ $((NOW - WIN_START)) -ge 180 ]; then
         WIN_START=$NOW
         RESTARTS=0
     fi
     RESTARTS=$((RESTARTS + 1))
-    if [ "$RESTARTS" -gt 3 ]; then
-        echo "[$(date)] lite-sup: exceeded 3 restarts in 120s window, staying fail-open" >>"$LOG" 2>&1
+    if [ "$RESTARTS" -gt 5 ]; then
+        echo "[$(date)] lite-sup: exceeded 5 restarts in 180s window, staying fail-open" >>"$LOG" 2>&1
         rm -f "$SUPPID"
         exit 1
     fi
-    sleep 2
+    case "$RESTARTS" in
+        1) sleep 2 ;;
+        2) sleep 5 ;;
+        3) sleep 15 ;;
+        *) sleep 30 ;;
+    esac
 done
 rm -f "$SUPPID"
 cleanup_fw
@@ -2598,7 +2619,8 @@ func runLiteInstallPreflight(
 	effectiveFree := free - reservedBytes
 	if effectiveFree-pf.actualPeak < FlashFloorBytes {
 		if pf.hasExistingConfig {
-			return nil, fmt.Errorf("%w: 空间不足以安全保留旧版，请先在本地保存设置和恢复包，再分步重装", ErrFlashFloor)
+			return nil, fmt.Errorf("%w: %s 当前剩余 %s，不足以同时保留新旧两份安装包（需保持 ≥%s）；无需重置路由器，请先在工具箱执行「标准卸载（保留 SSH）」释放空间，再重新安装 ZTEPlus-Lite（如需保留设置请先在面板导出配置）",
+				ErrFlashFloor, LiteRoot, humanBytes(free), humanBytes(FlashFloorBytes))
 		}
 		if reservedBytes > 0 {
 			return nil, fmt.Errorf("%w: %s 剩余 %s，扣除 Lite SSH（%s）与 ZTEPlus-Lite 峰值占用（%s）后仅剩 %s（底线 %s）",

@@ -60,6 +60,30 @@ export function parseApiError(status: number, raw: string, retryAfterHeader?: st
   return new ApiError(code, message, Number(retryAfterHeader), status, details)
 }
 
+const MACHINE_ERROR_CODE_RE = /^[a-z0-9][a-z0-9_.:-]{1,47}$/
+
+/**
+ * Formats an error for UI display, preserving concise machine code and HTTP status
+ * tags (e.g. `[insufficient_space · HTTP 409]`) so screenshots and copied errors
+ * stay actionable during troubleshooting.
+ */
+export function formatApiError(error: unknown): string {
+  if (error instanceof ApiError) {
+    const msg = (error.message || '').trim() || error.code || (error.status ? `HTTP ${error.status}` : '请求失败')
+    const tags: string[] = []
+    const code = (error.code || '').trim()
+    if (code && MACHINE_ERROR_CODE_RE.test(code) && !msg.includes(code)) {
+      tags.push(code)
+    }
+    if (error.status >= 400 && !msg.includes(`HTTP ${error.status}`)) {
+      tags.push(`HTTP ${error.status}`)
+    }
+    return tags.length ? `${msg} [${tags.join(' · ')}]` : msg
+  }
+  if (error instanceof Error) return error.message || '请求失败'
+  return String(error || '请求失败')
+}
+
 export class RequestAbortedError extends Error {
   constructor(message = '请求已取消') {
     super(message)
@@ -264,7 +288,7 @@ export function useRemote<T>(
         setState((prev) => ({
           path,
           data: prev.path === path ? prev.data : undefined,
-          error: (error as Error).message,
+          error: formatApiError(error),
         }))
       }
     } finally {

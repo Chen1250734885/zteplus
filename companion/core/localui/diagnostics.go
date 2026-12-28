@@ -19,6 +19,8 @@ type DiagnosticInspectSummary struct {
 	ProfileID        string   `json:"profile_id,omitempty"`
 	SupportTier      string   `json:"support_tier,omitempty"`
 	Model            string   `json:"model,omitempty"`
+	RawModel         string   `json:"raw_model,omitempty"`
+	BoardType        string   `json:"board_type,omitempty"`
 	Firmware         string   `json:"firmware,omitempty"`
 	WebOK            bool     `json:"web_ok"`
 	WebErrorSummary  string   `json:"web_error_summary,omitempty"`
@@ -77,6 +79,9 @@ type DiagnosticReport struct {
 var (
 	diagnosticFirmware = regexp.MustCompile(`^V[0-9]{1,3}(\.[0-9]{1,6}){2,5}(B[0-9]{1,5})?(\.[0-9]{1,6})?$`)
 	diagnosticVersion  = regexp.MustCompile(`^v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-(rc|beta|alpha)(\.[0-9]{1,4})?)?$`)
+	diagnosticModelTok = regexp.MustCompile(`^(?i)(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H|ZX)[A-Z0-9_+.-]{2,18}(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]+)){0,2}$`)
+	diagnosticHasDigit = regexp.MustCompile(`[0-9]`)
+	diagnosticLongNums = regexp.MustCompile(`[0-9]{8,}|[0-9A-Fa-f]{12,}`)
 
 	diagURLCredRe         = regexp.MustCompile(`(?i)(https?://)[^/\s@]+@`)
 	diagURLQueryFragRe    = regexp.MustCompile(`(?i)(https?://[^\s"'` + "`" + `?#]+)([?#][^\s"'` + "`" + `]*?)([,;)\]]*(?:[\s"'` + "`" + `]|$))`)
@@ -327,6 +332,27 @@ func classifyEnvironmentFlags(ins *workflow.InspectResult) []string {
 	return flags
 }
 
+// sanitizeSafeModelToken preserves only short, allowlisted router model /
+// board identifiers (e.g. "ZXSLC SR1010P", "SR1010P", "ZXHN E2631") so
+// unrecognized or sibling SKUs can be diagnosed without ever leaking serial
+// numbers, MAC addresses, IPs, or free-form hostnames.
+func sanitizeSafeModelToken(raw string) string {
+	if strings.ContainsAny(raw, "\r\n\t") {
+		return ""
+	}
+	s := strings.TrimSpace(diagSpacesRe.ReplaceAllString(raw, " "))
+	if s == "" || len(s) > 48 {
+		return ""
+	}
+	if !diagnosticHasDigit.MatchString(s) || diagMACRe.MatchString(s) || diagIPv4Re.MatchString(s) || diagnosticLongNums.MatchString(s) {
+		return ""
+	}
+	if !diagnosticModelTok.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
 func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 	rep := DiagnosticReport{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
@@ -368,6 +394,12 @@ func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 			out.ProfileID = p.ID
 			out.SupportTier = p.Capabilities().Tier
 			out.Model = p.Model
+		}
+		if rawModel := sanitizeSafeModelToken(ins.Model); rawModel != "" {
+			out.RawModel = rawModel
+		}
+		if bt := sanitizeSafeModelToken(boardTypeFromInspect(ins)); bt != "" {
+			out.BoardType = bt
 		}
 		if diagnosticFirmware.MatchString(ins.Firmware) {
 			out.Firmware = ins.Firmware
@@ -471,6 +503,18 @@ func renderDiagnosticMarkdown(rep DiagnosticReport) string {
 		}
 		fmt.Fprintf(&b, "- **机型 / 固件**：%s / `%s`\n",
 			firstNonEmpty(ins.Model, "未知"), firstNonEmpty(ins.Firmware, "未知"))
+		if ins.RawModel != "" || ins.BoardType != "" {
+			rawParts := make([]string, 0, 2)
+			if ins.RawModel != "" && !strings.EqualFold(ins.RawModel, ins.Model) {
+				rawParts = append(rawParts, "Model=`"+ins.RawModel+"`")
+			}
+			if ins.BoardType != "" && !strings.EqualFold(ins.BoardType, ins.RawModel) {
+				rawParts = append(rawParts, "Board=`"+ins.BoardType+"`")
+			}
+			if len(rawParts) > 0 {
+				fmt.Fprintf(&b, "- **原厂上报标识**：%s\n", strings.Join(rawParts, " · "))
+			}
+		}
 		fmt.Fprintf(&b, "- **通道状态**：原厂 Web=%v, Telnet=%v, SSH 端口=%v (已登录=%v)\n",
 			ins.WebOK, ins.TelnetPortOpen, ins.SSHOpen, ins.SSHAuthOK)
 		if ins.WebErrorSummary != "" {

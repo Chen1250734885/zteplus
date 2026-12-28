@@ -4291,6 +4291,69 @@ func TestPerDevicePauseDataplaneAndSelfLockout(t *testing.T) {
 	}
 }
 
+func TestLiteTLSPoolsEvictIdleAndCapConcurrentDials(t *testing.T) {
+	now := int64(100 * time.Second)
+	clock := func() int64 { return now }
+
+	// 1. dotPool evicts expired idle connections on take() using monotonic time.
+	dp := newDotPool()
+	dp.nowNano = clock
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	tc := tls.Client(c1, &tls.Config{ServerName: "dns.alidns.com"})
+	dp.put("k", tc)
+	now += int64(idleTLSConnTTL) + int64(time.Second)
+	if got := dp.take("k"); got != nil {
+		t.Fatalf("dotPool returned expired idle conn: %v", got)
+	}
+
+	// 2. dohPool evicts expired idle connections on take() and put().
+	hp := newDohPool()
+	hp.nowNano = clock
+	d1, d2 := net.Pipe()
+	defer d1.Close()
+	defer d2.Close()
+	dc1 := &dohConn{conn: tls.Client(d1, &tls.Config{ServerName: "dns.alidns.com"}), br: bufio.NewReaderSize(d1, 256)}
+	hp.put("k", dc1)
+	now += int64(idleTLSConnTTL) + int64(time.Second)
+	d3, d4 := net.Pipe()
+	defer d3.Close()
+	defer d4.Close()
+	dc2 := &dohConn{conn: tls.Client(d3, &tls.Config{ServerName: "dns.alidns.com"}), br: bufio.NewReaderSize(d3, 256)}
+	hp.put("k", dc2)
+	if got := hp.take("k"); got != dc2 {
+		t.Fatalf("dohPool expected fresh conn dc2, got %v", got)
+	}
+	if got := hp.take("k"); got != nil {
+		t.Fatalf("dohPool should have evicted expired dc1, got %v", got)
+	}
+
+	// 3. acquireTLSDial respects maxConcurrentTLSDials and context cancellation.
+	srv := NewDNSServer(DefaultConfig(), NewAdblock(), nil, false)
+	var releases []func()
+	for i := 0; i < maxConcurrentTLSDials; i++ {
+		rel, err := srv.acquireTLSDial(context.Background())
+		if err != nil {
+			t.Fatalf("slot %d failed: %v", i, err)
+		}
+		releases = append(releases, rel)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := srv.acquireTLSDial(ctx); err == nil {
+		t.Fatal("expected acquireTLSDial to block/cancel when all dial slots are held")
+	}
+	for _, rel := range releases {
+		rel()
+	}
+	rel, err := srv.acquireTLSDial(context.Background())
+	if err != nil {
+		t.Fatalf("expected acquireTLSDial to succeed after release: %v", err)
+	}
+	rel()
+}
+
 // Test-only wrappers moved out of production files to keep the ARMv5 binary minimal.
 func LoadConfig(path string) (Config, error)      { return readConfig(path, false) }
 func parseAdblockLine(line string) (string, bool) { return parseDomainLine(line, "") }

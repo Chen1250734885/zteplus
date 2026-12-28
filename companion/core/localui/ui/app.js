@@ -185,6 +185,7 @@
       var id = buttons[i].id;
       var keep = id === "btn-clear-log" || id === "btn-copy-log" || id === "btn-help" ||
         id === "btn-about" || id === "btn-diag" || id === "btn-copy-ssh-cmd" ||
+        id === "btn-gate-copy-diag" || id === "btn-run-copy-diag" ||
         id === "tab-wizard" || id === "tab-advanced" ||
         id === "btn-mob-menu" || id === "mob-tab-home" || id === "mob-tab-progress" ||
         id === "mob-tab-files" || id === "btn-mob-progress-open" || id === "btn-mob-progress-close" ||
@@ -336,17 +337,145 @@
     return "连接在执行过程中中断：请先关闭 VPN 或网络加速工具，确认局域网连接稳定后重试。";
   }
 
-  function showFailureStage(title, errMsg, hint) {
+  function readBootMeta() {
+    var b = (typeof document !== "undefined" && document.body) ? document.body : null;
+    var ver = (b && b.getAttribute && b.getAttribute("data-tool-version")) || "";
+    var plat = (b && b.getAttribute && b.getAttribute("data-tool-platform")) || "";
+    if (ver.indexOf("{{") !== -1) { ver = ""; }
+    if (plat.indexOf("{{") !== -1) { plat = ""; }
+    if (!ver && state.about && state.about.version) { ver = String(state.about.version); }
+    if (!plat && state.about && state.about.platform) {
+      plat = String(state.about.platform) + (state.about.arch ? "/" + state.about.arch : "");
+    }
+    return { version: ver, platform: plat };
+  }
+
+  function buildEnvStampText() {
+    var meta = readBootMeta();
+    var parts = [];
+    var verLabel = meta.version ? ("v" + String(meta.version).replace(/^v/i, "")) : "";
+    parts.push("工具箱" + (verLabel ? " " + verLabel : "") + (meta.platform ? " (" + meta.platform + ")" : ""));
+    var ins = state.lastInspect;
+    if (ins) {
+      var modelLabel = ins.model || ins.profile_id || "";
+      if (modelLabel) { parts.push(modelLabel); }
+      if (ins.firmware) { parts.push(ins.firmware); }
+      if (typeof ins.plugin_free_bytes === "number" && ins.plugin_free_bytes > 0) {
+        var mount = (ins.support_tier === "lite_beta") ? "/status" : "/Plugin";
+        parts.push(mount + " 余 " + (ins.plugin_free_bytes / (1024 * 1024)).toFixed(2) + " MiB");
+      }
+    }
+    return parts.join(" · ");
+  }
+
+  function syncEnvStamps() {
+    var txt = buildEnvStampText();
+    var g = $("gate-env-stamp");
+    if (g && txt) { g.textContent = txt; }
+    var r = $("run-env-stamp");
+    if (r) {
+      if (txt) {
+        r.textContent = txt;
+        r.hidden = false;
+      } else {
+        r.hidden = true;
+      }
+    }
+  }
+
+  function redactClientText(raw) {
+    return String(raw || "")
+      .replace(/(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/g, "<mac>")
+      .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, "<ip>")
+      .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")
+      .replace(/[A-Za-z]:\\[^\s"'`,;)\]]+/g, "<path>")
+      .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated)[^\s"'`,;)\]]*/g, "<path>");
+  }
+
+  function buildLocalFallbackDiagnostics(extraErr, extraCode) {
+    var meta = readBootMeta();
+    var lines = ["### ZTEPlus 工具箱脱敏排障摘要（客户端兜底）", ""];
+    lines.push("- **工具版本**：`zteplus-tool " + (meta.version || "unknown") + "` (" + (meta.platform || "unknown") + ")");
+    if (state.hadURLToken !== undefined) {
+      lines.push("- **打开链接含令牌**：`" + String(!!state.hadURLToken) + "`");
+    }
+    var ins = state.lastInspect;
+    if (ins) {
+      lines.push("- **检测机型 / 固件**：`" + (ins.profile_id || "auto") + "` · " + (ins.model || "未知") + " / `" + (ins.firmware || "未知") + "`");
+    }
+    if (extraCode || state.lastErrorCode) {
+      lines.push("- **错误分类**：`" + (extraCode || state.lastErrorCode) + "`");
+    }
+    var errText = extraErr || state.lastGateError || state.lastRunStage || "";
+    if (errText) {
+      lines.push("- **错误摘要**：`" + redactClientText(errText).slice(0, 240) + "`");
+    }
+    var logEl = $("log");
+    if (logEl && logEl.textContent) {
+      var tail = logEl.textContent.trim().split("\n").slice(-10);
+      if (tail.length) {
+        lines.push("- **最近日志（已脱敏）**：");
+        tail.forEach(function (line) {
+          lines.push("  - `" + redactClientText(line).slice(0, 140) + "`");
+        });
+      }
+    }
+    lines.push("", "> 已自动替换 IP、MAC、指纹与本机路径；贴群或 GitHub Issue 前请再确认不含密码。");
+    return lines.join("\n");
+  }
+
+  function copyDiagnosticsQuick(extraErr, extraCode) {
+    return fetch("/api/diagnostics", { credentials: "same-origin" })
+      .then(function (resp) { return parseResponseJSON(resp); })
+      .then(function (res) {
+        if (res && res.ok && res.data && res.data.markdown) {
+          state.diagMarkdown = res.data.markdown;
+          copyTextToClipboard(res.data.markdown, "脱敏排障报告已复制到剪贴板，可直接粘贴反馈");
+          return;
+        }
+        copyTextToClipboard(buildLocalFallbackDiagnostics(extraErr, extraCode), "脱敏排障摘要已复制到剪贴板，可直接粘贴反馈");
+      })
+      .catch(function () {
+        copyTextToClipboard(buildLocalFallbackDiagnostics(extraErr, extraCode), "脱敏排障摘要已复制到剪贴板，可直接粘贴反馈");
+      });
+  }
+
+  function parseResponseJSON(resp) {
+    return resp.json().catch(function () {
+      var status = resp && typeof resp.status === "number" ? resp.status : 0;
+      if (status === 401) {
+        return {
+          ok: false,
+          code: "session_unauthorized",
+          error: "本机工具箱会话已失效或浏览器拦截了本地 Cookie：请关闭当前页面和残留的工具箱进程后重新双击打开；若仍提示此错误，请检查浏览器是否禁用了 127.0.0.1 的 Cookie。",
+        };
+      }
+      if (status === 413) {
+        return { ok: false, code: "payload_too_large", error: "上传文件过大，超出工具箱体积限制。" };
+      }
+      if (status === 403) {
+        return { ok: false, code: "forbidden", error: "请求被本机安全策略拒绝（HTTP 403），请确认从工具箱自动打开的本机页面访问。" };
+      }
+      return { ok: false, code: "http_" + status, error: "服务端返回异常（HTTP " + status + "）" };
+    });
+  }
+
+  function showFailureStage(title, errMsg, hint, errorCode) {
     var msg = String(errMsg || "操作失败");
-    var summary = (title || "执行失败") + "：" + msg + (hint ? "（" + hint + "）" : "");
+    var codeTag = (errorCode && errorCode !== "unknown") ? (" [" + errorCode + "]") : "";
+    var summary = (title || "执行失败") + "：" + msg + (hint ? "（" + hint + "）" : "") + codeTag;
     state.lastRunActive = true;
     state.lastRunStage = summary;
+    state.lastErrorCode = errorCode || "";
+    syncEnvStamps();
     var stage = $("stage-caption");
     if (stage) {
       stage.hidden = false;
       stage.className = "stage-banner error";
       stage.textContent = summary;
     }
+    var actions = $("run-error-actions");
+    if (actions) { actions.hidden = false; }
     syncMobileProgress({ tone: "warn", title: title || "执行失败" });
   }
 
@@ -385,6 +514,10 @@
       $("stage-caption").textContent = "";
       $("stage-caption").hidden = true;
     }
+    if ($("run-error-actions")) {
+      $("run-error-actions").hidden = true;
+    }
+    state.lastErrorCode = "";
     setPercent(0);
   }
 
@@ -405,7 +538,23 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
     }).then(function (resp) {
-      return resp.json().catch(function () { return { ok: false, error: "HTTP " + resp.status }; }).then(function (data) {
+      return resp.json().catch(function () {
+        var status = resp && typeof resp.status === "number" ? resp.status : 0;
+        if (status === 401) {
+          return {
+            ok: false,
+            code: "session_unauthorized",
+            error: "本机工具箱会话已失效或浏览器拦截了本地 Cookie：请关闭当前页面和残留的工具箱进程后重新双击打开；若仍提示此错误，请检查浏览器是否禁用了 127.0.0.1 的 Cookie。",
+          };
+        }
+        if (status === 413) {
+          return { ok: false, code: "payload_too_large", error: "上传文件过大，超出工具箱体积限制。" };
+        }
+        if (status === 403) {
+          return { ok: false, code: "forbidden", error: "请求被本机安全策略拒绝（HTTP 403），请确认从工具箱自动打开的本机页面访问。" };
+        }
+        return { ok: false, code: "http_" + status, error: "服务端返回异常（HTTP " + status + "）" };
+      }).then(function (data) {
         if (data && typeof data === "object" && !data.ok && resp && typeof resp.status === "number") {
           data.httpStatus = resp.status;
         }
@@ -690,16 +839,23 @@
     slot.appendChild(card);
   }
 
-  function showGateError(msg, hints) {
+  function showGateError(msg, hints, code) {
     var box = $("gate-error");
+    var fullMsg = msg ? (msg + (code && code !== "unknown" && String(msg).indexOf("[" + code + "]") === -1 ? " [" + code + "]" : "")) : "";
+    state.lastGateError = fullMsg;
+    if (code) { state.lastErrorCode = code; }
     if (box) {
-      if (!msg) {
+      if (!fullMsg) {
         box.hidden = true;
         box.textContent = "";
       } else {
-        box.textContent = msg;
+        box.textContent = fullMsg;
         box.hidden = false;
       }
+    }
+    var actions = $("gate-error-actions");
+    if (actions) {
+      actions.hidden = !fullMsg;
     }
     var hintBox = $("gate-hints");
     if (!hintBox) { return; }
@@ -777,7 +933,7 @@
     }
   }
 
-  function showGate(errorMsg, hints) {
+  function showGate(errorMsg, hints, code) {
     stopAutoRecheck();
     closeMobileMenu();
     moveRescue("rescue-gate");
@@ -817,7 +973,7 @@
       }
     }
     renderGatewayChips();
-    showGateError(errorMsg || "", hints);
+    showGateError(errorMsg || "", hints, code);
     setTimeout(function () {
       var pw = $("gatePassword");
       if (pw && !pw.disabled) { pw.focus(); }
@@ -1782,6 +1938,7 @@
       };
     }
     state.lastInspect = data;
+    syncEnvStamps();
     var box = $("status");
     box.textContent = "";
     box.hidden = false;
@@ -2243,9 +2400,7 @@
       credentials: "same-origin",
       body: fd,
     })
-      .then(function (resp) {
-        return resp.json().catch(function () { return { ok: false, error: "HTTP " + resp.status }; });
-      })
+      .then(parseResponseJSON)
       .then(function (res) {
         if (!res.ok || !res.path) {
           throw new Error(res.error || "导入文件失败");
@@ -2323,6 +2478,7 @@
         if (!res.ok) {
           var err = new Error(res.error || "连接路由器失败");
           err.networkHints = res.network_hints || [];
+          err.errorCode = res.code || "";
           throw err;
         }
         if (res.profile) { state.profile = res.profile; }
@@ -2357,7 +2513,7 @@
         if (mySeq !== autoConnectSeq) { return; }
         setRunBadge("连接失败", "warn");
         appendLog("错误: " + err.message);
-        showGate(err.message, err.networkHints);
+        showGate(err.message, err.networkHints, err.errorCode);
       })
       .then(function () {
         if (mySeq !== autoConnectSeq) { return; }
@@ -3100,7 +3256,7 @@
         );
         if (cloudFail) {
           setRunBadge("云端拉取失败，可改用本地包", "warn");
-          showFailureStage("云端拉取失败", errMsg, "可改选本地安装包离线安装");
+          showFailureStage("云端拉取失败", errMsg, "可改选本地安装包离线安装", (err && err.errorCode) || "cloud_download_failed");
           appendLog("错误: " + errMsg);
           var fbBanner = $("cloud-fallback-banner");
           var fbMsg = $("cloud-fallback-msg");
@@ -3117,7 +3273,7 @@
           state.stockUUConflict = true;
           syncChainStockUUVisibility(state.lastInspect);
           setRunBadge("检测到原厂 UU 冲突", "warn");
-          showFailureStage("检测到原厂 UU 冲突", errMsg, "可在原厂后台关闭/卸载 UU，或勾选链式共存（Beta）后重试");
+          showFailureStage("检测到原厂 UU 冲突", errMsg, "可在原厂后台关闭/卸载 UU，或勾选链式共存（Beta）后重试", "stock_uu_conflict");
           appendLog("错误: " + errMsg);
           showToast("检测到原厂 UU 加速器冲突，可关闭/卸载或勾选 Beta 链式共存后重试", "warn");
           var uuScrollTarget = $("qduu-chain-banner");
@@ -3141,7 +3297,7 @@
         if (err && (err.preflight || err.errorCode === "host_key_changed")) {
           var pfTitle = err.errorCode === "host_key_changed" ? "主机指纹已变更" : "校验未通过";
           setRunBadge(pfTitle, "warn");
-          showFailureStage(pfTitle, errMsg, "");
+          showFailureStage(pfTitle, errMsg, "", err && err.errorCode);
           appendLog("错误: " + errMsg);
           showToast(
             err.errorCode === "host_key_changed"
@@ -3153,7 +3309,7 @@
         }
         var abortHint = connectionAbortHint(errMsg);
         setRunBadge("执行失败", "warn");
-        showFailureStage("执行失败", errMsg, abortHint);
+        showFailureStage("执行失败", errMsg, abortHint, err && err.errorCode);
         appendLog("错误: " + errMsg);
         if (abortHint) {
           appendLog("排查建议: " + abortHint);
@@ -3537,9 +3693,7 @@
         method: "DELETE",
         credentials: "same-origin",
       })
-        .then(function (resp) {
-          return resp.json().catch(function () { return { ok: false, error: "HTTP " + resp.status }; });
-        })
+        .then(parseResponseJSON)
         .then(function (res) {
           if (!res || !res.ok) {
             throw new Error((res && res.error) || "删除备份失败");
@@ -4382,9 +4536,7 @@
       credentials: "same-origin",
       body: fd,
     })
-      .then(function (resp) {
-        return resp.json().catch(function () { return { ok: false, error: "HTTP " + resp.status }; });
-      })
+      .then(parseResponseJSON)
       .then(function (res) {
         if (!res || !res.ok || !res.data) {
           throw new Error((res && res.error) || "导入迁移包失败");
@@ -4468,6 +4620,8 @@
       }
     }
     var hadURLToken = window.location.search.indexOf("token=") !== -1;
+    state.hadURLToken = hadURLToken;
+    syncEnvStamps();
     if (hadURLToken && window.history && window.history.replaceState) {
       window.history.replaceState(null, "", window.location.pathname);
     }
@@ -4496,6 +4650,7 @@
         }
         if (res.ok && res.running) { serverRunning = true; }
         if (res.ok && res.about) { renderAboutMeta(res.about); }
+        syncEnvStamps();
         if (!sessionAuthError) {
           connectEvents();
         }
@@ -4518,7 +4673,7 @@
     Promise.all([loadCapabilities(), statusReq])
       .then(function () {
         if (sessionAuthError) {
-          showGate(sessionAuthError);
+          showGate(sessionAuthError, null, "session_unauthorized");
           return null;
         }
         return loadInitialProfile();
@@ -4768,12 +4923,21 @@
     $("btn-reconnect-next").addEventListener("click", openRemainingStep);
     $("btn-clear-log").addEventListener("click", clearLog);
     $("btn-copy-log").addEventListener("click", function () {
-      var text = $("log").textContent;
+      var text = $("log") ? $("log").textContent : "";
       if (!text) { return; }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () { appendLog("日志已复制到剪贴板"); });
-      }
+      var header = "# " + buildEnvStampText() + (state.lastErrorCode ? " [" + state.lastErrorCode + "]" : "") + "\n";
+      copyTextToClipboard(header + redactClientText(text), "脱敏日志已复制到剪贴板");
     });
+    if ($("btn-gate-copy-diag")) {
+      $("btn-gate-copy-diag").addEventListener("click", function () {
+        copyDiagnosticsQuick(state.lastGateError, state.lastErrorCode);
+      });
+    }
+    if ($("btn-run-copy-diag")) {
+      $("btn-run-copy-diag").addEventListener("click", function () {
+        copyDiagnosticsQuick(state.lastRunStage, state.lastErrorCode);
+      });
+    }
     $("btn-refresh-files").addEventListener("click", function () {
       refreshFiles();
       refreshBackups();

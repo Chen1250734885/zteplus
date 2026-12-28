@@ -1758,6 +1758,26 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
   background: var(--surface-2);
   margin-bottom: 12px;
   display: flex;
+}
+
+.env-stamp {
+  margin: 6px 0 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.error-diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
   flex-direction: column;
   gap: 8px;
 }

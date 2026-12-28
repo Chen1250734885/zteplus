@@ -950,7 +950,11 @@ function Console({ leave }: { leave: () => void }) {
               <button class="account" onClick={() => show('account')}>
                 <CircleUserRound />
                 <span>
-                  admin<small>ZTEPlus v{status.build?.match(/^\d+\.\d+\.\d+[^+]*/)?.[0] || status.version}</small>
+                  admin
+                  <small>
+                    ZTEPlus v{status.build?.match(/^\d+\.\d+\.\d+[^+]*/)?.[0] || status.version}
+                    {status.model ? ` · ${status.model.replace(' (dev-mock)', '')}` : ''}
+                  </small>
                 </span>
                 <ChevronRight class="push" />
               </button>

@@ -131,7 +131,7 @@ func resolveProfile(id string) (ztecfg.DeviceProfile, error) {
 var ErrBackupRequired = errors.New("workflow: 必须先完成并校验原厂配置冷备才能写入设备")
 
 // ErrFlashFloor is returned when a write would cross the 2.5 MiB GC floor.
-var ErrFlashFloor = errors.New("workflow: /Plugin 剩余空间不足 2.5 MiB，拒绝写入")
+var ErrFlashFloor = errors.New("workflow: 闪存安全余量不足 2.5 MiB，拒绝写入")
 
 // ErrPluginPlatformUnsupported is returned when an operation requiring the
 // ARM64 /Plugin + PluginInfo runtime (persistent Dropbear SSH or full ZTEPlus)

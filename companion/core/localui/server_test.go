@@ -204,6 +204,29 @@ func TestAPIAcceptsWrongHeaderTokenRejected(t *testing.T) {
 	}
 }
 
+func TestIndexInjectsStaticVersionAndInvalidTokenReturnsChinese403(t *testing.T) {
+	srv := newTestServer(t)
+	srv.version = "2.3.6"
+	h := srv.routes()
+
+	rec := do(t, h, http.MethodGet, "/", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-tool-version="2.3.6"`) || !strings.Contains(body, `id="version">v2.3.6<`) || strings.Contains(body, "{{TOOL_") {
+		t.Fatalf("index.html missing injected static version stamp")
+	}
+
+	recBad := do(t, h, http.MethodGet, "/?token=expired-old-token", nil, nil)
+	if recBad.Code != http.StatusForbidden {
+		t.Fatalf("GET /?token=expired = %d, want 403", recBad.Code)
+	}
+	if !strings.Contains(recBad.Body.String(), "invalid token") || !strings.Contains(recBad.Body.String(), "重新双击打开") {
+		t.Fatalf("unexpected 403 invalid token body: %q", recBad.Body.String())
+	}
+}
+
 func TestNonLoopbackHostRejected(t *testing.T) {
 	srv := newTestServer(t)
 	h := srv.routes()
