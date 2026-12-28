@@ -26,7 +26,7 @@ func FirmwareBaselineFor(board, name, current string) string {
 	if board == "SR7420" || (board == "" && (name == "ZXSLC SR7420" || name == "BE7200 MAX / ZXSLC SR7420")) {
 		return "V1.0.0.2B4.8000"
 	}
-	if board == "SR1010" || (board == "" && (name == "ZXSLC SR1010" || name == "星云 MAX / ZXSLC SR1010")) {
+	if board == "SR1010" || board == "SR1010_P" || (board == "" && (name == "ZXSLC SR1010" || name == "ZXSLC SR1010_P" || name == "星云 MAX / ZXSLC SR1010")) {
 		return "V1.0.0.2B7.8000"
 	}
 	ident := board + " " + name

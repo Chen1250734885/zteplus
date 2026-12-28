@@ -345,7 +345,7 @@ var defaultProfiles = []DeviceProfile{
 		DisplayName: "中兴星云 MAX（ZXSLC SR1010）",
 		Model:       "星云 MAX / ZXSLC SR1010",
 		BoardType:   "SR1010",
-		Aliases:     []string{"星云MAX", "NebulaMax"},
+		Aliases:     []string{"SR1010_P", "星云MAX", "NebulaMax"},
 		Keys: []KeyPair{
 			{Key: "SR1010Key05100001", IV: "SR1010Iv05100001"},
 		},

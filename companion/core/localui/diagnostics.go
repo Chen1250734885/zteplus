@@ -79,7 +79,7 @@ type DiagnosticReport struct {
 var (
 	diagnosticFirmware = regexp.MustCompile(`^V[0-9]{1,3}(\.[0-9]{1,6}){2,5}(B[0-9]{1,5})?(\.[0-9]{1,6})?$`)
 	diagnosticVersion  = regexp.MustCompile(`^v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-(rc|beta|alpha)(\.[0-9]{1,4})?)?$`)
-	diagnosticModelTok = regexp.MustCompile(`^(?i)(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H)[0-9]{3,4}[A-Z0-9+]{0,5}(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]{1,2}[A-Z]?)){0,2}$`)
+	diagnosticModelTok = regexp.MustCompile(`^(?i)(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H)[0-9]{3,4}[A-Z0-9+]{0,5}(?:_[A-Z0-9]{1,4})?(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]{1,2}[A-Z]?)){0,2}$`)
 	diagnosticHasDigit = regexp.MustCompile(`[0-9]`)
 	diagnosticLongNums = regexp.MustCompile(`[0-9]{8,}|[0-9A-Fa-f]{12,}`)
 

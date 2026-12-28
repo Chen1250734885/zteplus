@@ -152,7 +152,7 @@ DEVICE_PROFILES = [
         "display_name": "中兴星云 MAX（ZXSLC SR1010）",
         "model": "星云 MAX / ZXSLC SR1010",
         "board_type": "SR1010",
-        "aliases": ["星云MAX", "NebulaMax"],
+        "aliases": ["SR1010_P", "星云MAX", "NebulaMax"],
         "keys": [("SR1010Key05100001", "SR1010Iv05100001")],
         "chunk_size": 65536,
         "firmware_min": "V1.0.0.2B7.8000",

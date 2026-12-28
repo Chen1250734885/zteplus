@@ -266,7 +266,7 @@ func TestQuietInspectSkipsSSEAndPreservesFailureState(t *testing.T) {
 }
 
 func TestSanitizeSafeModelTokenAndRawModelInReport(t *testing.T) {
-	for _, good := range []string{"ZXSLC SR1010P", "SR1010P", "ZXHN E2631", "E3630V10a", "BE7200 Pro+"} {
+	for _, good := range []string{"ZXSLC SR1010P", "SR1010P", "ZXSLC SR1010_P", "SR1010_P", "ZXSLC SR6001_T", "ZXHN E2631_T", "ZXHN E2631", "E3630V10a", "BE7200 Pro+"} {
 		if got := sanitizeSafeModelToken(good); got != good {
 			t.Errorf("sanitizeSafeModelToken(%q) = %q, want %q", good, got, good)
 		}

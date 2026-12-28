@@ -571,8 +571,9 @@ class SR1010ContainerRoundTripTests(unittest.TestCase):
         sr1010 = zte_cfg.profile_by_id("sr1010")
         self.assertIsNotNone(sr1010)
         self.assertEqual(sr1010["board_type"], "SR1010")
-        self.assertEqual(sr1010["aliases"], ["星云MAX", "NebulaMax"])
+        self.assertEqual(sr1010["aliases"], ["SR1010_P", "星云MAX", "NebulaMax"])
         self.assertEqual(zte_cfg.profile_by_board_or_model("NebulaMax")["id"], "sr1010")
+        self.assertEqual(zte_cfg.profile_by_board_or_model("ZXSLC SR1010_P")["id"], "sr1010")
         self.assertEqual(sr1010["firmware_min"], "V1.0.0.2B7.8000")
         self.assertEqual(sr1010["chunk_size"], 65536)
         self.assertEqual(
@@ -599,7 +600,11 @@ class SR1010ContainerRoundTripTests(unittest.TestCase):
             ("", "SR1010"),
             ("ZXSLC SR1010", ""),
             ("ZXSLC SR1010-test", ""),
+            ("ZXSLC SR1010_P", ""),
+            ("SR1010_P", ""),
+            ("ZXSLC SR1010_P-test", ""),
             ("星云 MAX", ""),
+            ("星云 MAX PoE", ""),
             ("中兴星云 MAX", ""),
             ("星云MAX", ""),
             ("中兴星云MAX", ""),
@@ -610,6 +615,8 @@ class SR1010ContainerRoundTripTests(unittest.TestCase):
 
         for model, board in [
             ("SR1010A", ""),
+            ("SR1010_X", ""),
+            ("ZXSLC SR1010_X", ""),
             ("", "SR1010A"),
             ("星云 MAX / ZXSLC SR1010A", ""),
             ("星云MAX / ZXSLC SR1010A", ""),

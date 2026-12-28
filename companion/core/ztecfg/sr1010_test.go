@@ -29,12 +29,17 @@ func TestSR1010IdentityAndFirmware(t *testing.T) {
 	for _, name := range []string{
 		"ZXSLC SR1010",
 		"ZXSLC SR1010-test",
+		"ZXSLC SR1010_P",
+		"SR1010_P",
+		"ZXSLC SR1010_P-test",
 		"星云 MAX",
+		"星云 MAX PoE",
 		"中兴星云 MAX",
 		"星云MAX",
 		"中兴星云MAX",
 		"NebulaMax",
 		"星云 MAX / ZXSLC SR1010",
+		"星云 MAX / ZXSLC SR1010_P",
 	} {
 		if got, found := ProfileByBoardOrModel(name, ""); !found || got.ID != p.ID {
 			t.Errorf("ProfileByBoardOrModel(%q, \"\") = (%q, %v), want (sr1010, true)", name, got.ID, found)
@@ -47,6 +52,8 @@ func TestSR1010IdentityAndFirmware(t *testing.T) {
 	}
 	for _, name := range []string{
 		"SR1010A",
+		"SR1010_X",
+		"ZXSLC SR1010_X",
 		"星云 MAX / ZXSLC SR1010A",
 		"星云MAX / ZXSLC SR1010A",
 		"星云MAX2",

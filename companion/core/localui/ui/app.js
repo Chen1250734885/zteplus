@@ -477,7 +477,7 @@
   function sanitizeClientModel(raw) {
     var s = String(raw || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
     if (!s || s.length > 48) { return ""; }
-    if (!/^(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H)[0-9]{3,4}[A-Z0-9+]{0,5}(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]{1,2}[A-Z]?)){0,2}$/i.test(s)) {
+    if (!/^(?:(?:ZXSLC|ZXHN|ZTE) )?(?:SR|E|BE|AX|F|G|H)[0-9]{3,4}[A-Z0-9+]{0,5}(?:_[A-Z0-9]{1,4})?(?: (?:Pro\+?|Max|Lite|Plus|PoE|Youth|SE|V[0-9]{1,2}[A-Z]?)){0,2}$/i.test(s)) {
       return "";
     }
     return s;
