@@ -943,6 +943,9 @@ export function buildSilentUpgradeRows(
   if (u?.random_upgrade !== undefined) {
     rows.push(['随机静默升级 (RandomUpgrade)', formatVal(u.random_upgrade)])
   }
+  if (u?.zlink_auto_upgrade !== undefined) {
+    rows.push(['Zlink 自动升级 (ZlinkUpgradeCfg)', formatVal(u.zlink_auto_upgrade)])
+  }
   return rows
 }
 

@@ -844,7 +844,6 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 		PreExistingDir:     res.PreExistingDir,
 		PreExistingRow:     res.PreExistingRow,
 		OriginalQDUUEnable: startup.originalEnable,
-		OriginalSwitches:   cloneStringMap(res.OriginalSwitches),
 	}
 	if existingMeta != nil {
 		meta.PreExistingSSH = existingMeta.PreExistingSSH
@@ -853,16 +852,14 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 		if existingMeta.OriginalQDUUEnable != "" {
 			meta.OriginalQDUUEnable = existingMeta.OriginalQDUUEnable
 		}
-		if len(existingMeta.OriginalSwitches) > 0 {
-			meta.OriginalSwitches = cloneStringMap(existingMeta.OriginalSwitches)
-		}
+		meta.OriginalSwitches = cloneStringMap(existingMeta.OriginalSwitches)
 	}
 	liveFW := liveFirmware(ctx, verify)
 	if localSw := readLocalUpgradeSwitchesFallbackForIdentity(req.WorkDirOrDefault(), req.HostOrDefault(), res.HostKeyFingerprint, profile.ID, liveFW); len(localSw) > 0 {
-		if existingMeta == nil || len(existingMeta.OriginalSwitches) == 0 {
-			meta.OriginalSwitches = cloneStringMap(localSw)
-		}
+		meta.OriginalSwitches = mergeSwitchOriginals(meta.OriginalSwitches, localSw)
 	}
+	prior := priorSR7420Locks(req.WorkDirOrDefault(), req.HostOrDefault(), res.HostKeyFingerprint, profile.ID, liveFW, res.OriginalSwitches)
+	meta.OriginalSwitches = mergeSwitchOriginals(meta.OriginalSwitches, prior, res.OriginalSwitches)
 	if len(meta.OriginalSwitches) > 0 {
 		res.OriginalSwitches = cloneStringMap(meta.OriginalSwitches)
 	}

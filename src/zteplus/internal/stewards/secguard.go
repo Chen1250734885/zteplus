@@ -16,9 +16,8 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error)
 }
 
-// SilentUpgrade is the 4B8 four-switch status (plus optional CloudServer.RandomUpgrade
-// on models such as SR7011).  The steward only ever reads these fields; it never
-// writes CloudServer/TimeUpgrade/Upgrade.
+// SilentUpgrade reports the four required switches plus optional flags.
+// A nil flag denotes an unsupported table or field. This check is read-only.
 type SilentUpgrade struct {
 	Known            bool   `json:"known"`
 	AutoUpgrade      int    `json:"auto_upgrade"`
@@ -26,6 +25,7 @@ type SilentUpgrade struct {
 	TimerSwitch      int    `json:"timer_switch"`
 	UpgradeUserCfgEn int    `json:"upgrade_user_cfg_en"`
 	RandomUpgrade    *int   `json:"random_upgrade,omitempty"`
+	ZlinkAutoUpgrade *int   `json:"zlink_auto_upgrade,omitempty"`
 	AllLocked        bool   `json:"all_locked"`
 	ReadOnly         bool   `json:"read_only"`
 	Error            string `json:"error,omitempty"`
@@ -54,6 +54,10 @@ type SecGuard struct {
 	lan    string
 	now    func() time.Time
 	last   SecurityStatus
+
+	// Set once during startup. The stock engine owns table discovery and
+	// field projection, so this probe uses the same policy as stock_csp_inspect.
+	ReadZlinkAutoUpgrade func(context.Context) (*int, error)
 }
 
 // NewSecGuard creates the steward.  A nil plane reports the guard as absent
@@ -65,7 +69,7 @@ func NewSecGuard(dp GuardPlane, runner CommandRunner, lanCIDR string, now func()
 	return &SecGuard{dp: dp, runner: runner, lan: lanCIDR, now: now}
 }
 
-// Check refreshes SEC_GUARD presence and reads the four switch values.  It
+// Check refreshes SEC_GUARD presence and reads upgrade switch values. It
 // always forks the external probes, so callers polling a status page should
 // prefer CheckCached.
 func (s *SecGuard) Check(ctx context.Context) SecurityStatus {
@@ -91,7 +95,7 @@ func (s *SecGuard) Check(ctx context.Context) SecurityStatus {
 }
 
 // CheckCached returns the previous snapshot while it is younger than maxAge,
-// avoiding four subprocess forks per poll.  A non-positive maxAge always runs
+// avoiding firmware probes per poll. A non-positive maxAge always runs
 // a fresh Check.
 func (s *SecGuard) CheckCached(ctx context.Context, maxAge time.Duration) SecurityStatus {
 	if maxAge > 0 {
@@ -147,6 +151,14 @@ func (s *SecGuard) readSwitches(ctx context.Context) SilentUpgrade {
 			}
 		}
 	}
+	if s.ReadZlinkAutoUpgrade != nil {
+		value, err := s.ReadZlinkAutoUpgrade(ctx)
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		out.ZlinkAutoUpgrade = value
+	}
 	resolve := func(k string) (int, bool) {
 		v, ok := fields[k]
 		return v, ok
@@ -162,7 +174,9 @@ func (s *SecGuard) readSwitches(ctx context.Context) SilentUpgrade {
 	out.Known = true
 	out.AutoUpgrade, out.ScheduledUpgrade, out.TimerSwitch, out.UpgradeUserCfgEn = a, b, c, d
 	out.RandomUpgrade = randomUpgrade
-	out.AllLocked = a == 0 && b == 0 && c == 0 && d == 0 && (randomUpgrade == nil || *randomUpgrade == 0)
+	out.AllLocked = a == 0 && b == 0 && c == 0 && d == 0 &&
+		(randomUpgrade == nil || *randomUpgrade == 0) &&
+		(out.ZlinkAutoUpgrade == nil || *out.ZlinkAutoUpgrade == 0)
 	return out
 }
 

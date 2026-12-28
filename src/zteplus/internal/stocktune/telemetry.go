@@ -180,6 +180,31 @@ func extractAttr(tag, attr string) (string, bool) {
 	return "", false
 }
 
+// ReadZlinkAutoUpgrade reuses the startup DB inventory. Older firmware
+// should not incur a failing command on every security refresh.
+func (e *Engine) ReadZlinkAutoUpgrade(ctx context.Context) (*int, error) {
+	if !e.caps.CSPTables["ZlinkUpgradeCfg"] {
+		if e.hw.BoardType != "SR7420" {
+			return nil, nil
+		}
+		// On 3B6 a failed or partial DB inventory cannot prove the table is
+		// absent. A live read must succeed before reporting all switches locked.
+		fw := ReadLiveFirmware(e.fs)
+		if fw == "" {
+			return nil, errors.New("无法确认 Zlink 自动升级状态")
+		}
+		if fw != "V1.0.0.3B6.8000" {
+			return nil, nil
+		}
+	}
+	rep, err := e.InspectCSP(ctx, "ZlinkUpgradeCfg")
+	if err != nil {
+		return nil, err
+	}
+	value, _ := strconv.Atoi(rep.Rows[0].Fields["AutoUpgrade"])
+	return &value, nil
+}
+
 // InspectCSP reads one whitelisted CSP table via `sendcmd 1 DB p <table>` and
 // applies the table policy before constructing any result rows.
 func (e *Engine) InspectCSP(ctx context.Context, table string) (CSPInspectReport, error) {
@@ -201,7 +226,7 @@ func (e *Engine) InspectCSP(ctx context.Context, table string) (CSPInspectReport
 		if err != nil {
 			return CSPInspectReport{}, fmt.Errorf("读取配置表 %s 失败", table)
 		}
-		rows, err = parseWANRows(out, table)
+		rows, err = parseProjectedCSPRows(out, table)
 		if err != nil {
 			return CSPInspectReport{}, err
 		}

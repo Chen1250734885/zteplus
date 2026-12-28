@@ -381,6 +381,18 @@ func TestProbeSR7410ProTier(t *testing.T) {
 	}
 }
 
+func TestSwitchWANRequiresUnambiguousRole(t *testing.T) {
+	const rows = "eth0 2500Mbps full\neth1 2500Mbps full\n"
+	for _, mapping := range []string{"", "wan_lport: invalid\n", "wan_lport: -1\n", "wan_lport: 3\n", "wan_lport: 1\nwan_lport: 0\n"} {
+		if _, ok := parseEthernetMac([]byte(rows + mapping)); ok {
+			t.Errorf("unexpected switch mapping for %q", mapping)
+		}
+	}
+	if ports, ok := parseEthernetMac([]byte(rows + "wan_lport: 1\n")); !ok || ports[1].Role != "wan" || ports[0].Role != "lan" {
+		t.Fatalf("remapped WAN: %+v", ports)
+	}
+}
+
 func TestProbeSR7420ProPorts(t *testing.T) {
 	fs := &fakeFS{
 		files: map[string]string{
@@ -393,7 +405,7 @@ func TestProbeSR7420ProPorts(t *testing.T) {
 		stats: map[string]bool{"/sbin/apstats": true, "/sbin/wlanconfig": true, "/sys/class/net/mld0": true},
 	}
 	p := Probe(context.Background(), fs, nil)
-	if p.BoardType != "SR7420" || p.Tier != TierPro || p.WiFiVendor != "qualcomm" || !p.HasMLO {
+	if !p.ExplicitWANPort || p.BoardType != "SR7420" || p.Tier != TierPro || p.WiFiVendor != "qualcomm" || !p.HasMLO {
 		t.Fatalf("unexpected Max hardware profile: %+v", p)
 	}
 	if len(p.Ports) != 5 {
@@ -724,7 +736,7 @@ func TestProbeSysfsPortFallbackAndFlexibleSpeedFormats(t *testing.T) {
 	})
 
 	t.Run("ethernetmac_gigabit_shorthand_speeds", func(t *testing.T) {
-		ports := parseEthernetMac([]byte("IfName Speed Duplex\neth0 2.5G full\neth1 1Gbps full\neth2 1000M full\nwan_lport: 0\n"))
+		ports, _ := parseEthernetMac([]byte("IfName Speed Duplex\neth0 2.5G full\neth1 1Gbps full\neth2 1000M full\nwan_lport: 0\n"))
 		want := []int{2500, 1000, 1000}
 		if len(ports) != len(want) {
 			t.Fatalf("parsed ports = %+v", ports)

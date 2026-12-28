@@ -34,7 +34,7 @@ func (OSFS) Stat(path string) (os.FileInfo, error)      { return os.Stat(path) }
 func (OSFS) ReadDir(path string) ([]os.DirEntry, error) { return os.ReadDir(path) }
 
 // AllowedCSPTables is the strict whitelist of CSP tables accessible to
-// stock_csp_inspect (read-only, projected WAN fields or legacy redaction). Sensitive credential
+// stock_csp_inspect (read-only, projected fields or legacy redaction). Sensitive credential
 // tables (WLANPSK, WLANWEP, WLANWPS, UserInfo, DevAuthInfo, TelnetCfg) are
 // permanently excluded.
 var AllowedCSPTables = append([]string{
@@ -60,7 +60,7 @@ var AllowedCSPTables = append([]string{
 	"TimeUpgrade",
 	"Upgrade",
 	"SambaCfg",
-}, slices.Sorted(maps.Keys(wanCSPFields))...)
+}, slices.Sorted(maps.Keys(projectedCSPFields))...)
 
 var allowedCSPTableSet = func() map[string]bool {
 	m := make(map[string]bool, len(AllowedCSPTables))

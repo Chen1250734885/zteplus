@@ -171,6 +171,7 @@ export interface SilentUpgrade {
   timer_switch: number
   upgrade_user_cfg_en: number
   random_upgrade?: number
+  zlink_auto_upgrade?: number
   error?: string
 }
 export interface TierLimits {

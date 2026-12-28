@@ -122,6 +122,9 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			}
 			nc = st.netCounters
 		} else if m.isLANPort(d.Interface) && ports[d.Interface] == 1 {
+			if m.Switch != nil && (d.IsMeshNode || d.BehindMesh || d.ConnectionType == "wifi") {
+				continue
+			}
 			source = "port"
 			if p, ok := m.Switch.cached(d.Interface, now); ok {
 				cacheEpoch, nc, hardware = p.epoch, p.sum, true

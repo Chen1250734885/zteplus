@@ -67,6 +67,8 @@ func (f *fakeTransport) Run(ctx context.Context, command string) (string, string
 		return "0\n", "", 0, nil
 	case strings.HasPrefix(command, "df -k "):
 		return "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/x 30720 20000 10720 65% /Plugin\n", "", 0, nil
+	case command == "sendcmd 1 DB all 2>/dev/null":
+		return "CloudServer TimeUpgrade Upgrade", "", 0, nil
 	case strings.HasPrefix(command, "sendcmd 1 DB set "):
 		fields := strings.Fields(command)
 		if len(fields) == 8 {

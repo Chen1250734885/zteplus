@@ -511,6 +511,7 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 				d.MeshParent = meta.MeshParent
 				d.MeshParentMAC = meta.MeshParentMAC
 			}
+			d.BehindMesh = !staleWiredConflict && (meta.BehindMesh || meta.MeshParent != "" || meta.MeshParentMAC != "")
 			d.IsMeshNode = meta.IsMeshNode
 			d.MeshName = meta.MeshName
 			if meta.IPv6 != "" {

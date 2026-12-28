@@ -817,6 +817,28 @@ func TestSilentUpgradeSwitchParser(t *testing.T) {
 	if stOther.SilentUpgrade.RandomUpgrade != nil || !stOther.SilentUpgrade.AllLocked {
 		t.Fatalf("RandomUpgrade outside CloudServer must be ignored: %+v", stOther.SilentUpgrade)
 	}
+	if stOther.SilentUpgrade.ZlinkAutoUpgrade != nil {
+		t.Fatalf("absent ZlinkUpgradeCfg should keep ZlinkAutoUpgrade nil: %+v", stOther.SilentUpgrade)
+	}
+	if rawOther, err := json.Marshal(stOther.SilentUpgrade); err != nil || strings.Contains(string(rawOther), `"zlink_auto_upgrade"`) {
+		t.Fatalf("absent ZlinkAutoUpgrade must be omitted from JSON, got %s (err=%v)", rawOther, err)
+	}
+
+	for _, value := range []int{0, 1} {
+		sg.ReadZlinkAutoUpgrade = func(context.Context) (*int, error) { return &value, nil }
+		got := sg.Check(context.Background()).SilentUpgrade
+		if !got.Known || got.AutoUpgrade != 0 || got.AllLocked != (value == 0) || got.ZlinkAutoUpgrade == nil || *got.ZlinkAutoUpgrade != value {
+			t.Fatalf("Zlink=%d: %+v", value, got)
+		}
+		b, err := json.Marshal(got)
+		if err != nil || !strings.Contains(string(b), fmt.Sprintf(`"zlink_auto_upgrade":%d`, value)) {
+			t.Fatalf("Zlink=%d: %s, %v", value, b, err)
+		}
+	}
+	sg.ReadZlinkAutoUpgrade = func(context.Context) (*int, error) { return nil, context.DeadlineExceeded }
+	if got := sg.Check(context.Background()).SilentUpgrade; got.Known || got.AllLocked || got.Error == "" {
+		t.Fatalf("unreadable Zlink cannot imply all switches locked: %+v", got)
+	}
 }
 
 // ---- ipv6 ----

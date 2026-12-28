@@ -82,11 +82,11 @@ func TestWANProjectionAttributeBoundaries(t *testing.T) {
  <DM name="ConnStatus"
  val="up&amp;ready"/>
  </Row>`)
-	rows, err := parseWANRows(raw, "WANCPPP")
+	rows, err := parseProjectedCSPRows(raw, "WANCPPP")
 	if err != nil || len(rows) != 1 || !maps.Equal(rows[0].Fields, map[string]string{"ConnStatus": "up&ready"}) {
 		t.Fatal("ambiguous, nested or address field accepted")
 	}
-	if _, err := parseWANRows(raw, "Unregistered"); err == nil {
+	if _, err := parseProjectedCSPRows(raw, "Unregistered"); err == nil {
 		t.Fatal("missing policy must fail closed")
 	}
 }
@@ -110,5 +110,71 @@ func TestWANNoPartialOrRawErrors(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "omitted") || got.Rows != nil || got.RedactedFields != nil {
 			t.Fatal("unexpected WAN command or parse error disclosure")
 		}
+	}
+}
+
+func TestZlinkUpgradeProjection(t *testing.T) {
+	const table = "ZlinkUpgradeCfg"
+	const cmd = "sendcmd 1 DB p " + table
+	c := newFakeCSP()
+	caps := Capabilities{HasSendcmd: true, CSPTables: map[string]bool{table: false}}
+	e := NewEngine(Options{ConfigDir: t.TempDir(), FS: newMemFS(), Cmd: c, Capabilities: &caps})
+	defer e.Close()
+	if v, err := e.ReadZlinkAutoUpgrade(t.Context()); v != nil || err != nil || len(c.calls) != 0 {
+		t.Fatalf("no Zlink lookup expected on older firmware: %v %v %v", v, err, c.calls)
+	}
+	delete(caps.CSPTables, table)
+	if v, err := e.ReadZlinkAutoUpgrade(t.Context()); v != nil || err != nil || len(c.calls) != 0 {
+		t.Fatal("an unknown table inventory must not break legacy firmware")
+	}
+	caps.CSPTables[table] = true
+	const head = `<Tbl name="ZlinkUpgradeCfg"><Row No="0">`
+	const tail = `<DM name="FutureField" val="omitted"/></Row></Tbl>`
+	const enabled = `<DM name="AutoUpgrade" val="1"/>`
+	for _, want := range []int{0, 1} {
+		c.static[cmd] = fmt.Sprintf(`%s<DM name="AutoUpgrade" val="%d"/>%s`, head, want, tail)
+		v, err := e.ReadZlinkAutoUpgrade(t.Context())
+		if err != nil || v == nil || *v != want {
+			t.Fatalf("flag=%v, err=%v", v, err)
+		}
+		report, err := e.InspectCSP(t.Context(), table)
+		if err != nil || len(report.Rows) != 1 || len(report.RedactedFields) != 0 || !maps.Equal(report.Rows[0].Fields, map[string]string{"AutoUpgrade": fmt.Sprint(want)}) {
+			t.Fatalf("unexpected field projection: %+v %v", report, err)
+		}
+	}
+	for _, raw := range []string{head + tail, head + enabled + enabled + tail,
+		strings.Replace(head, "0", "1", 1) + enabled + tail,
+		strings.Replace(head, table, "CloudServer", 1) + enabled + tail,
+		head + `<DM name="AutoUpgrade" val="omitted"/>` + tail,
+		head + enabled} {
+		c.static[cmd] = raw
+		if v, err := e.ReadZlinkAutoUpgrade(t.Context()); v != nil || err == nil || strings.Contains(err.Error(), "omitted") {
+			t.Fatalf("invalid Zlink output: flag=%v err=%v", v, err)
+		}
+	}
+}
+
+func TestZlinkMissingInventoryOnSR7420(t *testing.T) {
+	fs, c := newMemFS(), newFakeCSP()
+	e := NewEngine(Options{ConfigDir: t.TempDir(), FS: fs, Cmd: c, Capabilities: &Capabilities{HasSendcmd: true}})
+	defer e.Close()
+	e.hw.BoardType = "SR7420"
+	const path = "/proc/zte/verinfo/softVersion"
+	if err := fs.WriteFile(path, []byte("V1.0.0.2B4.8000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := e.ReadZlinkAutoUpgrade(t.Context()); err != nil || v != nil || len(c.calls) > 0 {
+		t.Fatal("legacy firmware should not be probed")
+	}
+	if err := fs.WriteFile(path, []byte("V1.0.0.3B6.8000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.static["sendcmd 1 DB p ZlinkUpgradeCfg"] = `<Tbl name="ZlinkUpgradeCfg"><Row No="0"><DM name="AutoUpgrade" val="1"/></Row></Tbl>`
+	if v, err := e.ReadZlinkAutoUpgrade(t.Context()); err != nil || v == nil || *v != 1 {
+		t.Fatal("3B6 must still read the flag when DB all fails")
+	}
+	e.caps.CSPTables["CloudServer"] = true
+	if v, err := e.ReadZlinkAutoUpgrade(t.Context()); err == nil && (v == nil || *v != 1) {
+		t.Fatal("a partial catalog cannot confirm that 3B6 lacks Zlink")
 	}
 }

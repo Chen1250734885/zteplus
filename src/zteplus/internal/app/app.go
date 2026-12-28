@@ -546,6 +546,9 @@ func New(opts Options) (*App, error) {
 		}
 		a.stock = stocktune.NewEngine(stOpts)
 	}
+	if a.stock != nil {
+		a.sec.ReadZlinkAutoUpgrade = a.stock.ReadZlinkAutoUpgrade
+	}
 	if opts.StockWeb != nil {
 		a.stockWeb = opts.StockWeb
 	} else if a.plat == nil || a.plat.SupportsStockTuning() {
@@ -1389,12 +1392,18 @@ func (a *App) discoverDevices() []model.Device {
 }
 
 func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
+	// A single visible client can still share a Mesh backhaul. Resolve
+	// its attachment before attributing a physical switch port to it.
+	switchLinks := a.links.Switch != nil && a.mesh != nil
+	if switchLinks {
+		stewards.ApplyDeviceLinkMeta(devs, a.mesh.ClientLinks())
+	}
 	a.links.Sample(devs, commandRunner{})
 	// Refresh per-IP connection counts at discovery cadence. Only scan the
 	// full table between discoveries when an online client needs an estimate.
 	for _, d := range devs {
 		if d.Online && !d.Internal && (discovery || d.RateSource == "") {
-			if a.mesh != nil {
+			if a.mesh != nil && !switchLinks {
 				stewards.ApplyDeviceLinkMeta(devs, a.mesh.ClientLinks())
 			}
 			devs = a.mon.EstimateDevices(devs)

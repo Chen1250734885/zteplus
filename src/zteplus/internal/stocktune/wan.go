@@ -12,9 +12,10 @@ import (
 	"strings"
 )
 
-// Registration and projection share one policy. No WAN field is inherited from
+// Registration and projection share one policy. No field is inherited from
 // another table, including fields that happen to be harmless on that table.
-var wanCSPFields = map[string][]string{
+var projectedCSPFields = map[string][]string{
+	"ZlinkUpgradeCfg": {"AutoUpgrade"},
 	"WanDetectStatus": {
 		"Enable", "InternetStatus", "OnDetecting", "DetectMode", "DetectMethod",
 		"DetectV6", "SuccContinueDetectMode", "DetectFirstPtry", "DetectFailPtry",
@@ -33,7 +34,7 @@ var wanCSPFields = map[string][]string{
 // IsProjectedCSPTable reports whether the canonical table uses an explicit
 // field projection instead of retaining names of redacted fields.
 func IsProjectedCSPTable(table string) bool {
-	_, ok := wanCSPFields[table]
+	_, ok := projectedCSPFields[table]
 	return ok
 }
 
@@ -75,24 +76,29 @@ func addressLiteral(value string) bool {
 	return err == nil
 }
 
-func projectWANField(row *CSPRow, tag xml.StartElement, allowed []string) {
+func projectCSPField(row *CSPRow, tag xml.StartElement, table string) error {
 	name, ok := wanAttr(tag, "name")
-	if !ok || !slices.Contains(allowed, name) {
-		return
+	if !ok || !slices.Contains(projectedCSPFields[table], name) {
+		return nil
 	}
-	if value, ok := wanAttr(tag, "val"); ok && !addressLiteral(value) {
+	value, ok := wanAttr(tag, "val")
+	if table == "ZlinkUpgradeCfg" && (!ok || (value != "0" && value != "1") || row.Fields[name] != "") {
+		return errProjectedXML
+	}
+	if ok && !addressLiteral(value) {
 		row.Fields[name] = value
 	}
+	return nil
 }
 
-var errWANXML = errors.New("无法解析原厂 WAN 状态表")
+var errProjectedXML = errors.New("无法解析原厂状态表")
 
-// parseWANRows consumes just Tbl/Row/DM or bare Row fragments. Never build
+// parseProjectedCSPRows consumes just Tbl/Row/DM or bare Row fragments. Never build
 // a raw row, collect rejected names, or return XML/decoder errors to callers.
-func parseWANRows(raw []byte, table string) ([]CSPRow, error) {
-	fields := wanCSPFields[table]
+func parseProjectedCSPRows(raw []byte, table string) ([]CSPRow, error) {
+	fields := projectedCSPFields[table]
 	if len(fields) == 0 {
-		return nil, errWANXML
+		return nil, errProjectedXML
 	}
 	d := xml.NewDecoder(bytes.NewReader(raw))
 	var rows []CSPRow
@@ -100,34 +106,41 @@ func parseWANRows(raw []byte, table string) ([]CSPRow, error) {
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
+			if table == "ZlinkUpgradeCfg" && (len(rows) != 1 || rows[0].Fields["AutoUpgrade"] == "") {
+				return nil, errProjectedXML
+			}
 			return rows, nil
 		}
 		if err != nil {
-			return nil, errWANXML
+			return nil, errProjectedXML
 		}
 		switch tag := tok.(type) {
 		case xml.StartElement:
 			if tag.Name.Space != "" {
-				return nil, errWANXML
+				return nil, errProjectedXML
 			}
 			switch tag.Name.Local {
 			case "Tbl":
 				if inTable || inRow {
-					return nil, errWANXML
+					return nil, errProjectedXML
 				}
 				if name, ok := wanAttr(tag, "name"); !ok || name != table {
-					return nil, errWANXML
+					return nil, errProjectedXML
 				}
 				inTable = true
 			case "Row":
 				if inRow {
-					return nil, errWANXML
+					return nil, errProjectedXML
 				}
 				n := len(rows)
-				if s, ok := wanAttr(tag, "No"); ok {
+				s, ok := wanAttr(tag, "No")
+				if table == "ZlinkUpgradeCfg" && (!inTable || !ok || s != "0" || n != 0) {
+					return nil, errProjectedXML
+				}
+				if ok {
 					i, err := strconv.Atoi(s)
 					if err != nil || i < 0 {
-						return nil, errWANXML
+						return nil, errProjectedXML
 					}
 					n = i
 				}
@@ -135,10 +148,12 @@ func parseWANRows(raw []byte, table string) ([]CSPRow, error) {
 				inRow = true
 			default:
 				if inRow && tag.Name.Local == "DM" {
-					projectWANField(&rows[len(rows)-1], tag, fields)
+					if err := projectCSPField(&rows[len(rows)-1], tag, table); err != nil {
+						return nil, err
+					}
 				}
 				if d.Skip() != nil {
-					return nil, errWANXML
+					return nil, errProjectedXML
 				}
 			}
 		case xml.EndElement:
