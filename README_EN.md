@@ -6,31 +6,32 @@
 
 **Zero-flash enhancement for stock ZTE routers.**
 
-An open-source SSH toolbox, zero-flash router dashboard, hot-reloadable plugin market, and native AI (MCP) integration for stock ZTE routers — **installable directly from a phone (Android APK / unsigned iOS IPA) or desktop**, keeping stock Wi-Fi 7 & hardware offload intact and fully reversible.
+A **standalone cross-platform SSH toolbox** and a **zero-flash web dashboard** for stock ZTE routers — use either or both: unlock persistent key-based SSH with round-trip verified backups without installing any panel, or deploy the full dashboard **straight from your phone** with hot-reloadable plugins, encrypted DNS, and native AI (MCP) control while keeping stock Wi-Fi 7 and hardware offload intact.
 
-<sub>Phone-Only Setup · Standalone SSH Toolbox · Hot-Reload Plugins · Native AI (MCP)</sub>
+<sub>Standalone SSH Toolbox · Phone-Only Setup · Zero Telemetry &amp; Offline Ready · Hot-Reload Plugins · Native AI</sub>
 
 <p>
   <a href="https://github.com/MiohalationM/zteplus/actions/workflows/ci.yml"><img src="https://github.com/MiohalationM/zteplus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/MiohalationM/zteplus/releases"><img src="https://img.shields.io/github/v/release/MiohalationM/zteplus?label=release&color=0c8f6c" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Core-GPL--3.0-2563eb" alt="Core GPL-3.0" /></a>
-  <a href="#official-plugin-ecosystem"><img src="https://img.shields.io/badge/Plugins-MIT-10b981" alt="Official Plugins MIT" /></a>
+  <a href="#plugin-ecosystem"><img src="https://img.shields.io/badge/Plugins-MIT-10b981" alt="Official Plugins MIT" /></a>
   <img src="https://img.shields.io/badge/Go-Zero_Deps-00ADD8?logo=go&logoColor=white" alt="Go Pure Stdlib" />
-  <a href="https://afdian.com/a/miohalation"><img src="https://img.shields.io/badge/Sponsor-Afdian-946ce6" alt="Sponsor on Afdian" /></a>
+  <a href="docs/SPONSORS.md"><img src="https://img.shields.io/badge/Credits_%26_Sponsors-Support-946ce6" alt="Credits and Sponsors" /></a>
 </p>
 
 <p>
-  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://zteplus.org">Website & Docs</a> · <a href="https://zteplus.org/demo/">Live Demo</a> · <a href="#license-credits--disclaimer">Sponsor</a>
+  <a href="README.md">简体中文</a> · <b>English</b> · <a href="https://zteplus.org">Website &amp; Docs</a> · <a href="https://zteplus.org/demo/">Live Demo</a> · <a href="docs/SPONSORS.md">Credits &amp; Sponsors</a>
 </p>
 
 <p>
-  <a href="#why-zteplus">Highlights</a> ·
-  <a href="#ai--mcp">AI &amp; MCP</a> ·
-  <a href="#official-plugin-ecosystem">Plugins</a> ·
-  <a href="#screenshots">Screenshots</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#end-to-end-ai-workflow">AI Workflow</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#supported-models">Supported Models</a> ·
-  <a href="#restore--maintenance">Restore</a>
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#plugin-ecosystem">Plugins</a> ·
+  <a href="#supported-models">Models</a> ·
+  <a href="#restore--maintenance">Restore</a> ·
+  <a href="#credits--support">Credits</a>
 </p>
 
 <br />
@@ -46,174 +47,109 @@ An open-source SSH toolbox, zero-flash router dashboard, hot-reloadable plugin m
 
 ---
 
-## Why ZTEPlus
+## Highlights
 
-- **📱 Phone-Only Setup**: No PC or Ethernet cable needed. Connect an Android phone or iPhone (unsigned IPA for iOS 16+) to router Wi-Fi to cold-backup `config.bin`, unlock persistent SSH, and install the dashboard — the web console is also natively mobile-friendly.
-- **🧰 Standalone Cross-Platform Toolbox**: `ZTEPlus-Tool` works completely independently from the dashboard. Even without installing ZTEPlus, you can use it on phone or desktop to backup/verify `config.bin`, toggle Telnet, persist key-based SSH, disable silent firmware updates, and restore stock.
-- **🤖 Native AI (MCP & Skills)**: Ships 32 built-in MCP tools to manage the dashboard, diagnose issues, control stock `:80` admin settings (NAT, firewall, scheduled reboot, Mesh roam, DMZ, per-MAC QoS, Samba), and tune stock Wi-Fi or hardware offload directly with AI; installed plugins plug into router MCP automatically, and bundled AI Skills help build new plugins or adapt new ZTE models.
-- **⚡ Zero-Flash, Multi-Core Scheduling & Full Hardware Offload**: Never touches read-only stock firmware partitions. Stock Wi-Fi 7 drivers, FFE/NPU hardware offload, stock admin panel, and official app remain intact. Automatically lifts the stock launcher's CPU0-only affinity pin so the console, DNS engine, and plugins use all online cores (avoiding contention with CPU0 network IRQs). Caches and logs live strictly in RAM (`tmpfs`), with automatic direct fallback on faults.
-- **🧩 Hot-Reload Plugins, Shared Community Runtimes & USB Storage**: Install, configure, upload custom icons, start/stop, and uninstall `.rpkg` plugins without rebooting. `zteplus-box v2.5.0+` bundles all 9 official plugins plus an open Lua 5.1 sandbox & micro-tool runtime (also available standalone as `zteplus-runtime`), shrinking most official packages to **`9–30 KiB`** (Tailscale slim includes its core and weighs about **`3.65 MiB`**) and zero-compile community plugins to **`3–20 KiB`** (~82% less flash, ~60% less PSS RAM), with bidirectional USB storage migration and log archiving.
-- **🛡️ Ready-to-Use Home Network Suite**: Built-in encrypted DNS (DoT/DoH), local privacy/ad/tracker domain filtering, per-device QoS & game-console direct bypass, Wake-on-LAN, IPv6 suffix firewalling, and Home Assistant integration.
-
----
-
-## AI & MCP
-
-ZTEPlus ships a built-in LAN **MCP (Model Context Protocol)** server compatible with mainstream AI coding/chat clients, paired with practical AI guides in [`skills/`](skills/) for both daily management and extending the project:
-
-- **Dashboard Control & Diagnostics**: Query live throughput, connected clients, DNS latency, and filter hits or apply per-device policies in natural language. Read-only by default, with granular permission gates, pre-write snapshots, and one-click rollback.
-- **Stock `:80` Web Admin Bridge**: After verifying and storing the stock admin password in an isolated `0600` credential file (never written to `config.json` or backups), AI can read and safely preview/update 7 stock domains: NAT mode, firewall, scheduled reboot, EasyMesh roaming thresholds, DMZ, per-MAC bandwidth limits, and USB Samba toggle.
-- **Stock Router Low-Level Tuning**: After verifying a matching-firmware cold backup in `ZTEPlus-Tool` and passing explicit confirmation, AI can diagnose and tune stock Wi-Fi channels/txpower, hardware acceleration (FFE/NPU), DHCP leases, and port forwarding — with automatic rollback if unconfirmed.
-- **Plugin MCP Integration & AI-Assisted Porting**: Plugins declaring `expose_status: true` automatically expose sanitized read-only status/log summaries to the router's MCP server on install (never touching config or secrets). Pair with [`skills/zteplus-plugin-adapt/SKILL.md`](skills/zteplus-plugin-adapt/SKILL.md) to wrap existing static binaries or services into `.rpkg` packages.
-- **AI-Assisted New Router Adaptation**: Built on a 3-layer multi-device architecture (MTK + Qualcomm). Share sanitized hardware probe output and follow [`skills/zteplus-device-adapt/SKILL.md`](skills/zteplus-device-adapt/SKILL.md) + [`AGENTS.md`](AGENTS.md) so AI agents can help draft isolated `DeviceProfile` PRs — including international carrier/retail `ZXHN` models.
+- **🧰 Standalone 5-Platform SSH Toolbox (`ZTEPlus-Tool`)**: Works completely independently from the web dashboard on Windows, macOS, Linux, Android, and iOS. Auto-detects supported ZTE models over Wi-Fi, enforces a round-trip verified `config.bin` cold backup before writing, persists key-based Dropbear SSH, closes plaintext Telnet, disables silent stock OTA, and restores stock in one click.
+- **📱 Phone-Only Setup & App Installation**: No PC or Ethernet cable required. Connect an Android phone (APK) or iPhone (unsigned iOS 16+ IPA) to router Wi-Fi to backup, unlock SSH, and install the console — then manage the router and one-click install signed plugins straight from your mobile browser.
+- **⚡ Zero-Flash, Multi-Core Scheduling & Full Hardware Offload**: Never touches read-only stock firmware partitions. Stock Wi-Fi 7 drivers, FFE/NPU hardware offload, and stock admin UI stay intact; automatically clears the stock launcher's CPU0 affinity pin, keeps logs/caches in RAM (`tmpfs`), and falls back to direct forwarding on faults.
+- **🔒 LAN-First, Zero Telemetry & No Central Server**: No account registration, no analytics/tracking, and zero external web fonts/scripts — works completely offline on a pure LAN and **supports offline package updates and local plugin sideloading**. The router core uses pure Go stdlib with zero third-party dependencies for easy auditing.
+- **🧩 Hot-Reload Plugin Ecosystem & USB Storage**: Install, configure, customize icons, start/stop, and uninstall `.rpkg` apps without rebooting. With the shared official runtimes (`zteplus-box` / `zteplus-runtime`), most official lightweight packages are only **`9–30 KiB`** (Tailscale slim includes its core and weighs about **`3.65 MiB`**), plus bidirectional USB storage migration.
+- **🛡️ Ready-to-Use Home Network Suite**: Built-in encrypted DNS (DoT/DoH), local domain filtering, per-device QoS, game-console direct bypass, Wake-on-LAN, and IPv6 firewalling.
 
 ---
 
-## Official Plugin Ecosystem
+## End-to-End AI Workflow
 
-All 9 official plugins and 2 official common runtimes are open-sourced in standalone repositories under the **MIT License** (easy to audit, fork, or learn from). Install with one click from **Plugins → Explore Market** or the **Remote Access** tab in the console, or sideload local `.rpkg` packages with custom icons:
+Ships a built-in LAN **MCP (Model Context Protocol)** server alongside dedicated AI Skills covering the entire lifecycle — from **adding new routers** to **writing plugins** and **daily operations**:
 
-| Plugin | Description | Lightweight Size | Hardware Verified |
-| :--- | :--- | :---: | :--- |
-| [**Official & Community Runtime `zteplus-box`**](https://github.com/MiohalationM/zteplus-plugin-box) | 9-in-1 official runtime + open Lua 5.1 sandbox & `httpd`/`fetch`/`json`/`kv`/`notify` tools; install once and share across official & community plugins (~82% less flash, ~60% less PSS RAM) | `~3.18 MiB`<br /><sub>install once · shared</sub> | ✅ BE5100 |
-| [**Standalone Community Runtime `zteplus-runtime`**](https://github.com/MiohalationM/zteplus-plugin-runtime) | Minimal standalone runtime containing only the sandboxed Lua 5.1 engine & 5 micro-tools (100% API-compatible with `zteplus-box v2.5.0+`, zero whitelist required) | `~2.27 MiB`<br /><sub>community runtime</sub> | 🧪 Offline / CI verified |
-| [**`lan-speed`**](https://github.com/MiohalationM/zteplus-plugin-lan-speed) | Browser-based LAN Wi-Fi throughput, latency/jitter benchmark & room comparison | **`~15 KiB`** | ✅ BE5100 |
-| [**`ddns`**](https://github.com/MiohalationM/zteplus-plugin-ddns) | Multi-provider DDNS with IPv6 dynamic prefix composition & instant reconnect sync | **`~15 KiB`** | ✅ BE5100 |
-| [**`wireguard`**](https://github.com/MiohalationM/zteplus-plugin-wireguard) | Userspace WireGuard home-VPN server with phone QR codes, keeping FFE intact | **`~30 KiB`** | ✅ BE5100 |
-| [**`tailscale`**](https://github.com/MiohalationM/zteplus-plugin-tailscale) | Zero-public-IP mesh VPN & subnet router with slim core dispatch | **`~3.65 MiB`**<br /><sub>slim core included</sub> | ✅ Slim BE5100<br />🧪 Full pending |
-| [**`home-dns`**](https://github.com/MiohalationM/zteplus-plugin-home-dns) | Custom LAN hostnames for NAS/homelab, wildcard split-DNS & family protection | **`~15 KiB`** | ✅ BE5100 |
-| [**`net-capture`**](https://github.com/MiohalationM/zteplus-plugin-net-capture) | Pure-Go `AF_PACKET` + BPF whole-LAN capture, per-device domain insights & PCAP export | **`~9 KiB`** | ✅ BE5100 running |
-| [**`smart-qos`**](https://github.com/MiohalationM/zteplus-plugin-smart-qos) | Pure-Go HTB + kernel `fq_codel` upload SQM, game/ACK priority & per-device rate limits | **`~12 KiB`** | 🧪 Offline verified |
-| [**`ssh-tunnel`**](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel) | Agentless SSH reverse tunnel gateway with 3-step setup wizard, single-port wildcard ingress, optional TOTP 2FA, timed auto-close & post-reboot auto port-rebind | **`~20 KiB`** | ✅ BE5100 |
-| [**`mcast-relay`**](https://github.com/MiohalationM/zteplus-plugin-mcast-relay) | UDP/RTP multicast-to-HTTP/UDP unicast relay for IPTV with M3U import, stream probe, shared source & Devices-page push action | **`~14 KiB`** | 🧪 Offline / CI verified |
-
-> <sub>Note: Sizes above show the lightweight incremental download when paired with the official common runtime (`tailscale` includes its slim core). Full standalone packages remain available on each plugin's GitHub Releases as an optional fallback.</sub>
-
-**Low-barrier plugin development (RPKG v1.2 · AI-assisted workflows warmly welcomed):**
-
-- **Zero-compile 3–20 KiB community plugins (no whitelist needed)**: Declare `requires_pkg` on [`zteplus-box (>= 2.5.0)`](https://github.com/MiohalationM/zteplus-plugin-box) or [`zteplus-runtime`](https://github.com/MiohalationM/zteplus-plugin-runtime) to run sandboxed Lua 5.1 services (`zte.http`/`kv`/`fs`/`host`/`timer`/`crypto`) or shell/HTML micro-tools (`httpd`/`fetch`/`json`/`kv`/`notify`) inside isolated per-plugin processes & cgroups — see [`plugins/lua-starter/`](plugins/lua-starter/README.md) (`2.7 KiB` packaged).
-- **No firmware SDK & zero-router local dev**: Also supports static Go / C / Rust binaries and static pages (`kind: "page"`). Auth, reverse proxy, theme sync, dynamic ports, host capability bridge (`RPKG_HOST_API`), bidirectional USB migration, and AI MCP exposure are handled by the host; use `rpkg init` and `rpkg dev` locally without a router.
-- **Ready for AI coding agents**: Feed [`skills/zteplus-plugin-adapt/SKILL.md`](skills/zteplus-plugin-adapt/SKILL.md), the starter templates ([`lua-starter`](plugins/lua-starter/README.md) / [`ui-starter`](plugins/ui-starter/README.md) / [`home-note`](plugins/home-note/README.md)), and any MIT official plugin above to your AI agent to build and verify `.rpkg` packages offline.
-- **Self-hosted distribution**: Publish `.rpkg` releases in your own GitHub repo and users can install/update straight from the Plugin Market — no central approval needed. Share what you build in [Discussions](https://github.com/MiohalationM/zteplus/discussions)!
-
----
-
-## Screenshots
-
-### Mobile Experience (Install + Daily Management Without a PC)
-
-<table>
-  <tr>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/mobile-overview.png"><img src="docs/assets/mobile-overview.png" alt="Mobile Network Overview" width="100%" /></a>
-      <br /><b>Overview</b>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/mobile-devices.png"><img src="docs/assets/mobile-devices.png" alt="Mobile Device Control" width="100%" /></a>
-      <br /><b>Devices</b>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/mobile-dns.png"><img src="docs/assets/mobile-dns.png" alt="Mobile Encrypted DNS and Filtering" width="100%" /></a>
-      <br /><b>Encrypted DNS &amp; Filter</b>
-    </td>
-  </tr>
-</table>
-
-### Standalone Cross-Platform Toolbox (Backup / SSH Without Installing the Console)
-
-<table>
-  <tr>
-    <td width="75%" align="center" valign="top">
-      <a href="docs/assets/toolbox-desktop.png"><img src="docs/assets/toolbox-desktop.png" alt="ZTEPlus-Tool Desktop" width="100%" /></a>
-      <br /><b>Desktop</b>
-    </td>
-    <td width="25%" align="center" valign="top">
-      <a href="docs/assets/toolbox-mobile.png"><img src="docs/assets/toolbox-mobile.png" alt="ZTEPlus-Tool Mobile (Android / iOS)" width="100%" /></a>
-      <br /><b>Mobile (Android / iOS)</b>
-    </td>
-  </tr>
-</table>
-
-### Plugin Ecosystem & AI (MCP) Center
-
-<table>
-  <tr>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/plugins-light.png"><img src="docs/assets/plugins-light.png" alt="Plugin Center" width="100%" /></a>
-      <br /><b>Plugin Center</b>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/plugin-market-light.png"><img src="docs/assets/plugin-market-light.png" alt="Plugin Market" width="100%" /></a>
-      <br /><b>Explore Market</b>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <a href="docs/assets/ai-mcp-light.png"><img src="docs/assets/ai-mcp-light.png" alt="AI and MCP Center" width="100%" /></a>
-      <br /><b>AI &amp; MCP Center</b>
-    </td>
-  </tr>
-</table>
+| Stage | What AI Can Do for You | Guides & Contracts |
+| :--- | :--- | :--- |
+| **1. Adapt New Routers** | Share sanitized hardware probe output so AI agents can draft isolated `DeviceProfile` PRs across our 3-layer multi-device architecture (including international `ZXHN` models) | [`Device Adapt Skill`](skills/zteplus-device-adapt/SKILL.md) · [`AGENTS.md`](AGENTS.md) |
+| **2. Build New Plugins** | Feed the plugin Skill and MIT starter templates to AI to generate zero-compile Lua 5.1 (`3–20 KiB`) or static binary `.rpkg` apps with router-free local dev (`rpkg dev`) | [`Plugin Adapt Skill`](skills/zteplus-plugin-adapt/SKILL.md) · [`Templates`](plugins/README.md) |
+| **3. Daily MCP Control & Tuning** | 32 built-in LAN MCP tools for diagnostics, stock `:80` admin control, and backup-verified Wi-Fi/hardware tuning; installed plugins plug in automatically with pre-write snapshots & rollback | [`Router Ops Skill`](skills/zteplus-router/SKILL.md) · [`API & MCP Contract`](docs/design/API-CONTRACT.md) |
 
 ---
 
 ## Quick Start
 
-Takes **3–5 minutes** while keeping your existing WAN/PPPoE and Wi-Fi settings. You only need your router's stock admin password:
+Takes **3–5 minutes** while preserving existing WAN/PPPoE and Wi-Fi settings. You only need your router's stock admin password:
 
-1. **Download `ZTEPlus-Tool`**: Grab the Android APK, unsigned iOS IPA (iOS 16+, self-signing required), or desktop build (Windows / macOS / Linux) from [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) (or [`zteplus.org`](https://zteplus.org)).
-2. **Connect to Router Wi-Fi**: Launch `ZTEPlus-Tool`, enter the router IP (default `192.168.5.1`) and stock admin password. It automatically identifies the hardware profile and exports a round-trip verified cold backup of `config.bin`.
-3. **Choose your mode**:
-   - **One-Click Full Suite**: Cold backup → persist key-based Dropbear SSH & close plaintext Telnet → disable silent stock OTA → launch web console at **`http://192.168.5.1:9099`**.
-   - **SSH-Only Mode**: Skip the web console and only use the toolbox for `config.bin` backup, persistent SSH, and OTA guard.
+1. **Download `ZTEPlus-Tool`**: Grab the Android APK, unsigned iOS IPA (iOS 16+), or desktop build (Windows / macOS / Linux) from [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) or [`zteplus.org`](https://zteplus.org).
+2. **Connect to Router Wi-Fi**: Launch `ZTEPlus-Tool`, enter the router IP (default `192.168.5.1`) and stock admin password. It automatically identifies the device profile and saves a round-trip verified `config.bin` cold backup.
+3. **Choose Your Mode**:
+   - **SSH-Only Mode (Toolbox Only)**: Skip the web console and only use `ZTEPlus-Tool` for cold backup, persistent key-based SSH, closing plaintext Telnet, and OTA protection.
+   - **One-Click Full Suite**: Persist SSH and launch the web console at **`http://192.168.5.1:9099`**.
+
+---
+
+## Screenshots
+
+Want to explore the interface first? Try the [**interactive live demo at `zteplus.org/demo/`**](https://zteplus.org/demo/).
+
+<table>
+  <tr>
+    <td width="25%" align="center" valign="top">
+      <a href="docs/assets/toolbox-mobile.png"><img src="docs/assets/toolbox-mobile.png" alt="ZTEPlus-Tool Mobile" width="100%" /></a>
+      <br /><sub><b>Mobile Toolbox</b></sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <a href="docs/assets/mobile-overview.png"><img src="docs/assets/mobile-overview.png" alt="Mobile Overview" width="100%" /></a>
+      <br /><sub><b>Mobile Overview</b></sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <a href="docs/assets/mobile-devices.png"><img src="docs/assets/mobile-devices.png" alt="Mobile Devices" width="100%" /></a>
+      <br /><sub><b>Device Control</b></sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <a href="docs/assets/mobile-dns.png"><img src="docs/assets/mobile-dns.png" alt="Mobile DNS and Filtering" width="100%" /></a>
+      <br /><sub><b>Encrypted DNS &amp; Filter</b></sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="33.3%" align="center" valign="top">
+      <a href="docs/assets/toolbox-desktop.png"><img src="docs/assets/toolbox-desktop.png" alt="ZTEPlus-Tool Desktop" width="100%" /></a>
+      <br /><sub><b>Standalone Desktop Toolbox</b></sub>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <a href="docs/assets/plugin-market-light.png"><img src="docs/assets/plugin-market-light.png" alt="Plugin Market" width="100%" /></a>
+      <br /><sub><b>Explore Market</b></sub>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <a href="docs/assets/ai-mcp-light.png"><img src="docs/assets/ai-mcp-light.png" alt="AI and MCP Center" width="100%" /></a>
+      <br /><sub><b>AI &amp; MCP Center</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Plugin Ecosystem
+
+All 9 official plugins and 2 shared community runtimes ([`zteplus-box`](https://github.com/MiohalationM/zteplus-plugin-box), [`zteplus-runtime`](https://github.com/MiohalationM/zteplus-plugin-runtime)) are open-sourced in standalone repositories under the **MIT License**. Install with one click from the built-in Plugin Market or sideload local `.rpkg` files offline:
+
+- **Official Apps**: [`lan-speed`](https://github.com/MiohalationM/zteplus-plugin-lan-speed) · [`ddns`](https://github.com/MiohalationM/zteplus-plugin-ddns) · [`wireguard`](https://github.com/MiohalationM/zteplus-plugin-wireguard) · [`tailscale`](https://github.com/MiohalationM/zteplus-plugin-tailscale) · [`home-dns`](https://github.com/MiohalationM/zteplus-plugin-home-dns) · [`net-capture`](https://github.com/MiohalationM/zteplus-plugin-net-capture) · [`smart-qos`](https://github.com/MiohalationM/zteplus-plugin-smart-qos) · [`ssh-tunnel`](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel) · [`mcast-relay`](https://github.com/MiohalationM/zteplus-plugin-mcast-relay)
+- **Full Catalogue & Plugin Development**: See [`plugins/README.md`](plugins/README.md) for package sizes, zero-compile Lua 5.1 / Go templates, and self-hosted GitHub Release publishing (no central approval required).
 
 ---
 
 ## Supported Models
 
-See [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) and [`docs/devices/README.md`](docs/devices/README.md) for detailed hardware profiles and `/Plugin` flash headroom:
+Covers mainstream ZTE **Wentian (问天), Xuntian (巡天), and Xingyun (星云)** router series across Full / Compact, 256 MiB Lite (Beta), and Toolbox-only tiers — `ZTEPlus-Tool` detects board IDs and capabilities automatically:
 
-| Model | Board ID | Min Firmware | Toolbox (Backup / SSH) | Web Console |
-| :--- | :--- | :--- | :---: | :---: |
-| **[ZTE BE7200 Max](docs/devices/SR7420.md)** | `SR7420` | `V1.0.0.2B4.8000` | Backup and SSH tested | Full install and restart tested, uninstall pending |
-| **ZTE BE7200 Pro+** | `SR7410` | `V1.0.0.7B4.8000+` | ✅ Verified | ✅ Full |
-| **ZTE BE6800 Pro+** | `SR7310` | `V1.0.0.4B8.8000+` | ✅ Verified | ✅ Full |
-| **[ZTE Xingyun MAX (Wired 5×2.5G)](docs/devices/SR1010.md)** | `SR1010` | `V1.0.0.2B7.8000+` | ✅ Verified | ✅ Full |
-| **ZTE BE5100 Pro+** | `SR7110` | `V1.0.0.4B8.8000+` | ✅ Verified | ✅ Full |
-| **ZTE BE5100** | `SR7100` | `V1.0.0.4B8.8000+` | ✅ Verified | ✅ Full |
-| **ZTE BE3600 Pro** | `SR7011` | `V1.0.0.2B4.8000+` | ✅ Verified | ✅ Compact |
-| **[ZTE AX3000 Pro+](docs/devices/SR6110.md)** | `SR6110` | `V1.0.0.5B7.8000+` | ✅ Verified | 🧪 Lite ARM64 (Beta) |
-| **[ZTE AX5400 Pro+](docs/devices/SR6211.md)** | `SR6211` | `V1.0.0.7B6.8000+` | ✅ Verified | 🧪 Lite ARM64 (Beta) |
-| **ZTE AX3000** | `E2631` | `V1.0.0.7B6.8000+` | ✅ Verified | 🧪 Lite (Beta) |
-| **[ZTE AX1500 Youth](docs/devices/SR6001T.md)** | `SR6001T` | `V1.0.0.4B3.8000+` | ✅ Backup & Telnet (No SSH) | ❌ Toolbox Only |
-| **[ZTE AX3000T](docs/devices/E2631T.md)** | `E2631T` | `V1.0.0.8B6.8000+` | ✅ Backup & Telnet (No SSH) | ❌ Toolbox Only |
-| **Other ZTE / ZXHN Models** | Retail & Carrier `ZXHN` | — | 🤝 PRs Welcome | 🤝 AI-Assisted |
-
-> <sub>**ZTE BE3600 Pro (`SR7011`) note**: Uses stock `uuplugind` autostart (routed mode only; not supported in AP/bridge mode). If stock NetEase UU Accelerator is installed on `/Plugin/uuplugin`, `ZTEPlus-Tool` protects it read-only by default and provides an opt-in **Beta safe backup + chain-load coexistence** toggle (original stock UU files are automatically restored on full restore). See [`docs/devices/SR7011.md`](docs/devices/SR7011.md).</sub>
->
-> <sub>Own another ZTE / `ZXHN` router (domestic or international ISP model)? Open a [Device Adaptation Request](https://github.com/MiohalationM/zteplus/issues/new?template=device_adaptation.yml) or follow [`AGENTS.md`](AGENTS.md) & [`docs/DEVICE-ADAPTATION.md`](docs/DEVICE-ADAPTATION.md) to submit a sanitized adaptation PR.</sub>
-
-<details>
-<summary><b>Runtime Optimization &amp; Real-Hardware Benchmarks (Multi-Core / DNS QPS / 256 MiB Footprint)</b></summary>
-
-<br />
-
-ZTE's stock plugin launcher pins child processes to CPU0 — the same core handling Wi-Fi/NIC interrupts. Both full ZTEPlus and Lite automatically clear the inherited CPU0 affinity mask at startup so the console, DNS engine, and `.rpkg` plugins schedule across all online cores — **with zero overclocking and zero changes to stock IRQs or FFE/NPU offload**:
-
-- **Lifting the CPU0 launcher pin**: On `SR7310` (BE6800 Pro+), local 4-stream wired TCP slow-path throughput measured **`541.8 Mbps`** pinned to CPU0 vs. **`728.4 Mbps`** on idle CPU1. On `E2631` (AX3000 Lite) loaded with 35k filter rules, DNS throughput moved from **`1,893.6 QPS`** (single-core phase) to **`3,923.0 QPS`** (dual-core scheduling phase).
-- **Zero-pointer DNS & filter engine**: On `SR7110` (BE5100 Pro+) at 32-way wired concurrency, local filter hits reached **`7,369.3 QPS`** and upstream resolution **`3,256.8 QPS`**.
-- **256 MiB compact-tier headroom**: On `SR7011` (BE3600 Pro, compact profile), 8-way DNS measured **`1,154.7 QPS`** (P99 **`11.15 ms`**) while leaving **`60.5–72.5 MiB`** RAM available.
-
-<sub>Figures reflect historical hardware baseline runs (measuring router-local DNS/slow-path compute rather than stock FFE hardware-offloaded WAN throughput). Full methodology and re-test criteria live in [`docs/design/DEVICE-VALIDATION.md`](docs/design/DEVICE-VALIDATION.md).</sub>
-
-</details>
+- Full model list, minimum firmware requirements & hardware notes → [**Compatibility Matrix**](docs/COMPATIBILITY.md) · [**Hardware Profiles**](docs/devices/README.md) (benchmarks in [`DEVICE-VALIDATION.md`](docs/design/DEVICE-VALIDATION.md))
+- Own another retail or carrier `ZXHN` ZTE router? → Open a [**Device Adaptation Request**](https://github.com/MiohalationM/zteplus/issues/new?template=device_adaptation.yml) or submit a sanitized PR using [`AGENTS.md`](AGENTS.md) & [`docs/DEVICE-ADAPTATION.md`](docs/DEVICE-ADAPTATION.md)
 
 ---
 
 ## Restore & Maintenance
 
 - **Forgot console password**: Click **Reset Console Password** inside `ZTEPlus-Tool`.
-- **Upgrade ZTEPlus & Config Recipes**: Run a **one-click online update** inside **System & Maintenance** (via official acceleration `dl.zteplus.org`, with live progress, cancel support, and a built-in changelog viewer), drag-and-drop a signed local `.xz` package, or perform an in-place config-preserving upgrade via `ZTEPlus-Tool`. `.zteplus` backups also include secret-free plugin configuration recipes so you can restore plugin configs on demand after migrating or resetting (zero auto-download).
+- **Online or Offline Upgrade & Config Recipes**: Use one-click online updates in **System & Maintenance**, **drag-and-drop a signed `.xz` package for offline upgrades**, or upgrade in-place via `ZTEPlus-Tool`. `.zteplus` backups include secret-free plugin configuration recipes for on-demand restore after migrating or resetting.
 - **Upgrade stock ZTE firmware**: Run **Standard Uninstall (Keep SSH)** first → upgrade in stock admin UI → save a fresh `config.bin` backup → reinstall ZTEPlus.
-- **Multiple ZTE routers & EasyMesh**: For standard EasyMesh setups, **installing on the primary router alone covers the whole home**. Power users can also run ZTEPlus on a secondary router as an extra ARM64 plugin host by installing before Mesh pairing and turning off AdBlock + custom DNS upstreams on the secondary node (auto-switches to stock DNS passthrough with zero conflict; note `BE3600 Pro` stock `uuplugind` skips autostart in AP/bridge/Slave mode).
+- **Multiple ZTE routers & EasyMesh**: Installing on the primary router covers the whole home; secondary routers can also run as extra ARM64 plugin hosts with AdBlock and custom DNS upstreams disabled (zero conflict).
 - **Two-tier rollback**: Choose **Standard Uninstall** (keeps SSH, instant return to stock forwarding) or **Full Factory Restore** (removes SSH while preserving WAN & Wi-Fi settings).
 
 <details>
@@ -241,19 +177,18 @@ REQUIRE_RPKG_INTEROP=1 python3 -m unittest discover -s tools -v
 Core architecture invariants enforced by CI:
 - `src/zteplus/go.mod` has **strictly zero third-party `require` dependencies** (Go stdlib only).
 - Web bundle stays **≤ 250 KiB total gzip** and **≤ 100 KiB per JS chunk** with zero external fonts/CDNs.
-- Every write to router `/Plugin` enforces a strict **≥ 2.5 MiB free-space floor**.
+- Every write to router `/Plugin` or `/status` enforces a strict **≥ 2.5 MiB free-space floor**.
 
 </details>
 
 ---
 
-## License, Credits & Disclaimer
+## Credits & Support
 
-- **License**: Core repository is licensed under **GNU GPL v3.0** ([`LICENSE`](LICENSE)); all 9 standalone official plugin repositories and 2 official common runtimes (`zteplus-plugin-box`, `zteplus-plugin-runtime`) are licensed under the **MIT License**.
-- **Community**: Open-source sharing and feedback on [`GitHub Discussions`](https://github.com/MiohalationM/zteplus/discussions), [`LINUX DO`](https://linux.do), and [QQ Group `1020223454`](https://qm.qq.com/q/lRM06u19rW) (Chinese user community).
-- **Support**: ZTEPlus and all official plugins are free and open-source with no paywalls. If it helped you, voluntary support via [**Afdian (Miohalation)**](https://afdian.com/a/miohalation) or the WeChat reward QR below helps keep ongoing maintenance and updates going.
+Heartfelt thanks to every [**code contributor**](https://github.com/MiohalationM/zteplus/graphs/contributors), **open-source plugin developer**, **community member who suggested features, reported bugs, or tested hardware**, upstream open-source projects, and every **voluntary sponsor** — view the full [**Credits & Sponsors List**](docs/SPONSORS.md).
 
-<a href="https://afdian.com/a/miohalation"><img src="docs/assets/sponsor-wechat.png" width="200" alt="WeChat Reward QR (Miohalation)" /></a>
+Maintained independently in spare time with zero paywalls. If ZTEPlus saved you hours of tinkering, voluntary support via [**Afdian**](https://afdian.com/a/miohalation) or the WeChat reward QR below helps cover ongoing maintenance and development tooling costs (add a nickname note to be credited as requested; unnoted real names are masked to only the last character — see [**rules & list**](docs/SPONSORS.md)).
 
-- **Credits**: Built with [`Dropbear`](https://github.com/mkj/dropbear), [`musl libc`](https://musl.libc.org/), [`Preact`](https://github.com/preactjs/preact), [`Vite`](https://github.com/vitejs/vite), [`mkst/zte-config-utility`](https://github.com/mkst/zte-config-utility), [`gopher-lua`](https://github.com/yuin/gopher-lua), all [**code contributors**](https://github.com/MiohalationM/zteplus/graphs/contributors) ([`@WSJAAS`](https://github.com/WSJAAS), [`@kongjue`](https://github.com/kongjue), [`@conversun`](https://github.com/conversun), [`@chasedream1129`](https://github.com/chasedream1129), [`@Hiyajomaho-num9`](https://github.com/Hiyajomaho-num9), [`@hkslover`](https://github.com/hkslover), [`@wang13434`](https://github.com/wang13434)), and everyone in the community who reported issues, suggested features, and tested devices (full notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
-- **Disclaimer**: Independent community project — not affiliated with or endorsed by ZTE Corporation. Provided **"AS IS"** under GPL-3.0 without warranty of any kind. Intended strictly for user-owned retail devices on your own LAN using your stock administrator password, with no unauthenticated exploits, stock firmware images, or closed-source forwarding cores. Always create and verify a `config.bin` cold backup and note your WAN/Wi-Fi settings before making changes; all usage and device-adaptation testing is at your own discretion and risk, and the authors and contributors assume no liability for any device, data, or connectivity issues.
+<a href="docs/SPONSORS.md"><img src="docs/assets/sponsor-wechat.png" height="160" alt="WeChat Reward QR (Miohalation)" /></a>
+
+<sub>Core is licensed under <a href="LICENSE">GNU GPL v3.0</a>; official plugins and shared runtimes are licensed under MIT (full notices in <a href="THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>). Join <a href="https://github.com/MiohalationM/zteplus/discussions">GitHub Discussions</a>, <a href="https://linux.do">LINUX DO</a>, or QQ Group <code>1020223454</code>. Independent community project not affiliated with ZTE Corporation; provided "AS IS" strictly for user-owned devices on your own LAN with your stock admin password — always back up <code>config.bin</code> first and read the <a href="docs/DISCLAIMER.md">Disclaimer</a>.</sub>

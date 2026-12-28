@@ -49,6 +49,7 @@ const groups: DocGroup[] = [
       { file: 'docs/DISCLAIMER.md', title: '免责声明', summary: '非官方开源按现状声明、合规范围与操作风险自担' },
       { file: 'docs/REPORT.md', title: '提问与问题反馈', summary: '提问前自检、群内 #标签 一键复制模板与脱敏诊断包导出' },
       { file: 'docs/ADAPT-REQUEST.md', title: '新机型适配申请', summary: '适配可能结果、真机实测后果与风险、专项免责及申请模板' },
+      { file: 'docs/SPONSORS.md', title: '致谢与赞赏名单', summary: '代码贡献者、插件作者、社区测试者与赞赏名单（含署名打码规则）' },
     ],
   },
   {
@@ -680,6 +681,7 @@ export function buildDocs(search: SearchItem[], write: (path: string, html: stri
         <a href="/docs/faq/">常见问题</a>
         <a href="/docs/report/">问题反馈</a>
         <a href="/docs/disclaimer/">免责声明</a>
+        <a href="/docs/sponsors/">致谢与赞赏</a>
         <button type="button" class="footer-link" data-open="qq-group">QQ 交流群 ${qqGroupNumber}</button>
         <button type="button" class="footer-link" data-open="sponsor">赞赏支持</button>
         <a href="${github}/blob/main/LICENSE">GPL-3.0</a>
