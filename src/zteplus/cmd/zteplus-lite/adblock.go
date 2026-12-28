@@ -158,7 +158,7 @@ func (a *Adblock) RecordBlocked(domain, qtype, client, reason string) {
 		QType:  qtype,
 		Client: client,
 		Reason: reason,
-		Time:   time.Now().Format("15:04:05"),
+		Time:   time.Now().Format(time.RFC3339),
 	}
 	a.logMu.Lock()
 	a.ring[a.ringIdx] = entry

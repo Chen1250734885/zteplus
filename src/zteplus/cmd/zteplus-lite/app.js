@@ -1,23 +1,25 @@
 (function(){"use strict";
 const $=i=>document.getElementById(i),E=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e},B=(x,f,c)=>{const b=E("button",x,c);b.type="button";b.onclick=f;return b},em=(tb,n,x)=>{const r=E("tr"),d=E("td",x,"mt");d.colSpan=n;r.append(d);tb.append(r)};
-let S={h:{},sd:[],bm:[],pm:[],u:{},ps:false,ed:false,sdDirty:false,hDirty:false},tm=null;
-const msg=(m,er)=>{const t=$("ts");t.textContent=m;t.classList.toggle("er",!!er);t.classList.add("on");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("on"),2600)};
+let S={h:{},sd:[],bm:[],pm:[],u:{},d:null,si:null,le:"",ps:false,ed:false,sdDirty:false,hDirty:false},tm=null;
+const msg=(m,er)=>{if(er&&m)S.le=String(m);const t=$("ts");t.textContent=m;t.classList.toggle("er",!!er);t.classList.add("on");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("on"),2600)};
 const busy=async(b,f)=>{if(b)b.disabled=true;try{return await f()}finally{if(b)b.disabled=false}};
 const po=(p,b)=>api(p,{method:"POST",body:b});
 async function api(p,o){o=Object.assign({credentials:"same-origin",headers:{}},o||{});if(o.body&&typeof o.body!="string"&&!(o.body instanceof Blob)){o.headers["Content-Type"]="application/json";o.body=JSON.stringify(o.body)}const r=await fetch(p,o),d=await r.json().catch(()=>({ok:false,error:"响应错误"}));if(r.status==401&&p!="/api/auth/login"&&p!="/api/auth/password"){showA(true);throw new Error("请先登录")}if(!r.ok)throw new Error(d.error||"HTTP "+r.status);return d}
 const up=s=>{const d=s/86400|0,h=(s%86400)/3600|0,m=(s%3600)/60|0;return(d?d+"天 ":"")+h+"时"+m+"分"};
+const tf=s=>{if(!s||s.length<10)return s||"-";const d=new Date(s);return isNaN(d)?s:d.toLocaleTimeString("zh-CN",{hour12:false})};
 const spd=b=>{const u=["bps","Kbps","Mbps","Gbps"];let i=0;b=+b||0;while(b>=1000&&i<3){b/=1000;i++}return(i?b.toFixed(1):Math.round(b))+" "+u[i]};
 const byt=b=>{const u=["B","KiB","MiB","GiB","TiB"];let i=0;b=+b||0;while(b>=1024&&i<4){b/=1024;i++}return(i?b.toFixed(i>2?2:1):Math.round(b))+" "+u[i]};
 const cntC=a=>{let n=0;for(const p of(a||"").split(",")){const q=p.trim();if(!q)continue;const r=q.split("-"),x=+r[0],y=r.length>1?+r[1]:x;if(!isNaN(x)&&!isNaN(y)&&y>=x)n+=y-x+1}return n};
 const cpuT=(a,o)=>{const n=cntC(a)||o||0,l=n==2?"双核":n==1?"单核":n?n+"核":"-";return a?l+" ("+a+")":l};
 const pl=(e,t,c)=>{e.textContent=t;e.className="pl "+c};
-function showA(ps){clearSlot();S.ps=ps;$("mv").classList.add("hd");$("av").classList.remove("hd");$("ae").textContent="";$("ad").textContent=ps?"请输入管理密码进入控制台。":"首次使用，请设置至少 8 位管理密码。";$("ab").textContent=ps?"登录":"设置密码并进入";clearInterval(tm);tm=null}
+function showA(ps){clearSlot();S.d=null;S.le="";S.ps=ps;$("mv").classList.add("hd");$("av").classList.remove("hd");$("ae").textContent="";$("ad").textContent=ps?"请输入管理密码进入控制台。":"首次使用，请设置至少 8 位管理密码。";$("ab").textContent=ps?"登录":"设置密码并进入";clearInterval(tm);tm=null}
 function showM(){refreshSlot();$("av").classList.add("hd");$("mv").classList.remove("hd");load(true);if(!tm)tm=setInterval(()=>{if(!document.hidden&&!S.ed)load(false)},5000)}
 let saves=Promise.resolve(),revision=0;
 async function load(sy){const rev=revision;try{const d=await api("/api/status");if(rev===revision)rend(d,sy)}catch(e){if(rev===revision)msg(e.message,1)}}
 const macs=c=>{S.bm=c.bypass_macs||[];S.pm=c.paused_macs||[]};
 const sv=(p,ok,sy,cb,b)=>busy(b,()=>saves=saves.then(async()=>{try{const d=await po("/api/config",typeof p=="function"?p():p);revision++;macs(d.config);if(cb)cb();msg(ok);load(sy)}catch(e){revision++;msg(e.message,1);await load(false)}}));
 function rend(d,sy){
+S.d=d;
 $("hv").textContent="v"+d.version;const s=d.system||{},dp=d.dataplane||{},dn=d.dns||{},tf=d.traffic||{};
 $("sm").textContent=s.model||"ZTE Router";$("sf").textContent=s.firmware||"-";$("sc").textContent=cpuT(s.cpus_allowed,s.cpu_online);$("su").textContent=up(s.uptime_sec||0);
 $("st").textContent=s.temp_valid?s.temp_c+" °C":"-";$("sx").textContent=(s.flash_free_mib||0).toFixed(1)+"/"+(s.flash_total_mib||0).toFixed(1)+" MiB";$("sg").textContent="RSS "+((s.go_heap_alloc_kb||0)/1024).toFixed(1)+" MiB";
@@ -32,7 +34,7 @@ const pp=$("pp");if(dp.paused_active&&dp.paused_count){pl(pp,"已暂停 "+dp.pau
 pl($("pc"),dn.ca_loaded?(dn.dot_backoff?"DoT/DoH 回落中":"DoT/DoH 就绪"):"无 CA(UDP 回落)",dn.ca_loaded&&!dn.dot_backoff?"ok":"wn");
 const q=dn.queries||0,b=dn.blocked||0;$("mq").textContent=q;$("mB").textContent=b;$("mr").textContent=q?(b*100/q).toFixed(1)+"%":"0%";$("mc").textContent=dn.cache_hits||0;$("ml").textContent=d.adblock_rules||0;
 $("dd").textContent=`来源:${d.adblock_source} · DoT:${dn.dot_queries||0} · DoH:${dn.doh_queries||0} · UDP:${dn.udp_queries||0}(回落${dn.udp_fallbacks||0}) · 分流:${dn.split_dns_hits||0} · Hosts:${dn.hosts_hits||0} · 缓存:${dn.cache_entries||0}`;
-const tb=$("bb");tb.textContent="";const ls=d.recent_blocked||[];if(!ls.length)em(tb,5,"暂无记录");else for(const x of ls){const r=E("tr");for(const v of[x.time,x.domain,x.qtype,x.client||"-",x.reason])r.append(E("td",v));tb.append(r)}
+const tb=$("bb");tb.textContent="";const ls=d.recent_blocked||[];if(!ls.length)em(tb,5,"暂无记录");else for(const x of ls){const r=E("tr");for(const v of[tf(x.time),x.domain,x.qtype,x.client||"-",x.reason])r.append(E("td",v));tb.append(r)}
 S.u=d.uu||{};$("uh").textContent=S.u.note||(S.u.supported?(S.u.enabled?"运行中":"已暂停"):"不支持");const ub=$("ub");ub.disabled=!S.u.supported;ub.textContent=S.u.enabled?"暂停释放内存":"恢复运行";ub.className=S.u.enabled?"d":"p";
 if(sy&&d.config){const c=d.config,sl=$("cp");if(!sl.options.length&&d.presets)for(const p of d.presets){const o=E("option",p.label);o.value=p.id;sl.append(o)}
 $("ch").checked=!!c.dns_hijack;$("c6").checked=!!c.ipv6_dns_guard;$("ca").checked=!!c.adblock_enabled;$("cf").checked=!!c.allow_udp_fallback;
@@ -65,10 +67,12 @@ $("ws").onclick=()=>wol($("wm").value,$("wn").value,false,$("ws"));$("wv").oncli
 $("ub").onclick=()=>busy($("ub"),async()=>{try{await po("/api/uu",{enabled:!S.u.enabled});msg(S.u.enabled?"已暂停 UU 插件":"已恢复 UU 插件");load(false)}catch(e){msg(e.message,1)}});
 $("pb").onclick=()=>busy($("pb"),async()=>{try{await po("/api/auth/password",{old_password:$("op").value,new_password:$("np").value});$("op").value=$("np").value="";msg("密码已更新")}catch(e){msg(e.message,1)}});
 $("ex").onclick=()=>busy($("ex"),async()=>{try{const r=await fetch("/api/config/export",{credentials:"same-origin"});if(r.status==401){showA(true);throw new Error("请先登录")}if(!r.ok)throw new Error("HTTP "+r.status);const u=URL.createObjectURL(await r.blob()),a=E("a");a.href=u;a.download="zteplus-lite-config.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1e3);msg("已导出脱敏配置")}catch(e){msg(e.message,1)}});
+const mkRd=()=>{const m={};let n=0;return t=>String(t||"").replace(/[\r\n\t]+/g," ").replace(/(https?:\/\/)[^/\s@]+@/gi,"$1<redacted>@").replace(/(https?:\/\/[^\s"'`?#]+)[?#]\S*/gi,"$1?<redacted>").replace(/\b(Bearer|Basic)\s+\S{6,}/gi,"$1 <redacted>").replace(/(["']?(?:pass\w*|pwd|token|access_token|secret|api_?key|cookie|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\S+)/gi,"$1<redacted>").replace(/\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi,"<mac>").replace(/\b(\d{1,3}\.){3}\d{1,3}\b/g,x=>x=="127.0.0.1"?"<loopback>":x=="0.0.0.0"?"<any>":(m[x]||(m[x]="<ip-"+(++n)+">"))).replace(/\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\]?(?:\/\d{1,3})?/gi,x=>x.includes("::")||x.split(":").length>3?"<ipv6>":x).slice(0,180)};
+$("dg").onclick=async()=>{const d=S.d;if(!d)return msg("暂无状态",1);const r=mkRd(),s=d.system||{},p=d.dataplane||{},n=d.dns||{},f=d.traffic||{},ls=["### ZTEPlus-Lite 脱敏排障摘要","- v"+(d.version||"?")+" · "+r(s.model||"未知")+" · "+r(s.firmware||"-"),"- 运行 "+up(s.uptime_sec||0)+" · "+cpuT(s.cpus_allowed,s.cpu_online)+" · 内存 "+((s.mem_used_kb||0)/1024).toFixed(1)+"/"+((s.mem_total_kb||0)/1024).toFixed(1)+"M · /status "+(s.flash_free_mib||0).toFixed(2)+"/"+(s.flash_total_mib||0).toFixed(1)+"M","- 网络 "+r(f.iface||"-")+" · ct="+(f.conntrack||0)+(f.ffe_max?" · FFE="+(f.ffe_flows||0)+"/"+f.ffe_max:""),"- DNS 劫持="+(p.ipv4_hijack_active?1:0)+" v6="+r(p.ipv6_guard_status||"-")+" CA="+(n.ca_loaded?1:0)+" 回落="+(n.dot_backoff?1:0)+" 规则="+(d.adblock_rules||0)+"("+r(d.adblock_source||"-")+") DoT/DoH/UDP="+(n.dot_queries||0)+"/"+(n.doh_queries||0)+"/"+(n.udp_queries||0)+"("+(n.udp_fallbacks||0)+")"];if(S.si){const i=S.si;ls.push("- 插件 "+r(i.id)+" v"+r(i.version)+"("+(i.running?"运行":"停止")+","+r(i.arch||"-")+")"+(i.last_error?" 异常:"+r(i.last_error):""))}if(S.le)ls.push("- 报错 "+r(S.le));ls.push("> 已抹除真实 IP/MAC/凭据，发送前请复核。");const x=ls.join("\n");try{if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(x);else{const a=E("textarea");a.value=x;a.style="position:fixed;opacity:0";document.body.append(a);a.select();const ok=document.execCommand("copy");a.remove();if(!ok)throw 0}msg("已复制排障摘要")}catch{msg("复制失败，请导出配置",1)}};
 // RPKG single slot (lean v1).
 const L={rev:0,sid:""},info=$("si"),edit=$("se"),err=$("ser"),pkg=$("spkg"),pub=$("spub"),preview=$("spr");
 function clearPack(){preview.textContent="";pkg.value=pub.value=""}
-function clearSlot(){L.rev++;L.sid="";clearTimeout(L.timer);L.busy=false;info.textContent=edit.textContent=err.textContent="";clearPack();$("scn").value=$("scr").value=$("scs").value=$("scc").value="";$("scf").value="config.conf";$("sca").checked=false;$("sscr").open=false}
+function clearSlot(){L.rev++;L.sid="";S.si=null;clearTimeout(L.timer);L.busy=false;info.textContent=edit.textContent=err.textContent="";clearPack();$("scn").value=$("scr").value=$("scs").value=$("scc").value="";$("scf").value="config.conf";$("sca").checked=false;$("sscr").open=false}
 function slotAPI(op,body,hdr){return api("/api/slot"+(op?"/"+op:""),{method:op&&op!="logs"?"POST":"GET",body,headers:hdr||{},cache:"no-store",redirect:"error"})}
 async function refreshSlot(){
  if(L.busy)return;
@@ -77,7 +81,8 @@ async function refreshSlot(){
   const d=await slotAPI();if(rev!=L.rev)return;
   info.textContent="";$("simp").hidden=$("sscr").hidden=!d.available;
   if(!d.available)info.append(E("div",d.reason||"单槽暂不可用","nt"));
-  if(!d.item){if(d.available)info.append(E("div","当前为空槽，可上传 "+(d.arch||"当前架构")+" / any 格式的 .rpkg 插件","mt"));return}
+  if(!d.item){S.si=null;if(d.available)info.append(E("div","当前为空槽，可上传 "+(d.arch||"当前架构")+" / any 格式的 .rpkg 插件","mt"));return}
+  S.si=d.item;
   renderSlot(d.item,d.available)
  }catch(e){if(rev==L.rev){err.textContent="未刷新："+e.message;L.timer=setTimeout(refreshSlot,5000)}}
 }
