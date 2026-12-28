@@ -34,6 +34,9 @@ type DeviceLinkMeta struct {
 	BehindMesh     bool   // Parent identity can be absent on a sub-router client.
 	IsMeshNode     bool   // true when this MAC is an EasyMesh sub-router itself
 	MeshName       string // friendly sub-router name from P1905DeviceInfo when IsMeshNode
+	StockAlias     string // user-defined alias/device name from stock LaninfoDev
+	RxBytes        uint64 // client download cumulative bytes from stock LaninfoDev (BytesReceived)
+	TxBytes        uint64 // client upload cumulative bytes from stock LaninfoDev (BytesSend)
 	SignalDBm      int    // negative dBm for active Wi-Fi clients when reported
 	LinkMbps       float64
 	WiFiMode       string // optional Wi-Fi protocol/mode string when reported
@@ -157,6 +160,25 @@ func (o *MeshObserver) Snapshot() *model.MeshTopology {
 // ClientLinks returns the latest cached per-MAC link metadata parsed from
 // LaninfoDev without triggering extra sendcmd calls inside the TTL window.
 func (o *MeshObserver) ClientLinks() map[string]DeviceLinkMeta {
+	_, links := o.refresh()
+	return links
+}
+
+// Invalidate clears the cached freshness timestamp so the next read fetches
+// fresh stock tables immediately.
+func (o *MeshObserver) Invalidate() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.checkedAt = time.Time{}
+	o.mu.Unlock()
+}
+
+// ForceClientLinks invalidates the TTL cache and fetches fresh LaninfoDev
+// per-MAC metadata immediately (coalescing with any in-flight collection).
+func (o *MeshObserver) ForceClientLinks() map[string]DeviceLinkMeta {
+	o.Invalidate()
 	_, links := o.refresh()
 	return links
 }
@@ -644,6 +666,58 @@ func parseLaninfoWiFiMode(modeRaw, protoRaw string) string {
 	return ""
 }
 
+func parseUint64Field(raw string) uint64 {
+	v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func isPlaceholderStockName(s, mac, ip string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "*" || s == "-" {
+		return true
+	}
+	low := strings.ToLower(s)
+	switch low {
+	case "unknown", "null", "none", "n/a", "anonymous", "unnamed":
+		return true
+	}
+	if ip != "" && s == ip {
+		return true
+	}
+	if mac != "" {
+		norm := strings.ReplaceAll(low, "-", ":")
+		if norm == strings.ToLower(mac) {
+			return true
+		}
+		if strings.ReplaceAll(norm, ":", "") == strings.ReplaceAll(strings.ToLower(mac), ":", "") {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanStockAlias extracts a meaningful user-configured alias from stock ZTE
+// tables. Explicit AliasName always wins; DevName is used only when it carries
+// a distinct non-placeholder name (different from the raw DHCP HostName).
+func cleanStockAlias(aliasName, devName, hostName, mac, ip string) string {
+	alias := strings.TrimSpace(aliasName)
+	if !isPlaceholderStockName(alias, mac, ip) {
+		return alias
+	}
+	dev := strings.TrimSpace(devName)
+	if isPlaceholderStockName(dev, mac, ip) {
+		return ""
+	}
+	host := strings.TrimSpace(hostName)
+	if host != "" && strings.EqualFold(dev, host) {
+		return ""
+	}
+	return dev
+}
+
 // ParseLaninfoDeviceLinks extracts per-MAC connection type ("wired"/"wifi"),
 // physical LAN port labels, Wi-Fi band, signal/link rate, IPv6, uptime, and
 // EasyMesh sub-router attachment from stock ZTE LaninfoDev XML.
@@ -764,6 +838,13 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			portLabel = normalizePortLabel(ifAlias, iface, row["Port"], !parentIsSubRouter)
 		}
 
+		ipAddr := normalizeMeshIPv4(row["IPAddress"])
+		stockAlias := cleanStockAlias(row["AliasName"], row["DevName"], row["HostName"], mac, ipAddr)
+		// In stock ZTE LaninfoDev (confirmed against web UI devicemanager_066),
+		// BytesSend is client upload and BytesReceived is client download.
+		rxBytes := parseUint64Field(row["BytesReceived"])
+		txBytes := parseUint64Field(row["BytesSend"])
+
 		meta := DeviceLinkMeta{
 			Active:         active,
 			ConnectionType: connType,
@@ -774,6 +855,9 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			BehindMesh:     parentIsSubRouter,
 			IsMeshNode:     isMeshNode,
 			MeshName:       meshName,
+			StockAlias:     stockAlias,
+			RxBytes:        rxBytes,
+			TxBytes:        txBytes,
 			IPv6:           parseLaninfoIPv6(row["IPV6Addr"]),
 		}
 		if active {

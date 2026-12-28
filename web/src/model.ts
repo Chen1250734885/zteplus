@@ -75,6 +75,9 @@ export interface Device {
   ip?: string
   hostname?: string
   alias?: string
+  stock_alias?: string
+  stock_sync_ok?: boolean
+  stock_sync_error?: string
   icon?: string
   vendor?: string
   interface?: string
@@ -110,6 +113,43 @@ export interface Device {
   tx_bps_est: number
   rx_bytes_est: number
   tx_bytes_est: number
+}
+export interface StockAliasSyncResult {
+  ok: boolean
+  updated: number
+  unchanged: number
+  skipped: number
+  devices?: Device[]
+}
+export interface DeviceTrafficItem {
+  mac: string
+  name: string
+  ip?: string
+  vendor?: string
+  online: boolean
+  rx_bytes: number
+  tx_bytes: number
+  total_bytes: number
+  upload_ratio: number
+  upload_ratio_inf?: boolean
+  pcdn_suspect?: boolean
+  days_active: number
+  source?: string
+}
+export interface DeviceTrafficReport {
+  days: number
+  since_date: string
+  until_date: string
+  retention_days: number
+  tracked_days: number
+  total_rx_bytes: number
+  total_tx_bytes: number
+  pcdn_ratio_threshold: number
+  pcdn_min_upload_mib: number
+  last_exported_at?: string
+  export_overdue: boolean
+  days_since_export?: number
+  devices: DeviceTrafficItem[]
 }
 export interface Adblock {
   smart_running?: boolean

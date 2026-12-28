@@ -173,6 +173,51 @@ export async function api<T = void>(
   }
 }
 
+export async function exportFile(path: string, fallbackName: string, method: 'POST' | 'GET' = 'POST'): Promise<string> {
+  const token = csrf
+  const headers = new Headers()
+  if (token && method !== 'GET') headers.set('X-CSRF-Token', token)
+  const abort = new AbortController()
+  const timer = window.setTimeout(() => abort.abort(), 30000)
+  try {
+    const res = await fetch(`/api/v1${path}`, {
+      method,
+      headers,
+      signal: abort.signal,
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
+    if (!res.ok) {
+      const raw = await res.text()
+      const err = parseApiError(res.status, raw, res.headers.get('Retry-After'))
+      if (token && token === csrf && (err.code === 'unauthorized' || err.code === 'csrf_invalid')) {
+        setSession()
+        window.dispatchEvent(new CustomEvent('session-expired', { detail: t.errors[err.code] }))
+      }
+      throw err
+    }
+    const disp = res.headers.get('Content-Disposition') || ''
+    const matched = disp.match(/filename="([^"]+)"/)
+    const filename = matched?.[1] || fallbackName
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return filename
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    if (abort.signal.aborted) throw new Error(t.timedOut)
+    throw new Error(t.disconnected)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function uploadForm<T = void>(
   path: string,
   form: FormData,

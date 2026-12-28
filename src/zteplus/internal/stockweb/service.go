@@ -1797,3 +1797,45 @@ func bool01(b bool) string {
 	}
 	return "0"
 }
+
+// SetDeviceName updates a LAN client's display name on the local ZTE stock :80
+// admin interface (localnet_lan_detailinfo_lua -> set_DevName), logging out
+// immediately after the request completes.
+func (s *Service) SetDeviceName(ctx context.Context, mac, name string) error {
+	if s == nil {
+		return errors.New("原厂网页接口未初始化")
+	}
+	normUpper, err := normalizeMACUpper(mac)
+	if err != nil {
+		return err
+	}
+	normMAC := strings.ToLower(normUpper)
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return errors.New("设备名称不能为空")
+	}
+	if len(clean) > 64 {
+		return errors.New("设备名称不能超过 64 字节")
+	}
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("设备名称包含非法控制字符")
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	password, err := s.loadPasswordLocked()
+	if err != nil {
+		return err
+	}
+	_, err = s.withSessionLocked(ctx, password, func(c *Client) error {
+		_, perr := c.PostVueXML(ctx, "localnet_lan_detailinfo_lua", url.Values{
+			"IF_ACTION":  {"Apply"},
+			"MACAddress": {normMAC},
+			"DevName":    {clean},
+		})
+		return perr
+	})
+	return err
+}

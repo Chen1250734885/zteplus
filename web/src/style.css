@@ -1748,6 +1748,20 @@ button.device-metrics > span { display: grid; gap: 1px; }
 .role { color: var(--soft); }
 .device-row:not(.row-label):hover { background: var(--nav-hover); border-radius: 10px; }
 .device-row:hover > svg { color: var(--primary); }
+.dev-traffic-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.dev-traffic-list { display: flex; flex-direction: column; }
+.dev-traffic-row { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(88px, .9fr) minmax(88px, .9fr) minmax(72px, .7fr); align-items: center; gap: 10px; padding: 11px 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dev-traffic-row + .dev-traffic-row { border-top: 1px solid var(--line); }
+.dev-traffic-row.row-label { color: var(--muted); padding: 0 4px 8px; font-size: 12px; }
+.dev-traffic-row > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.dev-traffic-row > span svg.lucide { width: 14px; height: 14px; }
+.dev-traffic-row > b { text-align: right; }
+.dev-traffic-row.row-label > span:last-child { justify-content: flex-end; }
+@media (max-width: 640px) {
+  .dev-traffic-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 10px; }
+  .dev-traffic-row > :first-child { grid-column: 1 / -1; }
+  .dev-traffic-row.row-label { display: none; }
+}
 .query-list { max-height: 65vh; overflow-y: auto; }
 .query { display: grid; align-items: center; gap: 12px; grid-template-columns: 1.65fr 1fr auto; padding: 13px 0; }
 .query small { margin-top: 3px; }

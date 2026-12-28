@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Box,
@@ -8,15 +9,22 @@ import {
   Clock3,
   ChevronRight,
   Cpu,
+  Download,
   HardDrive,
   MemoryStick,
   Network,
   Router,
   TrendingUp,
 } from 'lucide-preact'
-import { useRemote } from './api'
+import { exportFile, useRemote } from './api'
 import { chartScale } from './chart'
 import { DeviceList } from './devices'
+import {
+  formatDeviceUploadRatio,
+  sortDeviceTrafficItems,
+  trafficSourceLabel,
+  type DeviceTrafficSort,
+} from './device-traffic'
 import { ExtensionStrip } from './ext-strip'
 import { GuardQuick } from './adblock'
 import { t } from './i18n'
@@ -32,9 +40,10 @@ import {
 } from './dualwan'
 import { computeMiniDeviceLimit, formatMeshBackhaul, formatMeshSummary } from './mesh'
 import { MeshNodeModal } from './mesh-modal'
-import type { Rate, WANInterface } from './model'
+import type { DeviceTrafficReport, Rate, WANInterface } from './model'
 import {
   Badge,
+  Button,
   bytes,
   Card,
   count,
@@ -44,11 +53,13 @@ import {
   Metric,
   names,
   percent,
+  Read,
   Selection,
   speed,
   State,
   time,
   uptime,
+  useAction,
   useConsole,
 } from './ui'
 
@@ -1023,11 +1034,165 @@ export function Overview() {
   )
 }
 
+const deviceTrafficWindows: readonly [1 | 7 | 30, string][] = [
+  [1, '今日'],
+  [7, '近 7 天'],
+  [30, '近 30 天'],
+]
+
+const deviceTrafficSortLabels: Record<DeviceTrafficSort, string> = {
+  total: '总流量',
+  up: '上传',
+  down: '下载',
+  ratio: '上下行比',
+}
+
+function DeviceTrafficCard() {
+  const [days, setDays] = useState<1 | 7 | 30>(7)
+  const [sortBy, setSortBy] = useState<DeviceTrafficSort>('up')
+  const source = useRemote<DeviceTrafficReport>(`/traffic/devices?days=${days}`, 30000)
+  const exportAction = useAction()
+  const { notify } = useConsole()
+  const report = source.data
+  const items = useMemo(
+    () => sortDeviceTrafficItems(report?.devices ?? [], sortBy),
+    [report?.devices, sortBy],
+  )
+  const runExport = (format: 'csv' | 'json') => {
+    void exportAction.run(async () => {
+      const name = await exportFile(
+        `/traffic/devices/export?days=${days}&format=${format}`,
+        `zteplus-device-traffic-${days}d.${format}`,
+        'POST',
+      )
+      await source.reload()
+      notify(`已导出 ${name}`)
+    })
+  }
+  return (
+    <Card
+      class="dev-traffic"
+      title={
+        <>
+          <HardDrive class="blue" />
+          按设备累计流量
+          {report && <span class="device-count">{items.length}</span>}
+        </>
+      }
+      side={
+        <div class="row wrap">
+          <div class="tabs" role="group" aria-label="统计周期">
+            <Selection value={String(days)} />
+            {deviceTrafficWindows.map(([val, label]) => (
+              <button key={val} type="button" aria-pressed={days === val} onClick={() => setDays(val)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button
+            kind="ghost"
+            icon={<Download />}
+            busy={exportAction.busy}
+            disabled={exportAction.busy || !items.length}
+            onClick={() => runExport('csv')}
+          >
+            导出 CSV
+          </Button>
+          <Button
+            kind="ghost"
+            busy={exportAction.busy}
+            disabled={exportAction.busy || !items.length}
+            onClick={() => runExport('json')}
+          >
+            JSON
+          </Button>
+        </div>
+      }
+    >
+      {report?.export_overdue && (
+        <div class="notice amber" role="status">
+          <AlertTriangle />
+          <span>
+            距离上次导出已过 {report.days_since_export ?? 7} 天（本地滚动保留 {report.retention_days} 天），建议导出 CSV 留存备份。
+          </span>
+          <Button kind="ghost" busy={exportAction.busy} onClick={() => runExport('csv')}>
+            立即导出 CSV
+          </Button>
+        </div>
+      )}
+      <Failure error={exportAction.error} />
+      <div class="dev-traffic-bar">
+        <div class="wan-pills" role="group" aria-label="排序方式">
+          {names(deviceTrafficSortLabels).map((key) => (
+            <button key={key} type="button" class="wan-pill" aria-pressed={sortBy === key} onClick={() => setSortBy(key)}>
+              按{deviceTrafficSortLabels[key]}
+            </button>
+          ))}
+        </div>
+        {report && (
+          <small class="muted">
+            {report.since_date} ~ {report.until_date} · 合计下载 {bytes(report.total_rx_bytes)} · 上传 {bytes(report.total_tx_bytes)}
+          </small>
+        )}
+      </div>
+      <Read source={source}>
+        {() =>
+          !items.length ? (
+            <div class="empty">
+              暂无设备累计流量记录，设备产生流量后将按 MAC 跨 Wi-Fi 重连自动累计。
+            </div>
+          ) : (
+            <div class="dev-traffic-list">
+              <div class="dev-traffic-row row-label">
+                <span>设备</span>
+                <span>下载</span>
+                <span>上传</span>
+                <span>上下行比</span>
+              </div>
+              {items.map((item) => {
+                const ratioText = formatDeviceUploadRatio(item)
+                const srcLabel = trafficSourceLabel(item.source)
+                return (
+                  <div key={item.mac} class="dev-traffic-row">
+                    <div class="shrink">
+                      <div class="row tight">
+                        <i class={`dot ${item.online ? 'green' : 'muted'}`} />
+                        <b class="truncate">{item.name}</b>
+                        {item.pcdn_suspect && (
+                          <Badge tone="amber" title={`上传 ≥ ${report?.pcdn_min_upload_mib ?? 512} MiB 且上下行比 ≥ ${Math.round((report?.pcdn_ratio_threshold ?? 0.8) * 100)}%`}>
+                            高上传 / 疑似 PCDN
+                          </Badge>
+                        )}
+                      </div>
+                      <small class="truncate">
+                        {[item.mac, item.ip, srcLabel, item.days_active > 1 ? `活跃 ${item.days_active} 天` : '']
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </small>
+                    </div>
+                    <span class="blue"><ArrowDown />{bytes(item.rx_bytes)}</span>
+                    <span class="upload"><ArrowUp />{bytes(item.tx_bytes)}</span>
+                    <b class={item.pcdn_suspect || item.upload_ratio_inf ? 'amber' : undefined}>{ratioText}</b>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        }
+      </Read>
+      <small class="muted">
+        按 MAC 跨 Wi-Fi 重连持续累计，数据基于无线驱动与单设备有线口计数（含局域网互传，排查 PCDN 请结合上方 WAN 上传核对）；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
+      </small>
+    </Card>
+  )
+}
+
 export function Traffic() {
   return (
     <div class="stack">
       <Plot />
       <WANStats />
+      <DeviceTrafficCard />
       <DeviceList view="rank" />
       <ExtensionStrip
         title="流量与诊断扩展"

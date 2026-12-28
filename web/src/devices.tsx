@@ -21,6 +21,7 @@ import {
   Play,
   Laptop,
   MonitorSmartphone,
+  RefreshCw,
   Search,
   Smartphone,
   Tv,
@@ -29,7 +30,8 @@ import {
 import { api, useRemote } from './api'
 import { DeviceLimitsDialog, DeviceMetrics, DevicePluginActionDialog, useDeviceQoS } from './device-limits'
 import { hasLimits, rateRule, type DevicePluginAction } from './deviceLimits'
-import { accessResult, isDNSCaptureActive, type Device, type Role } from './model'
+import { resolveDeviceName } from './device-traffic'
+import { accessResult, isDNSCaptureActive, type Device, type Role, type StockAliasSyncResult } from './model'
 import { deviceConnectionType, formatDeviceLinkLabel, formatMeshSpeed } from './mesh'
 import { devicePluginBadges, formatHookLabel } from './rpkg'
 import { t } from './i18n'
@@ -59,9 +61,9 @@ interface Vendors {
   conflict: boolean
 }
 const DeviceDNSHistory = lazy(() => import('./adblock').then((m) => ({ default: m.DeviceDNSHistory })))
-const deviceName = (device: Device) => device.alias || device.mesh_name || device.hostname || device.vendor || device.ip || device.mac
+const deviceName = resolveDeviceName
 const isGameConsole = (device: Device) => {
-  const hint = `${device.alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
+  const hint = `${device.alias || ''} ${device.stock_alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
   return !!(device.uu_coexist || /ps[345]|xbox|playstation|nintendo|switch|steam\s*deck|游戏机/i.test(hint))
 }
 
@@ -89,7 +91,7 @@ const deviceIconMap: Record<string, typeof Smartphone> = Object.fromEntries(
 )
 
 export function inferDeviceIcon(device: Device) {
-  const hint = `${device.alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
+  const hint = `${device.alias || ''} ${device.stock_alias || ''} ${device.hostname || ''} ${device.vendor || ''}`
   const conn = deviceConnectionType(device)
   return device.internal || device.is_mesh_node ? Network : /ipad|tablet|matepad|平板/i.test(hint) ? Tablet :
     /watch|手表/i.test(hint) ? Watch : /synology|qnap|diskstation|\bnas\b/i.test(hint) ? HardDrive :
@@ -214,9 +216,10 @@ function DevicePauseButton({ device, reload, action, onRequestPause }: DeviceAct
   )
 }
 
-function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimits, pluginActions, openPluginAction }: Close & {
+function DeviceEditor({ device, close, reload, stockWebReady, showLimits, limitsLabel, openLimits, pluginActions, openPluginAction }: Close & {
   device: Device
   reload: () => Promise<void>
+  stockWebReady: boolean
   showLimits: boolean
   limitsLabel: string
   openLimits: () => void
@@ -229,6 +232,7 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
   const hooks = status?.plugins?.active_hooks ?? []
   const pHooks = device.internal ? [] : devicePluginBadges(device, hooks)
   const [alias, setAlias] = useState(device.alias || '')
+  const [syncStock, setSyncStock] = useState(stockWebReady)
   const [icon, setIcon] = useState(device.icon || '')
   const [role, setRole] = useState<Role>(device.role)
   const [uu, setUU] = useState(device.uu_coexist)
@@ -240,13 +244,23 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
   const roleChoices = names(t.roles).filter(
     (key) => key === 'adblock_only' || key === 'direct_clean' || key === device.role,
   )
-  const save = (patch: Partial<Device>, message = t.saved) =>
+  const save = (patch: Partial<Device> & { sync_stock?: boolean }) =>
     action.run(
       async () => {
-        if (Object.keys(patch).length) await api(`/devices/${encodeURIComponent(device.mac)}`, 'PATCH', patch)
+        let updated: Device | undefined
+        if (Object.keys(patch).length) {
+          updated = await api<Device>(`/devices/${encodeURIComponent(device.mac)}`, 'PATCH', patch)
+        }
         await reload()
+        if (updated?.stock_sync_ok === true) {
+          notify('已保存并同步到中兴原厂')
+        } else if (updated?.stock_sync_ok === false) {
+          notify(`本地备注已保存，同步原厂失败：${updated.stock_sync_error || '请检查原厂后台连接'}`)
+        } else {
+          notify(t.saved)
+        }
       },
-      message,
+      undefined,
       close,
     )
   const previewDevice: Device = { ...device, alias: alias.trim(), icon }
@@ -359,6 +373,7 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
               : `${Math.round(device.link_mbps)} Mbps`
             : ''
           const detailRows: [string, string | number][] = []
+          if (device.stock_alias) detailRows.push(['原厂备注', device.stock_alias])
           if (device.hostname) detailRows.push([t.hostname, device.hostname])
           if (device.vendor) detailRows.push([t.vendor, device.vendor])
           if (device.ipv6) detailRows.push(['IPv6', device.ipv6])
@@ -431,21 +446,43 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          const nextAlias = alias.trim()
           const values = {
             role,
-            alias: alias.trim(),
+            alias: nextAlias,
             icon,
             uu_coexist: role === 'direct_clean' ? uu : false,
             adblock_bypass: allowsBypassToggle ? adblockBypass : false,
           }
           const changed = names(values).filter((k) => values[k] !== (device[k] ?? ''))
-          void save(Object.fromEntries(changed.map((k) => [k, values[k]])))
+          const patch: Partial<Device> & { sync_stock?: boolean } = Object.fromEntries(changed.map((k) => [k, values[k]]))
+          if (stockWebReady && syncStock && nextAlias && (changed.includes('alias') || nextAlias !== (device.stock_alias || ''))) {
+            patch.alias = nextAlias
+            patch.sync_stock = true
+          }
+          void save(patch)
         }}
       >
         <label>
           {t.alias}
-          <input name="alias" value={alias} onInput={(e) => setAlias(e.currentTarget.value)} placeholder={device.hostname} />
+          <input name="alias" value={alias} onInput={(e) => setAlias(e.currentTarget.value)} placeholder={device.stock_alias || device.hostname} />
+          {!device.alias && device.stock_alias && (
+            <small class="muted">当前默认显示原厂备注「{device.stock_alias}」，留空即沿用原厂备注。</small>
+          )}
         </label>
+        {stockWebReady ? (
+          <label class="row">
+            <input
+              type="checkbox"
+              checked={syncStock}
+              disabled={action.busy || !alias.trim()}
+              onChange={(e) => setSyncStock(e.currentTarget.checked)}
+            />
+            <span>保存备注时同时同步到中兴原厂</span>
+          </label>
+        ) : (
+          <small class="muted">在「AI 与 MCP」验证原厂后台密码后，修改备注可同时同步回中兴原厂。</small>
+        )}
         <div class="field-group">
           <span class="field-label">设备图标</span>
           <div class="icon-picker" role="group" aria-label="设备图标">
@@ -542,14 +579,17 @@ function DeviceEditor({ device, close, reload, showLimits, limitsLabel, openLimi
 }
 
 export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mini' | 'rank'; maxRows?: number }) {
-  const source = useRemote<{ devices: Device[] | null }>('/devices', 6000)
+  const source = useRemote<{ devices: Device[] | null; stock_web_ready?: boolean }>('/devices', 6000)
   const [search, query] = useState('')
   const [filter, select] = useState('all')
   const [sortBy, setSortBy] = useState<'total' | 'down' | 'up'>('total')
   const [selected, edit] = useState<Device>()
   const [limitDevice, setLimitDevice] = useState<Device>()
   const [pluginActionModal, setPluginActionModal] = useState<{ device: Device; actionId: string }>()
+  const [confirmSync, setConfirmSync] = useState(false)
+  const syncAction = useAction()
   const qos = useDeviceQoS(view === 'full' || !!selected || !!limitDevice || !!pluginActionModal)
+  const stockWebReady = !!source.data?.stock_web_ready
   const [resumingMac, setResumingMac] = useState('')
   const currentAction = qos.actions.find(a => a.id === pluginActionModal?.actionId)
   useEffect(() => {
@@ -581,6 +621,7 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
     const found = [
       device.mac,
       device.alias,
+      device.stock_alias,
       device.mesh_name,
       device.hostname,
       device.ip,
@@ -638,6 +679,18 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
             </div>
             <Link page="devices">{t.seeAll}</Link>
           </div>
+        ) : view === 'full' ? (
+          <Button
+            kind="ghost"
+            icon={<RefreshCw />}
+            disabled={syncAction.busy || !!status.update_pending}
+            onClick={() => {
+              syncAction.clear()
+              setConfirmSync(true)
+            }}
+          >
+            同步原厂备注
+          </Button>
         ) : undefined
       }
     >
@@ -794,11 +847,48 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
           )
         }
       </Read>
+      {confirmSync && (
+        <Modal title="同步原厂备注" close={() => setConfirmSync(false)} busy={syncAction.busy}>
+          <p>
+            将读取中兴原厂已设置的设备备注，并直接覆盖 ZTEPlus 中对应设备的备注名；原厂未命名的设备保持不变。
+          </p>
+          <Failure error={syncAction.error} />
+          <div class="actions">
+            <Button disabled={syncAction.busy} onClick={() => setConfirmSync(false)}>
+              {t.cancel}
+            </Button>
+            <Button
+              kind="primary"
+              busy={syncAction.busy}
+              onClick={() =>
+                void syncAction.run(
+                  async () => {
+                    const res = await api<StockAliasSyncResult>('/devices/sync-stock-aliases', 'POST')
+                    await source.reload()
+                    notify(
+                      res.updated > 0
+                        ? `已同步 ${res.updated} 台设备的原厂备注`
+                        : res.unchanged > 0
+                          ? `原厂备注已是最新（${res.unchanged} 台一致）`
+                          : '原厂暂未读取到可同步的自定义备注',
+                    )
+                  },
+                  undefined,
+                  () => setConfirmSync(false),
+                )
+              }
+            >
+              确认覆盖同步
+            </Button>
+          </div>
+        </Modal>
+      )}
       {selected && (
         <DeviceEditor
           device={devices.find((d) => d.mac === selected.mac) || selected}
           close={() => edit(undefined)}
           reload={source.reload}
+          stockWebReady={stockWebReady}
           showLimits={!!qos.plugin}
           limitsLabel={qos.plugin?.manifest.web_ui?.device_action?.label || '限速与连接'}
           openLimits={() => setLimitDevice(selected)}

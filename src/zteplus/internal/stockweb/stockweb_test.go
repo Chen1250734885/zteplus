@@ -55,6 +55,7 @@ type fakeStockRouter struct {
 	sambaEnable     string
 	sambaAutoRun    string
 	sambaPassSecret string
+	deviceNames     map[string]string
 }
 
 func newFakeStockRouter(password string) *fakeStockRouter {
@@ -86,6 +87,7 @@ func newFakeStockRouter(password string) *fakeStockRouter {
 		sambaEnable:     "0",
 		sambaAutoRun:    "0",
 		sambaPassSecret: "TOP-SECRET-SAMBA-PW",
+		deviceNames:     map[string]string{},
 	}
 }
 
@@ -287,6 +289,17 @@ func (f *fakeStockRouter) handler() http.Handler {
 				"Enable":         f.dmzEnable,
 				"InternalClient": f.dmzIP,
 			})))
+		case "localnet_lan_detailinfo_lua":
+			if r.Method == http.MethodPost && r.FormValue("IF_ACTION") == "Apply" {
+				mac := strings.ToLower(strings.TrimSpace(r.FormValue("MACAddress")))
+				name := strings.TrimSpace(r.FormValue("DevName"))
+				if mac == "" || name == "" {
+					_, _ = w.Write([]byte(`<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>FAIL</IF_ERRORSTR></ajax_response_xml_root>`))
+					return
+				}
+				f.deviceNames[mac] = name
+			}
+			_, _ = w.Write([]byte(`<ajax_response_xml_root><IF_ERRORID>0</IF_ERRORID><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>`))
 		case "localnet_qosdyn_lua":
 			if r.Method == http.MethodPost {
 				f.qosEnable = r.FormValue("Enable")
@@ -995,6 +1008,17 @@ func TestCancelledRuleWriteVerifiesRollback(t *testing.T) {
 					http.Error(w, "cancelled", 500)
 					return
 				}
+			case "localnet_lan_detailinfo_lua":
+				if r.Method == http.MethodPost && r.FormValue("IF_ACTION") == "Apply" {
+					mac := strings.ToLower(strings.TrimSpace(r.FormValue("MACAddress")))
+					name := strings.TrimSpace(r.FormValue("DevName"))
+					if mac == "" || name == "" {
+						_, _ = w.Write([]byte(`<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>FAIL</IF_ERRORSTR></ajax_response_xml_root>`))
+						return
+					}
+					f.deviceNames[mac] = name
+				}
+				_, _ = w.Write([]byte(`<ajax_response_xml_root><IF_ERRORID>0</IF_ERRORID><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>`))
 			case "localnet_qosdyn_lua":
 				if r.Method == http.MethodGet {
 					reads++
@@ -1062,5 +1086,41 @@ func TestLoginNeedRefreshRotatesXSRFTokenAndSanitizesCodes(t *testing.T) {
 	}
 	if err := sanitizeRouterError("105", "raw"); err == nil || err.Error() != "原厂接口拒绝请求：错误码 105" {
 		t.Fatalf("105 mapping = %v", err)
+	}
+}
+
+func TestSetDeviceName(t *testing.T) {
+	f := newFakeStockRouter("router-admin-pw")
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	svc := NewService(ServiceOptions{
+		BaseURL:  srv.URL,
+		CredPath: filepath.Join(t.TempDir(), "stock-web.cred"),
+	})
+	if _, err := svc.VerifyAndSave(t.Context(), "router-admin-pw", false); err != nil {
+		t.Fatalf("VerifyAndSave: %v", err)
+	}
+	if err := svc.SetDeviceName(t.Context(), "02:AA:BB:CC:DD:01", "书房台式机"); err != nil {
+		t.Fatalf("SetDeviceName: %v", err)
+	}
+	f.mu.Lock()
+	got := f.deviceNames["02:aa:bb:cc:dd:01"]
+	loggedIn := f.loggedIn
+	f.mu.Unlock()
+	if got != "书房台式机" {
+		t.Fatalf("stock device name = %q, want 书房台式机", got)
+	}
+	if loggedIn {
+		t.Fatal("expected SetDeviceName to log out immediately")
+	}
+	if err := svc.SetDeviceName(t.Context(), "bad-mac", "x"); err == nil {
+		t.Fatal("expected invalid MAC error")
+	}
+	if err := svc.SetDeviceName(t.Context(), "02:aa:bb:cc:dd:01", "bad\nname"); err == nil {
+		t.Fatal("expected control character rejection")
+	}
+	if err := svc.SetDeviceName(t.Context(), "02:aa:bb:cc:dd:01", "   "); err == nil {
+		t.Fatal("expected empty name rejection")
 	}
 }

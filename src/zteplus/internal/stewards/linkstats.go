@@ -64,6 +64,7 @@ type linkReading struct {
 // every missed reading, roaming event, counter reset or shared Ethernet port.
 type LinkMeter struct {
 	Switch     *SwitchStats
+	OnDelta    func(mac string, rxBytes, txBytes uint64, source string, at time.Time)
 	previous   map[string]linkReading
 	wifiVendor string
 }
@@ -152,9 +153,14 @@ func (m *LinkMeter) update(devices []model.Device, ports map[string]int, wifiSta
 			continue
 		}
 		// AP TX is a client download. These counters also include local transfers.
-		d.RxBps = int64(float64(nc.Tx-prev.Tx) * 8 / dt)
-		d.TxBps = int64(float64(nc.Rx-prev.Rx) * 8 / dt)
+		rxDelta := nc.Tx - prev.Tx
+		txDelta := nc.Rx - prev.Rx
+		d.RxBps = int64(float64(rxDelta) * 8 / dt)
+		d.TxBps = int64(float64(txDelta) * 8 / dt)
 		d.RateSource = source
+		if m.OnDelta != nil {
+			m.OnDelta(d.MAC, rxDelta, txDelta, source, now)
+		}
 	}
 	m.previous = next
 }

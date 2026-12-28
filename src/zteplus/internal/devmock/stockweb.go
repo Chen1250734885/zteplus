@@ -28,6 +28,37 @@ func (b *Backend) StockWebStatus() stockweb.StatusView {
 	return b.stockWebStatusLocked()
 }
 
+func (b *Backend) StockWebCredentialSaved() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stockWebSaved
+}
+
+func (b *Backend) SyncStockAliases(_ context.Context) (server.StockAliasSyncResult, error) {
+	b.mu.Lock()
+	res := server.StockAliasSyncResult{OK: true}
+	for _, mac := range b.order {
+		d := b.devices[mac]
+		if d == nil || d.Internal {
+			continue
+		}
+		stockName := strings.TrimSpace(d.StockAlias)
+		if stockName == "" {
+			res.Skipped++
+			continue
+		}
+		if d.Alias == stockName {
+			res.Unchanged++
+			continue
+		}
+		d.Alias = stockName
+		res.Updated++
+	}
+	b.mu.Unlock()
+	res.Devices = b.Devices()
+	return res, nil
+}
+
 func (b *Backend) VerifyStockWeb(_ context.Context, password string, useSaved, enable bool) (server.AIStatus, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

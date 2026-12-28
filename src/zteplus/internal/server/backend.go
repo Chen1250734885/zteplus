@@ -53,6 +53,7 @@ type IPv6RulePatch struct {
 type DevicePatch struct {
 	Route         *string     `json:"route,omitempty"`
 	Alias         *string     `json:"alias,omitempty"`
+	SyncStock     bool        `json:"sync_stock,omitempty"`
 	Icon          *string     `json:"icon,omitempty"`
 	Role          *model.Role `json:"role,omitempty"`
 	AdblockBypass *bool       `json:"adblock_bypass,omitempty"`
@@ -61,6 +62,15 @@ type DevicePatch struct {
 	SmartHome     *bool       `json:"smart_home,omitempty"`
 	Paused        *bool       `json:"internet_paused,omitempty"`
 	PauseMinutes  int         `json:"pause_minutes,omitempty"`
+}
+
+// StockAliasSyncResult reports the outcome of POST /api/v1/devices/sync-stock-aliases.
+type StockAliasSyncResult struct {
+	OK        bool           `json:"ok"`
+	Updated   int            `json:"updated"`
+	Unchanged int            `json:"unchanged"`
+	Skipped   int            `json:"skipped"`
+	Devices   []model.Device `json:"devices"`
 }
 
 type DeviceLabels struct {

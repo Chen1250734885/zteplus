@@ -72,6 +72,8 @@ go run -tags devmock . --dev-mock --listen 127.0.0.1:9099
 * **`GET /api/v1/telemetry/stream`**：SSE，`Content-Type: text/event-stream`，每 2 秒推送 `sample` 事件（另含 20 秒 `ping` 保活）。
 * **`GET /api/v1/telemetry/history?range=1h|6h|24h|all`**：1 分钟桶历史字节曲线（最多 1,440 点）。
 * **`GET /api/v1/telemetry/live?limit=60`**：最近 `1..120` 个实时采样点。
+* **`GET /api/v1/traffic/devices?days=1|7|30`**：按 MAC 跨 Wi-Fi 重连累计的设备上下行流量（本地滚动保留 30 天，含 `upload_ratio`、`pcdn_suspect`、`last_exported_at` 与 7 天导出提醒 `export_overdue`）。
+* **`GET | POST /api/v1/traffic/devices/export?days=1|7|30&format=csv|json`**：导出按设备累计流量报表（CSV 带 UTF-8 BOM 与公式注入转义；JSON 附按日明细 `daily`）；`GET` 为只读下载，`POST`（需 CSRF）同步更新 `last_exported_at` 并重置 7 天提醒。
 
 ---
 
@@ -98,10 +100,11 @@ MCP 的 `router_logs` 可单独指定 `source="timeline"`。`lines` 为本页扫
 
 ## 3. 设备策略（`device-policy`）
 
-* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`connection_type`、`port_label`、`wifi_band`、`mesh_parent`、`mesh_parent_mac`、`uu_coexist`、`conn_count`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）。
+* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`stock_alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`connection_type`、`port_label`、`wifi_band`、`mesh_parent`、`mesh_parent_mac`、`uu_coexist`、`conn_count`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）以及 `stock_web_ready`（是否已保存本地原厂 `:80` 后台密码）。
   * `role`：`adblock_only`（通用域名过滤 · 真实 IP 直连，走 `:1054` 绝不经过转发，保留原厂 FFE/NPU）或 `direct_clean`（纯净直连 · UU 共存，跳过 DNS 过滤）。
   * 无线 `rate_source="wifi"` 由 `internal/wifi` 跨芯片驱动采集（联发科 `iw` / 高通 `apstats` + `wlanconfig`）。
-* **`PATCH /api/v1/devices/{mac}`**（需 CSRF）：更新 `alias`、`role`、`adblock_bypass`、`smart_home`、`internet_paused`、`pause_minutes`、`known`、`uu_coexist`（禁止暂停发起请求的当前设备 IP）。
+* **`POST /api/v1/devices/sync-stock-aliases`**（需 CSRF）：刷新原厂 `AccessDev` / `LaninfoDev` 表，使用原厂已设置的非空设备备注直接覆盖 ZTEPlus 对应设备的 `alias`（原厂未命名的设备保持不变）。
+* **`PATCH /api/v1/devices/{mac}`**（需 CSRF）：更新 `alias`（可选 `sync_stock: true`，在本地保存成功后尽最大努力通过已验证的原厂 `:80` 凭据同步回原厂，响应附 `stock_sync_ok` / `stock_sync_error`，同步失败不回滚本地保存）、`role`、`adblock_bypass`、`smart_home`、`internet_paused`、`pause_minutes`、`known`、`uu_coexist`（禁止暂停发起请求的当前设备 IP）。
 * **`PATCH /api/v1/devices`**（需 CSRF）：批量标记 `smart_home` / `known`（`macs` 1..512 项）。
 
 ---

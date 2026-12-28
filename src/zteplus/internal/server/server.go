@@ -152,6 +152,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/telemetry/stream", s.authRead(s.handleTelemetryStream))
 	mux.HandleFunc("GET /api/v1/telemetry/history", s.authRead(s.handleHistory))
 	mux.HandleFunc("GET /api/v1/telemetry/live", s.authRead(s.handleLive))
+	mux.HandleFunc("GET /api/v1/traffic/devices", s.authRead(s.handleDeviceTraffic))
+	mux.HandleFunc("GET /api/v1/traffic/devices/export", s.authRead(s.handleDeviceTrafficExport))
+	mux.HandleFunc("POST /api/v1/traffic/devices/export", s.authMutate(s.handleDeviceTrafficExport))
 
 	mux.HandleFunc("POST /api/v1/system/backup", s.authMutate(s.handleBackup))
 	mux.HandleFunc("GET /api/v1/system/backup/usb", s.authRead(s.handleUSBBackupList))
@@ -170,6 +173,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/system/snapshots/{id}", s.authMutate(s.handleSnapshotDelete))
 	// Devices.
 	mux.HandleFunc("GET /api/v1/devices", s.authRead(s.handleDevices))
+	mux.HandleFunc("POST /api/v1/devices/sync-stock-aliases", s.authMutate(s.handleSyncStockAliases))
 	mux.HandleFunc("PATCH /api/v1/devices/{mac}", s.authMutate(s.handleDevicePatch))
 	mux.HandleFunc("PATCH /api/v1/devices", s.authMutate(s.handleDeviceLabels))
 
@@ -828,6 +832,77 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"samples": s.be.Live(n)})
 }
 
+type deviceTrafficBackend interface {
+	DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficReport
+	MarkDeviceTrafficExported()
+}
+
+func parseDeviceTrafficDays(r *http.Request) int {
+	switch strings.TrimSpace(r.URL.Query().Get("days")) {
+	case "1":
+		return 1
+	case "30":
+		return 30
+	case "", "7":
+		return 7
+	default:
+		return intQuery(r, "days", 7, 1, 30)
+	}
+}
+
+func (s *Server) handleDeviceTraffic(w http.ResponseWriter, r *http.Request) {
+	tb, ok := s.be.(deviceTrafficBackend)
+	if !ok {
+		writeJSON(w, http.StatusOK, stewards.DeviceTrafficReport{
+			Days:               parseDeviceTrafficDays(r),
+			RetentionDays:      30,
+			PCDNRatioThreshold: 0.80,
+			PCDNMinUploadMiB:   512,
+			Devices:            []stewards.DeviceTrafficItem{},
+		})
+		return
+	}
+	days := parseDeviceTrafficDays(r)
+	writeJSON(w, http.StatusOK, tb.DeviceTraffic(days, false))
+}
+
+func (s *Server) handleDeviceTrafficExport(w http.ResponseWriter, r *http.Request) {
+	tb, ok := s.be.(deviceTrafficBackend)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "unsupported", "当前后端不支持导出按设备累计流量")
+		return
+	}
+	days := parseDeviceTrafficDays(r)
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "csv"
+	}
+	if format != "csv" && format != "json" {
+		writeError(w, http.StatusBadRequest, "invalid_format", "导出格式仅支持 csv 或 json")
+		return
+	}
+	if r.Method == http.MethodPost {
+		tb.MarkDeviceTrafficExported()
+	}
+	rep := tb.DeviceTraffic(days, format == "json")
+	stamp := time.Now().Format("20060102")
+	filename := fmt.Sprintf("zteplus-device-traffic-%dd-%s.%s", rep.Days, stamp, format)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(stewards.FormatDeviceTrafficCSV(rep))
+}
+
 func (s *Server) handleTelemetryStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -885,8 +960,34 @@ func (s *Server) handleTelemetryStream(w http.ResponseWriter, r *http.Request) {
 
 // ---- devices ----
 
+type deviceSyncBackend interface {
+	SyncStockAliases(ctx context.Context) (StockAliasSyncResult, error)
+	StockWebCredentialSaved() bool
+}
+
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.be.Devices()})
+	stockWebReady := false
+	if sb, ok := s.be.(deviceSyncBackend); ok {
+		stockWebReady = sb.StockWebCredentialSaved()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"devices":         s.be.Devices(),
+		"stock_web_ready": stockWebReady,
+	})
+}
+
+func (s *Server) handleSyncStockAliases(w http.ResponseWriter, r *http.Request) {
+	sb, ok := s.be.(deviceSyncBackend)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "unsupported", "当前后端不支持同步原厂设备备注")
+		return
+	}
+	res, err := sb.SyncStockAliases(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "sync_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleDeviceLabels(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,720 @@
+package stewards
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"zteplus/internal/model"
+	"zteplus/internal/util"
+)
+
+const (
+	defaultDeviceTrafficRetentionDays = 30
+	defaultDeviceTrafficMaxMACsPerDay = 256
+	defaultDeviceTrafficExportDays    = 7
+	deviceTrafficSnapshotMaxBytes     = 2 << 20 // 2 MiB uncompressed safety cap
+	deviceTrafficDirectGraceWindow    = 90 * time.Second
+	deviceTrafficCounterMaxGap        = 5 * time.Minute
+	deviceTrafficSaveHeadroomBytes    = 64 << 10
+)
+
+// DeviceDayTraffic stores one calendar day's accumulated client bytes for one MAC.
+type DeviceDayTraffic struct {
+	RxBytes  uint64 `json:"rx_bytes"`
+	TxBytes  uint64 `json:"tx_bytes"`
+	Source   string `json:"source,omitempty"`
+	LastSeen int64  `json:"last_seen,omitempty"`
+}
+
+// DeviceTrafficItem is one client's aggregated traffic over a requested day window.
+type DeviceTrafficItem struct {
+	MAC            string  `json:"mac"`
+	Name           string  `json:"name"`
+	IP             string  `json:"ip,omitempty"`
+	Vendor         string  `json:"vendor,omitempty"`
+	Online         bool    `json:"online"`
+	RxBytes        uint64  `json:"rx_bytes"`
+	TxBytes        uint64  `json:"tx_bytes"`
+	TotalBytes     uint64  `json:"total_bytes"`
+	UploadRatio    float64 `json:"upload_ratio"`
+	UploadRatioInf bool    `json:"upload_ratio_inf,omitempty"`
+	PCDNSuspect    bool    `json:"pcdn_suspect,omitempty"`
+	DaysActive     int     `json:"days_active"`
+	Source         string  `json:"source,omitempty"`
+}
+
+// DeviceTrafficDailyRow is one per-day breakdown row included in JSON exports.
+type DeviceTrafficDailyRow struct {
+	Date       string `json:"date"`
+	MAC        string `json:"mac"`
+	Name       string `json:"name"`
+	RxBytes    uint64 `json:"rx_bytes"`
+	TxBytes    uint64 `json:"tx_bytes"`
+	TotalBytes uint64 `json:"total_bytes"`
+	Source     string `json:"source,omitempty"`
+}
+
+// DeviceTrafficReport is the payload for GET /api/v1/traffic/devices and JSON exports.
+type DeviceTrafficReport struct {
+	Days               int                     `json:"days"`
+	SinceDate          string                  `json:"since_date"`
+	UntilDate          string                  `json:"until_date"`
+	RetentionDays      int                     `json:"retention_days"`
+	TrackedDays        int                     `json:"tracked_days"`
+	TotalRxBytes       uint64                  `json:"total_rx_bytes"`
+	TotalTxBytes       uint64                  `json:"total_tx_bytes"`
+	PCDNRatioThreshold float64                 `json:"pcdn_ratio_threshold"`
+	PCDNMinUploadMiB   uint64                  `json:"pcdn_min_upload_mib"`
+	LastExportedAt     string                  `json:"last_exported_at,omitempty"`
+	ExportOverdue      bool                    `json:"export_overdue"`
+	DaysSinceExport    int                     `json:"days_since_export,omitempty"`
+	Devices            []DeviceTrafficItem     `json:"devices"`
+	Daily              []DeviceTrafficDailyRow `json:"daily,omitempty"`
+}
+
+type deviceCounterBaseline struct {
+	rx uint64
+	tx uint64
+	at time.Time
+}
+
+type deviceTrafficSnapshot struct {
+	Version        int                                     `json:"version"`
+	SavedAt        string                                  `json:"saved_at,omitempty"`
+	LastExportedAt string                                  `json:"last_exported_at,omitempty"`
+	Days           map[string]map[string]*DeviceDayTraffic `json:"days"`
+}
+
+// DeviceTrafficLedger accumulates per-MAC client upload/download bytes across
+// Wi-Fi reconnects and counter resets, keeping a bounded rolling daily window
+// in memory with low-frequency gzipped snapshot persistence.
+type DeviceTrafficLedger struct {
+	mu             sync.Mutex
+	now            func() time.Time
+	maxDays        int
+	maxMACsPerDay  int
+	days           map[string]map[string]*DeviceDayTraffic
+	lastDirect     map[string]time.Time
+	lastCounter    map[string]deviceCounterBaseline
+	lastExportedAt time.Time
+	currentDay     string
+	dirty          bool
+}
+
+// NewDeviceTrafficLedger creates an empty rolling per-MAC traffic ledger.
+func NewDeviceTrafficLedger(now func() time.Time, maxDays int) *DeviceTrafficLedger {
+	if now == nil {
+		now = time.Now
+	}
+	if maxDays <= 0 {
+		maxDays = defaultDeviceTrafficRetentionDays
+	}
+	return &DeviceTrafficLedger{
+		now:           now,
+		maxDays:       maxDays,
+		maxMACsPerDay: defaultDeviceTrafficMaxMACsPerDay,
+		days:          make(map[string]map[string]*DeviceDayTraffic),
+		lastDirect:    make(map[string]time.Time),
+		lastCounter:   make(map[string]deviceCounterBaseline),
+		currentDay:    now().Format("2006-01-02"),
+	}
+}
+
+// RecordDelta adds a monotonic per-MAC byte delta from a direct counter source
+// ("wifi" or "port"). Returns true if the calendar day rolled over so callers
+// can trigger a low-frequency daily snapshot save outside the lock.
+func (l *DeviceTrafficLedger) RecordDelta(mac string, rxDelta, txDelta uint64, source string, at time.Time) bool {
+	if l == nil {
+		return false
+	}
+	norm, err := util.NormalizeMAC(mac)
+	if err != nil {
+		return false
+	}
+	if at.IsZero() {
+		at = l.now()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if source == "wifi" || source == "port" {
+		l.lastDirect[norm] = at
+	}
+	if rxDelta == 0 && txDelta == 0 {
+		return false
+	}
+	return l.recordDeltaLocked(norm, rxDelta, txDelta, source, at)
+}
+
+// RecordCounter tracks an absolute per-MAC byte counter (such as stock ZTE
+// LaninfoDev BytesReceived/BytesSend) and accumulates positive deltas only when
+// no direct LinkMeter reading has covered this MAC recently.
+func (l *DeviceTrafficLedger) RecordCounter(mac string, rxTotal, txTotal uint64, source string, at time.Time) bool {
+	if l == nil {
+		return false
+	}
+	norm, err := util.NormalizeMAC(mac)
+	if err != nil {
+		return false
+	}
+	if at.IsZero() {
+		at = l.now()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	prev, hasPrev := l.lastCounter[norm]
+	l.lastCounter[norm] = deviceCounterBaseline{rx: rxTotal, tx: txTotal, at: at}
+	if !hasPrev {
+		return false
+	}
+	// Never double-count clients already covered by direct LinkMeter deltas.
+	if source == "laninfo" {
+		if lastDir, ok := l.lastDirect[norm]; ok && at.Sub(lastDir) < deviceTrafficDirectGraceWindow {
+			return false
+		}
+	}
+	gap := at.Sub(prev.at)
+	if gap <= 0 || gap > deviceTrafficCounterMaxGap {
+		return false
+	}
+	if rxTotal < prev.rx || txTotal < prev.tx {
+		// Counter reset (e.g. reconnect): baseline was updated above; wait for next positive delta.
+		return false
+	}
+	rxDelta := rxTotal - prev.rx
+	txDelta := txTotal - prev.tx
+	if rxDelta == 0 && txDelta == 0 {
+		return false
+	}
+	return l.recordDeltaLocked(norm, rxDelta, txDelta, source, at)
+}
+
+func mergeTrafficSource(prev, next string) string {
+	if prev == "" {
+		return next
+	}
+	if next == "" || prev == next {
+		return prev
+	}
+	return "mixed"
+}
+
+func (l *DeviceTrafficLedger) recordDeltaLocked(mac string, rxDelta, txDelta uint64, source string, at time.Time) bool {
+	dayKey := at.Format("2006-01-02")
+	rolled := l.currentDay != "" && dayKey != l.currentDay && l.dirty
+	l.currentDay = dayKey
+
+	bucket := l.days[dayKey]
+	if bucket == nil {
+		bucket = make(map[string]*DeviceDayTraffic)
+		l.days[dayKey] = bucket
+	}
+	entry := bucket[mac]
+	if entry == nil {
+		entry = &DeviceDayTraffic{}
+		bucket[mac] = entry
+	}
+	entry.RxBytes += rxDelta
+	entry.TxBytes += txDelta
+	entry.Source = mergeTrafficSource(entry.Source, source)
+	entry.LastSeen = at.Unix()
+	l.dirty = true
+
+	l.pruneLocked(at)
+	if len(bucket) > l.maxMACsPerDay {
+		trimDayBucket(bucket, l.maxMACsPerDay)
+	}
+	return rolled
+}
+
+func trimDayBucket(bucket map[string]*DeviceDayTraffic, maxEntries int) {
+	if len(bucket) <= maxEntries {
+		return
+	}
+	type pair struct {
+		mac   string
+		total uint64
+	}
+	items := make([]pair, 0, len(bucket))
+	for mac, d := range bucket {
+		items = append(items, pair{mac: mac, total: d.RxBytes + d.TxBytes})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].total != items[j].total {
+			return items[i].total < items[j].total
+		}
+		return items[i].mac > items[j].mac
+	})
+	drop := len(bucket) - maxEntries
+	for i := 0; i < drop; i++ {
+		delete(bucket, items[i].mac)
+	}
+}
+
+func (l *DeviceTrafficLedger) pruneLocked(now time.Time) {
+	cutoff := util.DayFloor(now).AddDate(0, 0, -(l.maxDays - 1)).Format("2006-01-02")
+	for dayKey := range l.days {
+		if dayKey < cutoff {
+			delete(l.days, dayKey)
+			l.dirty = true
+		}
+	}
+	// Trim stale tracking baselines so departed guest MACs do not accumulate.
+	for mac, ts := range l.lastDirect {
+		if now.Sub(ts) > 24*time.Hour {
+			delete(l.lastDirect, mac)
+		}
+	}
+	for mac, b := range l.lastCounter {
+		if now.Sub(b.at) > 24*time.Hour {
+			delete(l.lastCounter, mac)
+		}
+	}
+}
+
+// MarkExported records a user export timestamp so the 7-day reminder resets.
+func (l *DeviceTrafficLedger) MarkExported(at time.Time) {
+	if l == nil {
+		return
+	}
+	if at.IsZero() {
+		at = l.now()
+	}
+	l.mu.Lock()
+	l.lastExportedAt = at.UTC()
+	l.dirty = true
+	l.mu.Unlock()
+}
+
+// Dirty reports whether the ledger has unsaved updates.
+func (l *DeviceTrafficLedger) Dirty() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dirty
+}
+
+// Load restores a gzipped snapshot from path. Missing files return nil.
+func (l *DeviceTrafficLedger) Load(path string) error {
+	if l == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(gz, deviceTrafficSnapshotMaxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > deviceTrafficSnapshotMaxBytes {
+		return errors.New("device traffic snapshot exceeds safety size limit")
+	}
+	var snap deviceTrafficSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return err
+	}
+
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.days = make(map[string]map[string]*DeviceDayTraffic, len(snap.Days))
+	for dayKey, macs := range snap.Days {
+		if _, err := time.Parse("2006-01-02", dayKey); err != nil {
+			continue
+		}
+		bucket := make(map[string]*DeviceDayTraffic, len(macs))
+		for mac, entry := range macs {
+			if entry == nil || (entry.RxBytes == 0 && entry.TxBytes == 0) {
+				continue
+			}
+			norm, err := util.NormalizeMAC(mac)
+			if err != nil {
+				continue
+			}
+			cp := *entry
+			bucket[norm] = &cp
+		}
+		if len(bucket) > 0 {
+			trimDayBucket(bucket, l.maxMACsPerDay)
+			l.days[dayKey] = bucket
+		}
+	}
+	if snap.LastExportedAt != "" {
+		if ts, err := time.Parse(time.RFC3339, snap.LastExportedAt); err == nil {
+			l.lastExportedAt = ts.UTC()
+		}
+	}
+	l.currentDay = now.Format("2006-01-02")
+	l.pruneLocked(now)
+	l.dirty = false
+	return nil
+}
+
+// Save writes a compact gzipped snapshot atomically if disk free space stays
+// above minFreeBytes + 64 KiB safety headroom.
+func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace func(string) (int64, error), force bool) error {
+	if l == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	now := l.now()
+	l.mu.Lock()
+	if !force && !l.dirty {
+		l.mu.Unlock()
+		return nil
+	}
+	l.pruneLocked(now)
+	snap := deviceTrafficSnapshot{
+		Version: 1,
+		SavedAt: now.UTC().Format(time.RFC3339),
+		Days:    make(map[string]map[string]*DeviceDayTraffic, len(l.days)),
+	}
+	if !l.lastExportedAt.IsZero() {
+		snap.LastExportedAt = l.lastExportedAt.UTC().Format(time.RFC3339)
+	}
+	for dayKey, bucket := range l.days {
+		if len(bucket) == 0 {
+			continue
+		}
+		cpBucket := make(map[string]*DeviceDayTraffic, len(bucket))
+		for mac, entry := range bucket {
+			cp := *entry
+			cpBucket[mac] = &cp
+		}
+		snap.Days[dayKey] = cpBucket
+	}
+	l.mu.Unlock()
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if freeSpace != nil && minFreeBytes > 0 {
+		if free, err := freeSpace(dir); err == nil && free < minFreeBytes+deviceTrafficSaveHeadroomBytes {
+			return fmt.Errorf("device traffic snapshot skipped: free space %d below floor %d", free, minFreeBytes)
+		}
+	}
+
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(gz).Encode(snap); err != nil {
+		_ = gz.Close()
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+
+	l.mu.Lock()
+	l.dirty = false
+	l.mu.Unlock()
+	return nil
+}
+
+func resolveDeviceDisplayName(d model.Device, mac string) string {
+	for _, s := range []string{d.Alias, d.StockAlias, d.MeshName, d.Hostname, d.Vendor, d.IP} {
+		if v := strings.TrimSpace(s); v != "" {
+			return v
+		}
+	}
+	return mac
+}
+
+// Report aggregates per-MAC cumulative upload/download traffic over the last
+// `days` calendar days (inclusive of today) and evaluates PCDN suspect flags
+// and the 7-day export reminder.
+func (l *DeviceTrafficLedger) Report(days int, devices []model.Device, ratioThreshold float64, minUploadMiB uint64, includeDaily bool) DeviceTrafficReport {
+	if days <= 0 {
+		days = defaultDeviceTrafficExportDays
+	}
+	if l != nil && days > l.maxDays {
+		days = l.maxDays
+	} else if days > defaultDeviceTrafficRetentionDays {
+		days = defaultDeviceTrafficRetentionDays
+	}
+	if ratioThreshold <= 0 {
+		ratioThreshold = 0.80
+	}
+	if minUploadMiB == 0 {
+		minUploadMiB = 512
+	}
+
+	now := time.Now()
+	maxDays := defaultDeviceTrafficRetentionDays
+	if l != nil {
+		now = l.now()
+		maxDays = l.maxDays
+	}
+	today := util.DayFloor(now)
+	since := today.AddDate(0, 0, -(days - 1))
+	sinceKey := since.Format("2006-01-02")
+	untilKey := today.Format("2006-01-02")
+
+	devByMAC := make(map[string]model.Device, len(devices))
+	for _, d := range devices {
+		if d.Internal || d.MAC == "" {
+			continue
+		}
+		devByMAC[d.MAC] = d
+	}
+
+	rep := DeviceTrafficReport{
+		Days:               days,
+		SinceDate:          sinceKey,
+		UntilDate:          untilKey,
+		RetentionDays:      maxDays,
+		PCDNRatioThreshold: ratioThreshold,
+		PCDNMinUploadMiB:   minUploadMiB,
+		Devices:            []DeviceTrafficItem{},
+	}
+	if l == nil {
+		return rep
+	}
+
+	type agg struct {
+		rx, tx     uint64
+		daysActive int
+		source     string
+	}
+	byMAC := make(map[string]*agg)
+	var allKeys []string
+	var windowKeys []string
+	var totalStoredBytes uint64
+
+	l.mu.Lock()
+	l.pruneLocked(now)
+	lastExported := l.lastExportedAt
+	for dayKey, bucket := range l.days {
+		if len(bucket) == 0 {
+			continue
+		}
+		allKeys = append(allKeys, dayKey)
+		inWindow := dayKey >= sinceKey && dayKey <= untilKey
+		if inWindow {
+			windowKeys = append(windowKeys, dayKey)
+		}
+		for mac, entry := range bucket {
+			totalStoredBytes += entry.RxBytes + entry.TxBytes
+			if !inWindow {
+				continue
+			}
+			a := byMAC[mac]
+			if a == nil {
+				a = &agg{}
+				byMAC[mac] = a
+			}
+			a.rx += entry.RxBytes
+			a.tx += entry.TxBytes
+			a.daysActive++
+			a.source = mergeTrafficSource(a.source, entry.Source)
+		}
+	}
+	sort.Strings(allKeys)
+	sort.Strings(windowKeys)
+	if includeDaily && len(windowKeys) > 0 {
+		for _, dayKey := range windowKeys {
+			bucket := l.days[dayKey]
+			macs := make([]string, 0, len(bucket))
+			for mac := range bucket {
+				macs = append(macs, mac)
+			}
+			sort.Strings(macs)
+			for _, mac := range macs {
+				e := bucket[mac]
+				if e == nil || (e.RxBytes == 0 && e.TxBytes == 0) {
+					continue
+				}
+				d := devByMAC[mac]
+				rep.Daily = append(rep.Daily, DeviceTrafficDailyRow{
+					Date:       dayKey,
+					MAC:        mac,
+					Name:       resolveDeviceDisplayName(d, mac),
+					RxBytes:    e.RxBytes,
+					TxBytes:    e.TxBytes,
+					TotalBytes: e.RxBytes + e.TxBytes,
+					Source:     e.Source,
+				})
+			}
+		}
+	}
+	l.mu.Unlock()
+
+	rep.TrackedDays = len(allKeys)
+	minUpBytes := minUploadMiB << 20
+	items := make([]DeviceTrafficItem, 0, len(byMAC))
+	for mac, a := range byMAC {
+		d := devByMAC[mac]
+		total := a.rx + a.tx
+		rep.TotalRxBytes += a.rx
+		rep.TotalTxBytes += a.tx
+		var ratio float64
+		ratioInf := false
+		if a.rx > 0 {
+			ratio = math.Round((float64(a.tx)/float64(a.rx))*1000) / 1000
+		} else if a.tx > 0 {
+			ratioInf = true
+		}
+		suspect := a.tx >= minUpBytes && (ratioInf || ratio >= ratioThreshold)
+		items = append(items, DeviceTrafficItem{
+			MAC:            mac,
+			Name:           resolveDeviceDisplayName(d, mac),
+			IP:             d.IP,
+			Vendor:         d.Vendor,
+			Online:         d.Online,
+			RxBytes:        a.rx,
+			TxBytes:        a.tx,
+			TotalBytes:     total,
+			UploadRatio:    ratio,
+			UploadRatioInf: ratioInf,
+			PCDNSuspect:    suspect,
+			DaysActive:     a.daysActive,
+			Source:         a.source,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].TotalBytes != items[j].TotalBytes {
+			return items[i].TotalBytes > items[j].TotalBytes
+		}
+		return items[i].MAC < items[j].MAC
+	})
+	rep.Devices = items
+
+	if !lastExported.IsZero() {
+		rep.LastExportedAt = lastExported.UTC().Format(time.RFC3339)
+	}
+	if len(allKeys) > 0 && totalStoredBytes > 0 {
+		if !lastExported.IsZero() {
+			elapsed := now.Sub(lastExported)
+			if elapsed >= 0 {
+				rep.DaysSinceExport = int(elapsed / (24 * time.Hour))
+				rep.ExportOverdue = elapsed >= defaultDeviceTrafficExportDays*24*time.Hour
+			}
+		} else if oldest, err := time.ParseInLocation("2006-01-02", allKeys[0], today.Location()); err == nil {
+			ageDays := int(today.Sub(oldest)/(24*time.Hour)) + 1
+			if ageDays < len(allKeys) {
+				ageDays = len(allKeys)
+			}
+			rep.DaysSinceExport = ageDays
+			rep.ExportOverdue = ageDays >= defaultDeviceTrafficExportDays
+		}
+	}
+	return rep
+}
+
+func csvSafeCell(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if s == "" {
+		return ""
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t':
+		return "'" + s
+	}
+	return s
+}
+
+func bytesToMiBString(v uint64) string {
+	return strconv.FormatFloat(float64(v)/(1024*1024), 'f', 2, 64)
+}
+
+// FormatDeviceTrafficCSV renders a UTF-8 BOM CSV with formula-injection safety.
+func FormatDeviceTrafficCSV(rep DeviceTrafficReport) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0xEF, 0xBB, 0xBF})
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{
+		"统计范围", "MAC", "设备名称", "IP", "厂商", "当前在线",
+		"下载(字节)", "下载(MiB)", "上传(字节)", "上传(MiB)", "总流量(MiB)",
+		"上下行比", "疑似PCDN", "活跃天数", "统计来源",
+	})
+	scope := fmt.Sprintf("%s ~ %s (%d天)", rep.SinceDate, rep.UntilDate, rep.Days)
+	for _, item := range rep.Devices {
+		online := "离线"
+		if item.Online {
+			online = "在线"
+		}
+		ratio := "0"
+		if item.UploadRatioInf {
+			ratio = "∞"
+		} else if item.RxBytes > 0 {
+			ratio = strconv.FormatFloat(item.UploadRatio, 'f', 3, 64)
+		}
+		suspect := "否"
+		if item.PCDNSuspect {
+			suspect = "是"
+		}
+		_ = w.Write([]string{
+			scope,
+			item.MAC,
+			csvSafeCell(item.Name),
+			csvSafeCell(item.IP),
+			csvSafeCell(item.Vendor),
+			online,
+			strconv.FormatUint(item.RxBytes, 10),
+			bytesToMiBString(item.RxBytes),
+			strconv.FormatUint(item.TxBytes, 10),
+			bytesToMiBString(item.TxBytes),
+			bytesToMiBString(item.TotalBytes),
+			ratio,
+			suspect,
+			strconv.Itoa(item.DaysActive),
+			item.Source,
+		})
+	}
+	w.Flush()
+	return buf.Bytes()
+}

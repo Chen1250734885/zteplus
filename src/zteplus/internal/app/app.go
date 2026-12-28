@@ -148,6 +148,10 @@ type App struct {
 	devs           *stewards.DeviceRegistry
 	mon            *stewards.Monitor
 	links          stewards.LinkMeter
+	devTraffic     *stewards.DeviceTrafficLedger
+	devTrafficPath string
+	devTrafficMu   sync.Mutex
+	devTrafficSave time.Time
 	dualWANDNS     *stewards.DualWANDNSObserver
 	dualWANRouteMu sync.Mutex
 	dualWANRoute   stewards.DualWANDNSRoute
@@ -408,6 +412,16 @@ func New(opts Options) (*App, error) {
 	}
 	a.wifiDrv = wifi.NewDriver(a.hw.WiFiVendor, commandRunner{})
 	a.links.SetWiFiVendor(a.hw.WiFiVendor)
+	a.devTraffic = stewards.NewDeviceTrafficLedger(a.now, 30)
+	a.devTrafficPath = filepath.Join(filepath.Dir(store.Path()), "device-traffic.json.gz")
+	if err := a.devTraffic.Load(a.devTrafficPath); err != nil {
+		a.log.Printf("device traffic ledger load skipped: %v", err)
+	}
+	a.links.OnDelta = func(mac string, rxBytes, txBytes uint64, source string, at time.Time) {
+		if a.devTraffic != nil && a.devTraffic.RecordDelta(mac, rxBytes, txBytes, source, at) {
+			go a.saveDeviceTraffic(false)
+		}
+	}
 	plugCapMB := a.hw.EffectivePluginMemoryCapMB(cfg.Plugins.MemoryCapMB)
 	a.hw.Limits.PluginMemoryCapMB = plugCapMB
 	a.hwLimits = a.hw.EffectiveLimits()
@@ -876,8 +890,45 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		a.modeMu.Unlock()
 		a.mon.Flush()
+		a.saveDeviceTraffic(true)
 	})
 	return first
+}
+
+func (a *App) saveDeviceTraffic(force bool) {
+	if a.devTraffic == nil || a.devTrafficPath == "" {
+		return
+	}
+	a.devTrafficMu.Lock()
+	defer a.devTrafficMu.Unlock()
+	now := a.now()
+	if !force && !a.devTrafficSave.IsZero() && now.Sub(a.devTrafficSave) < time.Minute {
+		return
+	}
+	floor := a.store.Get().Plugins.FlashFloorBytes
+	if err := a.devTraffic.Save(a.devTrafficPath, floor, a.freeFunc, false); err != nil {
+		a.log.Printf("device traffic ledger save: %v", err)
+		return
+	}
+	a.devTrafficSave = now
+}
+
+// DeviceTraffic returns per-MAC cumulative upload/download traffic over the
+// last `days` calendar days (1..30) along with PCDN suspect flags and export
+// reminder metadata.
+func (a *App) DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficReport {
+	cfg := a.store.Get()
+	return a.devTraffic.Report(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily)
+}
+
+// MarkDeviceTrafficExported records a manual export timestamp and persists the
+// compact gzipped ledger (rate-limited and flash-floor guarded).
+func (a *App) MarkDeviceTrafficExported() {
+	if a.devTraffic == nil {
+		return
+	}
+	a.devTraffic.MarkExported(a.now())
+	a.saveDeviceTraffic(false)
 }
 
 // SecGuard exposes the security steward for the daemon's 30 s loop.
@@ -1420,6 +1471,26 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 	}
 	if a.mesh != nil && meshLinks != nil && !appliedPost {
 		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
+	}
+	if a.devTraffic != nil && a.mesh != nil {
+		if meshLinks == nil {
+			meshLinks = a.mesh.ClientLinks()
+		}
+		now := a.now()
+		dayRolled := false
+		for _, d := range devs {
+			if !d.Online || d.Internal || d.MAC == "" {
+				continue
+			}
+			if meta, ok := meshLinks[d.MAC]; ok && (meta.RxBytes > 0 || meta.TxBytes > 0) {
+				if a.devTraffic.RecordCounter(d.MAC, meta.RxBytes, meta.TxBytes, "laninfo", now) {
+					dayRolled = true
+				}
+			}
+		}
+		if dayRolled {
+			go a.saveDeviceTraffic(false)
+		}
 	}
 	a.devs.SetTraffic(devs)
 }
@@ -2468,15 +2539,110 @@ func (a *App) LabelDevices(req server.DeviceLabels) error {
 	return nil
 }
 
+// SyncStockAliases refreshes stock ZTE device tables (AccessDev + LaninfoDev)
+// and overwrites the local ZTEPlus alias for every non-internal device that has
+// a non-empty stock alias, leaving devices without a stock alias untouched.
+func (a *App) SyncStockAliases(ctx context.Context) (server.StockAliasSyncResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return server.StockAliasSyncResult{}, ctx.Err()
+	}
+	devs := a.devs.Refresh()
+	var links map[string]stewards.DeviceLinkMeta
+	if a.mesh != nil {
+		links = a.mesh.ForceClientLinks()
+	}
+	stewards.ApplyDeviceLinkMeta(devs, links)
+
+	a.modeMu.Lock()
+	changes := make(map[string]config.DeviceOverride)
+	var res server.StockAliasSyncResult
+	res.OK = true
+	for _, d := range devs {
+		if d.Internal || d.MAC == "" {
+			continue
+		}
+		stockName := stewards.TruncateDeviceAlias(d.StockAlias)
+		if stockName == "" {
+			res.Skipped++
+			continue
+		}
+		cur, ok := a.devs.Get(d.MAC)
+		if !ok {
+			cur = d
+		}
+		if cur.Alias == stockName {
+			res.Unchanged++
+			continue
+		}
+		ov := deviceOverride(cur)
+		ov.Alias = stockName
+		if err := stewards.ValidateDevicePatch(ov); err != nil {
+			res.Skipped++
+			continue
+		}
+		changes[d.MAC] = ov
+		res.Updated++
+	}
+	if len(changes) > 0 {
+		if err := a.store.Update(func(c *config.Config) error {
+			if c.Devices == nil {
+				c.Devices = make(map[string]config.DeviceOverride)
+			}
+			for mac, ov := range changes {
+				c.Devices[mac] = ov
+			}
+			return nil
+		}); err != nil {
+			a.modeMu.Unlock()
+			return server.StockAliasSyncResult{}, err
+		}
+		for mac, ov := range changes {
+			_, _, _ = a.devs.Update(mac, ov)
+		}
+	}
+	a.modeMu.Unlock()
+	res.Devices = a.Devices()
+	return res, nil
+}
+
 // UpdateDevice implements server.Backend.  Persisting a device override must
 // never disturb crash fallback or safe mode, so capture is only re-applied
 // while the supervisor is genuinely "running".
 func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, error) {
+	dev, norm, err := a.updateDeviceLocked(mac, patch)
+	if err != nil {
+		return dev, err
+	}
+	// Best-effort push-back to stock :80 runs AFTER releasing a.modeMu so slow
+	// local HTTP I/O never stalls device/DNS locks and never rolls back the
+	// local alias save on failure.
+	if patch.SyncStock && patch.Alias != nil {
+		alias := strings.TrimSpace(*patch.Alias)
+		if alias != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			syncErr := a.SetStockDeviceName(ctx, norm, alias)
+			cancel()
+			ok := syncErr == nil
+			dev.StockSyncOK = &ok
+			if syncErr != nil {
+				dev.StockSyncError = syncErr.Error()
+			} else {
+				dev.StockAlias = alias
+				if a.mesh != nil {
+					a.mesh.Invalidate()
+				}
+			}
+		}
+	}
+	return dev, nil
+}
+
+func (a *App) updateDeviceLocked(mac string, patch server.DevicePatch) (model.Device, string, error) {
 	a.modeMu.Lock()
 	defer a.modeMu.Unlock()
 	cur, ok := a.devs.Get(mac)
 	if patch.Paused != nil && (!ok || cur.Internal) {
-		return model.Device{}, errors.New("只能控制设备列表中的终端")
+		return model.Device{}, "", errors.New("只能控制设备列表中的终端")
 	}
 	if !ok {
 		cur = model.Device{MAC: mac, Role: model.RoleSmart}
@@ -2504,7 +2670,7 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 	var until time.Time
 	if patch.PauseMinutes != 0 {
 		if patch.Paused == nil || !*patch.Paused || patch.PauseMinutes < 1 || patch.PauseMinutes > 1440 {
-			return model.Device{}, errors.New("临时暂停时长需在 1 至 1440 分钟之间")
+			return model.Device{}, "", errors.New("临时暂停时长需在 1 至 1440 分钟之间")
 		}
 		until = time.Now().Add(time.Duration(patch.PauseMinutes) * time.Minute)
 	}
@@ -2533,25 +2699,25 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 		ov.UUCoexist = *patch.UUCoexist
 	}
 	if err := stewards.ValidateDevicePatch(ov); err != nil {
-		return model.Device{}, err
+		return model.Device{}, "", err
 	}
 	norm, err := util.NormalizeMAC(mac)
 	if err != nil {
-		return model.Device{}, err
+		return model.Device{}, "", err
 	}
 	policyChanged := cur.Role != ov.Role || cur.AdblockBypass != ov.AdblockBypass || cur.UUCoexist != ov.UUCoexist
 	if patch.Paused != nil && policyChanged {
-		return model.Device{}, errors.New("请单独调整上网权限")
+		return model.Device{}, "", errors.New("请单独调整上网权限")
 	}
 	var rollback func() error
 	var accessSyncNow time.Time
 	if patch.Paused != nil {
 		if err := a.dpEngineBlockedErr(); err != nil {
-			return model.Device{}, err
+			return model.Device{}, "", err
 		}
 		p, ok := a.dp.(accessPlane)
 		if !ok {
-			return model.Device{}, errors.New("当前系统不支持暂停上网")
+			return model.Device{}, "", errors.New("当前系统不支持暂停上网")
 		}
 		cfg := a.store.Get()
 		accessSyncNow = time.Now()
@@ -2574,7 +2740,7 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 		}
 		if err := p.SyncAccess(context.Background(), after); err != nil {
 			a.accessDirty = true
-			return model.Device{}, errors.Join(err, rollback())
+			return model.Device{}, "", errors.Join(err, rollback())
 		}
 	}
 	curBefore := cur
@@ -2590,11 +2756,11 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 			if rollback != nil {
 				err = errors.Join(err, rollback())
 			}
-			return model.Device{}, err
+			return model.Device{}, "", err
 		}
 		_, cur, err = a.devs.Update(norm, ov)
 		if err != nil {
-			return model.Device{}, err
+			return model.Device{}, "", err
 		}
 	}
 	if patch.Paused != nil {
@@ -2625,7 +2791,7 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 		dev.AccessV4, dev.AccessV6 = a.accessStatus()
 	}
 	if !policyChanged || a.dpEngineFailed.Load() {
-		return dev, nil
+		return dev, norm, nil
 	}
 	cfg := a.store.Get()
 	localDNSActive := a.localDNSNeeded(cfg) && a.dns != nil && a.dns.Running()
@@ -2655,11 +2821,11 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 				revertErr = a.dp.Apply(context.Background(), model.ModeBypass, a.buildDevicePolicy(a.store.Get(), localDNSActive))
 			}
 			a.dnsSyncMu.Unlock()
-			return dev, errors.Join(errors.New("应用设备 DNS 策略失败"), err, revertErr)
+			return dev, norm, errors.Join(errors.New("应用设备 DNS 策略失败"), err, revertErr)
 		}
 	}
 	a.dnsSyncMu.Unlock()
-	return dev, nil
+	return dev, norm, nil
 }
 
 func (a *App) setAdblockLastErr(msg string) {

@@ -190,6 +190,9 @@ func (r *DeviceRegistry) Refresh() []model.Device {
 				if rec.dev.Hostname != "" && cur.dev.Hostname == "" {
 					cur.dev.Hostname = rec.dev.Hostname
 				}
+				if rec.dev.StockAlias != "" {
+					cur.dev.StockAlias = rec.dev.StockAlias
+				}
 				if rec.dev.Interface != "" {
 					cur.dev.Interface = rec.dev.Interface
 				}
@@ -272,6 +275,11 @@ func (r *DeviceRegistry) mergeLocked(mac string, arp model.Device, meta dhcpInfo
 	dev.Internal = meta.isContainer
 	if lease.Hostname != "" {
 		dev.Hostname = lease.Hostname
+	}
+	if lease.StockAlias != "" {
+		dev.StockAlias = lease.StockAlias
+	} else if meta.reported {
+		dev.StockAlias = ""
 	}
 	if lease.Interface != "" {
 		dev.Interface = lease.Interface
@@ -514,6 +522,9 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 			d.BehindMesh = !staleWiredConflict && (meta.BehindMesh || meta.MeshParent != "" || meta.MeshParentMAC != "")
 			d.IsMeshNode = meta.IsMeshNode
 			d.MeshName = meta.MeshName
+			if meta.StockAlias != "" {
+				d.StockAlias = meta.StockAlias
+			}
 			if meta.IPv6 != "" {
 				d.IPv6 = meta.IPv6
 			}
@@ -716,12 +727,14 @@ func ParseAccessDev(b []byte) []dhcpInfo {
 		iface := strings.TrimSpace(row["Interface"])
 		lowIface := strings.ToLower(iface)
 		isContainer := strings.HasPrefix(lowIface, "veth") || strings.HasPrefix(lowIface, "vcli")
+		host := cleanHostname(row["HostName"])
 		out = append(out, dhcpInfo{
 			dev: model.Device{
-				MAC:       mac,
-				IP:        ip,
-				Hostname:  cleanHostname(row["HostName"]),
-				Interface: iface,
+				MAC:        mac,
+				IP:         ip,
+				Hostname:   host,
+				StockAlias: cleanStockAlias(row["AliasName"], "", host, mac, ip),
+				Interface:  iface,
 			},
 			vendorClass: strings.TrimSpace(row["VendorClassID"]),
 			isContainer: isContainer,
@@ -857,6 +870,23 @@ func ParseDHCPLeases(b []byte) []model.Device {
 		out = append(out, model.Device{MAC: mac, IP: f[2], Hostname: host, Online: true})
 	}
 	return out
+}
+
+// TruncateDeviceAlias truncates s to at most 64 UTF-8 bytes without splitting
+// multi-byte runes, matching ValidateDevicePatch.
+func TruncateDeviceAlias(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 64 {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > 64 {
+			break
+		}
+		n = i
+	}
+	return strings.TrimSpace(s[:n])
 }
 
 // ValidateDevicePatch is shared by the HTTP layer.

@@ -18,6 +18,26 @@ func (a *App) StockWebSupported() bool {
 	return a.stockWeb != nil
 }
 
+// StockWebCredentialSaved reports whether the local stock :80 admin password
+// has been verified and saved (usable directly by authenticated console actions
+// such as syncing a renamed device back to the stock router UI).
+func (a *App) StockWebCredentialSaved() bool {
+	return a.StockWebSupported() && a.stockWeb.CredMeta().Saved
+}
+
+// SetStockDeviceName pushes a renamed device alias back to local ZTE stock :80
+// using the saved admin credential. Unlike AI MCP tools, this is invoked only
+// by an explicit admin console action and does not require AI MCP to be on.
+func (a *App) SetStockDeviceName(ctx context.Context, mac, name string) error {
+	if !a.StockWebSupported() {
+		return errors.New("当前平台不支持同步备注到中兴原厂")
+	}
+	if !a.stockWeb.CredMeta().Saved {
+		return errors.New("尚未验证并保存原厂后台密码，请先在「AI 与 MCP」中验证原厂后台密码")
+	}
+	return a.stockWeb.SetDeviceName(ctx, mac, name)
+}
+
 // StockWebStatus returns the secret-free status view for Web UI and GET /api/v1/ai.
 func (a *App) StockWebStatus() stockweb.StatusView {
 	supported := a.StockWebSupported()

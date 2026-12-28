@@ -121,6 +121,9 @@ type Device struct {
 	IP             string    `json:"ip,omitempty"`
 	Hostname       string    `json:"hostname,omitempty"`
 	Alias          string    `json:"alias,omitempty"`
+	StockAlias     string    `json:"stock_alias,omitempty"`
+	StockSyncOK    *bool     `json:"stock_sync_ok,omitempty"`
+	StockSyncError string    `json:"stock_sync_error,omitempty"`
 	Icon           string    `json:"icon,omitempty"`
 	Role           Role      `json:"role"`
 	AdblockBypass  bool      `json:"adblock_bypass"`

@@ -54,10 +54,11 @@ type Backend struct {
 	devices map[string]*model.Device
 	order   []string
 
-	buckets []model.TrafficBucket
-	samples *util.Ring[model.TrafficSample]
-	wan     model.WANStatus
-	started time.Time
+	buckets    []model.TrafficBucket
+	samples    *util.Ring[model.TrafficSample]
+	devTraffic *stewards.DeviceTrafficLedger
+	wan        model.WANStatus
+	started    time.Time
 
 	notifications server.NotificationView
 	deliveries    *util.Ring[stewards.Delivery]
@@ -126,16 +127,16 @@ type Backend struct {
 
 // Sample device identities (documentation-only MACs, locally administered).
 var sampleDevices = []struct {
-	mac, ip, host, alias, vendor string
-	role                         model.Role
-	uu, known, online            bool
+	mac, ip, host, alias, stockAlias, vendor string
+	role                                     model.Role
+	uu, known, online                        bool
 }{
-	{"02:11:22:33:44:01", "192.168.5.11", "iPhone-15", "我的手机", "Apple", model.RoleAdblockOnly, false, true, true},
-	{"02:11:22:33:44:02", "192.168.5.12", "MacBook-Pro", "工作笔记本", "Apple", model.RoleAdblockOnly, false, true, true},
-	{"02:11:22:33:44:03", "192.168.5.13", "MiTV-65", "客厅电视", "Xiaomi", model.RoleAdblockOnly, false, true, true},
-	{"02:11:22:33:44:04", "192.168.5.14", "PS5-01", "游戏机 (UU)", "Sony", model.RoleDirectClean, true, true, true},
-	{"02:11:22:33:44:05", "192.168.5.15", "Redmi-Note", "家人手机", "Xiaomi", model.RoleAdblockOnly, false, true, true},
-	{"02:11:22:33:44:06", "192.168.5.96", "unknown-host", "", "", model.RoleAdblockOnly, false, false, true},
+	{"02:11:22:33:44:01", "192.168.5.11", "iPhone-15", "我的手机", "我的 iPhone", "Apple", model.RoleAdblockOnly, false, true, true},
+	{"02:11:22:33:44:02", "192.168.5.12", "MacBook-Pro", "工作笔记本", "书房 MacBook", "Apple", model.RoleAdblockOnly, false, true, true},
+	{"02:11:22:33:44:03", "192.168.5.13", "MiTV-65", "", "客厅大电视", "Xiaomi", model.RoleAdblockOnly, false, true, true},
+	{"02:11:22:33:44:04", "192.168.5.14", "PS5-01", "游戏机 (UU)", "PS5 主机", "Sony", model.RoleDirectClean, true, true, true},
+	{"02:11:22:33:44:05", "192.168.5.15", "Redmi-Note", "家人手机", "", "Xiaomi", model.RoleAdblockOnly, false, true, true},
+	{"02:11:22:33:44:06", "192.168.5.96", "unknown-host", "", "", "", model.RoleAdblockOnly, false, false, true},
 }
 
 // New creates the simulator without starting any proxy core server.
@@ -179,6 +180,7 @@ func New() (*Backend, error) {
 	b.updatePkgSize = 1_536_000
 	b.feeds = map[string]server.FeedStatus{}
 	b.buildDevices()
+	b.buildDeviceTraffic(now)
 	b.buildHistory(now)
 	b.buildLogs(now)
 	b.buildNotifications()
@@ -226,13 +228,42 @@ func (b *Backend) buildDevices() {
 	now := b.now()
 	for i, s := range sampleDevices {
 		d := &model.Device{
-			MAC: s.mac, IP: s.ip, Hostname: s.host, Alias: s.alias, Vendor: s.vendor,
+			MAC: s.mac, IP: s.ip, Hostname: s.host, Alias: s.alias, StockAlias: s.stockAlias, Vendor: s.vendor,
 			Role: s.role, UUCoexist: s.uu, Known: s.known, Online: s.online,
 			LastSeen: now.Add(-time.Duration(3+i) * time.Minute),
 		}
 		b.devices[s.mac] = d
 		b.order = append(b.order, s.mac)
 	}
+}
+
+func (b *Backend) buildDeviceTraffic(now time.Time) {
+	b.devTraffic = stewards.NewDeviceTrafficLedger(b.now, 30)
+	// Seed 9 days of synthetic per-MAC traffic so dev-mock demonstrates 1d/7d/30d
+	// rankings, PCDN suspect highlighting, and the 7-day export reminder.
+	const mib = 1024 * 1024
+	for dayOffset := 8; dayOffset >= 0; dayOffset-- {
+		ts := now.AddDate(0, 0, -dayOffset)
+		b.devTraffic.RecordDelta("02:11:22:33:44:01", uint64(680+dayOffset*40)*mib, uint64(95+dayOffset*5)*mib, "wifi", ts)
+		b.devTraffic.RecordDelta("02:11:22:33:44:02", uint64(1420+dayOffset*60)*mib, uint64(310+dayOffset*20)*mib, "wifi", ts)
+		b.devTraffic.RecordDelta("02:11:22:33:44:03", uint64(2400+dayOffset*90)*mib, uint64(45+dayOffset*3)*mib, "wifi", ts)
+		b.devTraffic.RecordDelta("02:11:22:33:44:04", uint64(950+dayOffset*30)*mib, uint64(120+dayOffset*10)*mib, "port", ts)
+		b.devTraffic.RecordDelta("02:11:22:33:44:06", uint64(180+dayOffset*10)*mib, uint64(1250+dayOffset*45)*mib, "wifi", ts)
+	}
+}
+
+// DeviceTraffic returns aggregated mock per-MAC cumulative traffic.
+func (b *Backend) DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficReport {
+	b.mu.Lock()
+	ratio := b.cfg.PCDN.RatioThreshold
+	minUp := b.cfg.PCDN.MinUploadMiB
+	b.mu.Unlock()
+	return b.devTraffic.Report(days, b.Devices(), ratio, minUp, includeDaily)
+}
+
+// MarkDeviceTrafficExported marks the mock traffic ledger as exported.
+func (b *Backend) MarkDeviceTrafficExported() {
+	b.devTraffic.MarkExported(b.now())
 }
 
 func (b *Backend) buildHistory(now time.Time) {
@@ -766,7 +797,23 @@ func (b *Backend) UpdateDevice(mac string, patch server.DevicePatch) (model.Devi
 		}
 	}
 	b.lastAction = "device policy updated: " + norm
-	return *d, nil
+	out := *d
+	if patch.SyncStock && patch.Alias != nil {
+		alias := strings.TrimSpace(*patch.Alias)
+		if alias != "" {
+			if b.stockWebSaved {
+				ok := true
+				d.StockAlias = alias
+				out.StockAlias = alias
+				out.StockSyncOK = &ok
+			} else {
+				ok := false
+				out.StockSyncOK = &ok
+				out.StockSyncError = "尚未验证并保存原厂后台密码，请先在「AI 与 MCP」中验证原厂后台密码"
+			}
+		}
+	}
+	return out, nil
 }
 
 // Adblock implements server.Backend.
