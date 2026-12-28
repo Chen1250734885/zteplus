@@ -356,6 +356,22 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 			return "yes\n", "", 0, nil
 		}
 		return "no\n", "", 0, nil
+	case strings.HasPrefix(cmd, "for p in ") && strings.Contains(cmd, "echo yes; exit 0; fi; done; echo no"):
+		rest := strings.TrimPrefix(cmd, "for p in ")
+		if idx := strings.Index(rest, "; do "); idx > 0 {
+			for _, tok := range strings.Fields(rest[:idx]) {
+				p := strings.Trim(tok, "'\"")
+				if _, ok := s.files[p]; ok {
+					return "yes\n", "", 0, nil
+				}
+				for k := range s.files {
+					if strings.HasPrefix(k, p+"/") {
+						return "yes\n", "", 0, nil
+					}
+				}
+			}
+		}
+		return "no\n", "", 0, nil
 	case strings.Contains(cmd, "test -d ") && strings.Contains(cmd, "echo yes || echo no"):
 		idx := strings.Index(cmd, "test -d ") + len("test -d ")
 		end := strings.Index(cmd[idx:], " &&")
@@ -948,6 +964,70 @@ func TestE2631AndTier1PlanRestore(t *testing.T) {
 	pBlocked := PlanRestore(tier1Ins, RestoreOptions{Tier: RestoreStandard, AllowTelnetFallback: true}, true)
 	if pBlocked.AlreadyClean || pBlocked.Channel != "none" || pBlocked.Steps[0].Key != "tier1_unsupported" {
 		t.Fatalf("strict tier1_config plan broken: %+v", pBlocked)
+	}
+
+	// Regression #47: on lite_beta without authenticated SSH (e.g. OOM killed both
+	// zteplus-lite and dropbear), /status has NOT been inspected, so RestoreStandard
+	// must NOT claim AlreadyClean and must allow temporary Telnet cleanup.
+	unauthedLite := &InspectResult{
+		WebOK:       true,
+		ProfileID:   "sr6110",
+		SupportTier: "lite_beta",
+		SSH:         SSHSection{Open: false, Authenticated: false},
+		ZTEPlus:     PluginFact{Installed: false, ConsoleOpen: false},
+	}
+	pUnauthed := PlanRestore(unauthedLite, RestoreOptions{Tier: RestoreStandard, AllowTelnetFallback: true}, true)
+	if pUnauthed.AlreadyClean || pUnauthed.Channel != "telnet_reboot" || !pUnauthed.WillReboot {
+		t.Fatalf("unauthed lite_beta RestoreStandard should not be AlreadyClean, got %+v", pUnauthed)
+	}
+	// Once SSH IS authenticated and confirmed no panel files exist, AlreadyClean stays true.
+	authedCleanLite := &InspectResult{
+		WebOK:       true,
+		ProfileID:   "sr6110",
+		SupportTier: "lite_beta",
+		SSH:         SSHSection{Open: true, Authenticated: true},
+		ZTEPlus:     PluginFact{Installed: false, ConsoleOpen: false},
+	}
+	pAuthedClean := PlanRestore(authedCleanLite, RestoreOptions{Tier: RestoreStandard, AllowTelnetFallback: true}, true)
+	if !pAuthedClean.AlreadyClean || pAuthedClean.Channel != "none" {
+		t.Fatalf("authed clean lite_beta RestoreStandard should be AlreadyClean, got %+v", pAuthedClean)
+	}
+
+	// Config-bin QDCfg fact (OwdptsplugindEnable=1) must also prevent AlreadyClean on RestoreFull.
+	cfgHookLite := &InspectResult{
+		WebOK:       true,
+		ProfileID:   "sr6110",
+		SupportTier: "lite_beta",
+		Facts:       []SSHFact{{Name: "QDCfg 自启（来自配置）", Value: "OwdptsplugindEnable=1"}},
+	}
+	if p := PlanRestore(cfgHookLite, RestoreOptions{Tier: RestoreFull, ConfirmFull: true, AllowTelnetFallback: true}, true); p.AlreadyClean {
+		t.Fatalf("config.bin OwdptsplugindEnable=1 must not report AlreadyClean: %+v", p)
+	}
+}
+
+func TestCollectLiteSSHFactsDetectsResidualPanelFilesWithoutBinary(t *testing.T) {
+	// 1. SSH-only install must keep Installed=false.
+	shSSHOnly := newLiteFakeShell(4500)
+	shSSHOnly.files[liteDropbearXZPath] = []byte("dropbear")
+	shSSHOnly.files[liteSSHStartPath] = []byte("#!/bin/sh\n")
+	shSSHOnly.files[liteMasterStartPath] = []byte(liteMasterStartScript)
+	resSSHOnly := &InspectResult{ProfileID: "sr6110", SupportTier: "lite_beta"}
+	collectLiteSSHFacts(context.Background(), shSSHOnly, resSSHOnly)
+	if resSSHOnly.ZTEPlus.Installed {
+		t.Fatalf("SSH-only Lite install should report Installed=false, got %+v", resSSHOnly.ZTEPlus)
+	}
+
+	// 2. Crashed / partial Lite install with leftover config.json or .previous
+	// (even without zteplus-lite.xz) must report Installed=true so RestoreStandard stays enabled.
+	for _, residual := range []string{LiteConfigPath, LiteAdsGZPath, LiteDir + "/.previous/zteplus-lite.xz", LiteDir + "/rpkg-v1/slot.json"} {
+		sh := newLiteFakeShell(2850)
+		sh.files[liteDropbearXZPath] = []byte("dropbear")
+		sh.files[residual] = []byte("leftover")
+		res := &InspectResult{ProfileID: "sr6110", SupportTier: "lite_beta"}
+		collectLiteSSHFacts(context.Background(), sh, res)
+		if !res.ZTEPlus.Installed {
+			t.Fatalf("residual %s should mark ZTEPlus.Installed=true", residual)
+		}
 	}
 }
 

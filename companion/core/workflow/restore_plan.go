@@ -92,6 +92,17 @@ func evaluateRestoreState(ins *InspectResult, tier RestoreTier, opts RestoreOpti
 				ev.insufficientInfo = true
 				ev.unknownReason = "未能读取 QDCfg.OwdptsplugindEnable，无法确认路由器是否干净"
 			}
+		} else if val, ok := factValueByName(ins, "QDCfg 自启（来自配置）"); ok {
+			if strings.Contains(val, "OwdptsplugindEnable=1") {
+				ev.hookPresent = true
+			}
+		}
+		// Lite panel files live in /status/zteplus-lite (not in config.bin PluginInfo).
+		// Without an authenticated SSH inspection we cannot prove /status is free of
+		// crashed or leftover panel files, so never block RestoreStandard as already clean.
+		if tier == RestoreStandard && !ins.SSH.Authenticated && !ev.zteplusPresent {
+			ev.insufficientInfo = true
+			ev.unknownReason = "尚未通过 SSH 检查 /status/zteplus-lite，无法确认是否存在残留面板文件"
 		}
 	case isQDUU:
 		if val, ok := factValueByName(ins, "UU 自启钩子"); ok {

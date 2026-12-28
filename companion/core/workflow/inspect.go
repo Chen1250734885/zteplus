@@ -275,14 +275,20 @@ func Inspect(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*I
 				if res.WebOK {
 					modelHint = res.Model
 				}
+				liveBT := ""
 				if btOut, _, btCode, btErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
-					if matched, ok := ztecfg.ProfileByBoardOrModel(modelHint, strings.TrimSpace(btOut)); ok {
-						profile = matched
-						res.ProfileID = matched.ID
-						res.SupportTier = matched.SupportTier()
-						if res.Model == "" || res.Model == ztecfg.DefaultProfiles()[0].DisplayName {
-							res.Model = matched.DisplayName
-						}
+					liveBT = strings.TrimSpace(btOut)
+				}
+				matched, ok := ztecfg.ProfileByBoardOrModel(modelHint, liveBT)
+				if !ok {
+					matched, ok = probeTransportProfile(ctx, tr, liveBT)
+				}
+				if ok {
+					profile = matched
+					res.ProfileID = matched.ID
+					res.SupportTier = matched.SupportTier()
+					if res.Model == "" || res.Model == ztecfg.DefaultProfiles()[0].DisplayName {
+						res.Model = matched.DisplayName
 					}
 				}
 			}

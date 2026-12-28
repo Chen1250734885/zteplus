@@ -1658,7 +1658,8 @@
     var upgradeAllLocked = upgradeSwitchesComplete(switches) && switches.every(function (sw) { return sw.value === "0"; });
 
     var stdBtns = document.querySelectorAll('button[data-action="restore-standard"]');
-    var panelDefAbsent = loggedIn && !zteInstalled && !zteRunning && (sshAuthed || !sshOpen);
+    var liteBeta = isLiteBeta(d);
+    var panelDefAbsent = loggedIn && !zteInstalled && !zteRunning && (liteBeta ? sshAuthed : (sshAuthed || !sshOpen));
     for (var s = 0; s < stdBtns.length; s++) {
       var sb = stdBtns[s];
       if (!caps.can_restore_standard) {
@@ -1667,6 +1668,10 @@
         sb.disabled = true;
         sb.textContent = "仅卸载面板（未安装）";
         sb.title = "当前未检测到已安装的 ZTEPlus 面板";
+      } else if (liteBeta && !sshAuthed && !zteInstalled && !zteRunning) {
+        sb.textContent = "仅卸载面板（清理残留）";
+        sb.disabled = !!state.busy;
+        sb.title = "未通过 SSH 读取 /status，若面板崩溃或重装提示空间不足可点此清理 /status/zteplus-lite";
       } else {
         sb.textContent = "仅卸载面板（免重启）";
         sb.disabled = !!state.busy;

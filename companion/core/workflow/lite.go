@@ -2596,6 +2596,7 @@ func runLiteInstallPreflight(
 	pf.hasExistingConfig = cfgState == "exists"
 	pf.preserveAds = configMode != "reset" && (adsState == "exists" || adsState == "empty")
 	pf.preserveConfig = pf.hasExistingConfig && configMode != "reset"
+	hasExistingPanel := pf.hasExistingConfig || probeLitePanelInstalled(ctx, tr)
 
 	free, err := dfBytes(ctx, tr, LiteRoot)
 	if err != nil {
@@ -2621,7 +2622,7 @@ func runLiteInstallPreflight(
 	pf.actualPeak = liteInstallFlashPeak(int64(len(staged.daemonXZ)), caPeak, adsWriteLen)
 	effectiveFree := free - reservedBytes
 	if effectiveFree-pf.actualPeak < FlashFloorBytes {
-		if pf.hasExistingConfig {
+		if hasExistingPanel {
 			return nil, fmt.Errorf("%w: %s 当前剩余 %s，不足以同时保留新旧两份安装包（需保持 ≥%s）；无需重置路由器，请先在工具箱执行「仅卸载面板」（保留 SSH）释放空间，再重新安装 ZTEPlus-Lite。注意：卸载会清空 Lite 配置与单槽插件，面板脱敏导出不含自定义 DoH 路径/令牌，请先单独记录关键配置并备份插件包",
 				ErrFlashFloor, LiteRoot, humanBytes(free), humanBytes(FlashFloorBytes))
 		}
@@ -3480,6 +3481,42 @@ func runLiteRestoreCore(
 	return res, false, nil
 }
 
+// litePanelArtifactPaths lists every flash path owned by the ZTEPlus-Lite panel
+// (explicitly excluding /status/zteplus-lite/ssh and the owdpts SSH wrapper so
+// SSH-only installs still report Installed=false).
+var litePanelArtifactPaths = []string{
+	LiteBinDir,
+	LiteConfigPath,
+	LiteRecordPath,
+	LiteAdsGZPath,
+	LiteCAGZPath,
+	LiteDir + "/.previous",
+	LiteDir + "/rpkg-v1",
+	litePendingPath,
+	LiteConfigPath + ".direct",
+}
+
+func litePanelResidueProbeCmd() string {
+	quoted := make([]string, 0, len(litePanelArtifactPaths))
+	for _, p := range litePanelArtifactPaths {
+		quoted = append(quoted, shellQuote(p))
+	}
+	return "for p in " + strings.Join(quoted, " ") + `; do if [ -e "$p" ] || [ -L "$p" ]; then echo yes; exit 0; fi; done; echo no`
+}
+
+func probeLitePanelInstalled(ctx context.Context, tr Transport) bool {
+	if tr == nil {
+		return false
+	}
+	if out, _, code, err := tr.Run(ctx, "test -f "+shellQuote(LiteBinaryXZ)+" && echo yes || echo no"); err == nil && code == 0 && strings.TrimSpace(out) == "yes" {
+		return true
+	}
+	if out, _, code, err := tr.Run(ctx, litePanelResidueProbeCmd()); err == nil && code == 0 && strings.TrimSpace(out) == "yes" {
+		return true
+	}
+	return false
+}
+
 // collectLiteSSHFacts augments InspectResult with Lite-specific facts from /status
 // and QDCfg after Inspect identifies a LitePlatform router over SSH.
 func collectLiteSSHFacts(ctx context.Context, tr Transport, res *InspectResult) {
@@ -3502,9 +3539,7 @@ func collectLiteSSHFacts(ctx context.Context, tr Transport, res *InspectResult) 
 	} else {
 		addFact("/status 剩余", "读取失败", false, safeErr(err))
 	}
-	if out, _, code, err := tr.Run(ctx, "test -f "+shellQuote(LiteBinaryXZ)+" && echo yes || echo no"); err == nil && code == 0 {
-		res.ZTEPlus.Installed = strings.TrimSpace(out) == "yes"
-	}
+	res.ZTEPlus.Installed = probeLitePanelInstalled(ctx, tr)
 	if res.ZTEPlus.Installed {
 		if rec, recErr := readLiteInstallRecord(ctx, tr); recErr == nil && rec != nil {
 			res.ZTEPlus.Version = strings.TrimSpace(rec.Version)

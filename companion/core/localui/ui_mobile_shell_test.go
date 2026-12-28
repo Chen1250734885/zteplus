@@ -544,6 +544,36 @@ document.addEventListener("keydown", e => {
   assert.equal(el("btn-telnet-off").disabled, false);
   assert.equal(el("btn-lock-upgrade").disabled, false);
   assert.notEqual(el("btn-lock-upgrade").textContent, "已全部关闭");
+
+  // Regression #47: on lite_beta when SSH is down/unauthenticated (e.g. OOM killed both
+  // zteplus-lite and dropbear), restore-standard MUST stay enabled so users can clean /status
+  // without factory resetting the router.
+  ui.renderStatus({
+    web_ok: true,
+    host: "192.168.5.1",
+    profile_id: "sr6110",
+    support_tier: "lite_beta",
+    ssh: { open: false, authenticated: false },
+    telnet: { enabled: false },
+    zteplus: { installed: false, console_open: false },
+    upgrade_switches: required,
+  });
+  assert.equal(el("btn-restore-standard").disabled, false);
+  assert.equal(el("btn-restore-standard").textContent, "仅卸载面板（清理残留）");
+
+  // Once SSH IS authenticated on lite_beta and confirms no panel files exist, disable it.
+  ui.renderStatus({
+    web_ok: true,
+    host: "192.168.5.1",
+    profile_id: "sr6110",
+    support_tier: "lite_beta",
+    ssh: { open: true, authenticated: true },
+    telnet: { enabled: false },
+    zteplus: { installed: false, console_open: false },
+    upgrade_switches: required,
+  });
+  assert.equal(el("btn-restore-standard").disabled, true);
+  assert.equal(el("btn-restore-standard").textContent, "仅卸载面板（未安装）");
 })().catch(err => { console.error(err); process.exitCode = 1; });
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
