@@ -6,7 +6,7 @@ ZTEPlus 与独立工具箱 `ZTEPlus-Tool` 全部代码及官方插件**永久免
 
 ## 一、支持持续维护
 
-项目由作者在业余时间持续维护。如果 ZTEPlus 帮你省下了折腾路由器的时间，欢迎通过下方 **微信赞赏码** 或 [**爱发电（Miohalation）**](https://afdian.com/a/miohalation) 自愿请作者喝杯咖啡，分摊日常维护与开发工具（含 AI 辅助编码与审查）开销，量力而行、切勿强求。
+项目由作者在业余时间持续维护。如果 ZTEPlus 帮你省下了折腾路由器的时间，欢迎通过下方 **微信赞赏码** 或 [**爱发电（Miohalation）**](https://afdian.com/a/miohalation) 自愿请作者喝杯咖啡，顺便帮回点血续个 AI 订阅，量力而行、切勿强求。
 
 <table>
   <tr>
