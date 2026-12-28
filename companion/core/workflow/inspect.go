@@ -628,6 +628,9 @@ func collectSSHFactsForProfile(ctx context.Context, tr Transport, res *InspectRe
 	// Silent-upgrade switches.
 	switches, readErr := readUpgradeSwitches(ctx, tr)
 	if readErr != nil {
+		// The UI considers the required four switches a complete set.
+		// Do not let a failed optional read look like a fully locked device.
+		switches = nil
 		res.Warnings = append(res.Warnings, "静默升级开关读取不完整："+safeErr(readErr))
 	}
 	for _, sw := range allUpgradeSwitches() {
@@ -825,19 +828,40 @@ func badBlocks(ctx context.Context, tr Transport) (int, error) {
 // Read each table independently so a later successful command cannot mask a failure.
 func readUpgradeSwitches(ctx context.Context, tr Transport) (map[string]string, error) {
 	result := map[string]string{}
-	for _, table := range []string{"CloudServer", "TimeUpgrade", "Upgrade"} {
+	// Required switches precede optional ones. Probe each table just once,
+	// including tables that only exist on newer firmware.
+	switches := allUpgradeSwitches()
+	seen := make(map[string]bool)
+	for i, first := range switches {
+		table := first[0]
+		if seen[table] {
+			continue
+		}
+		seen[table] = true
 		out, _, code, err := tr.Run(ctx, "sendcmd 1 DB p "+table+" 2>/dev/null")
 		if err != nil {
 			return result, fmt.Errorf("读取 %s 失败: %w", table, err)
 		}
+		optionalTable := i >= len(UpgradeSwitches)
+		if optionalTable && (code == 0 || code == 1) && !strings.Contains(out, "<Tbl") {
+			// A missing response can also mean a transient failure. Only a
+			// recognized inventory or legacy firmware can confirm absence.
+			if absentUpgradeTable(ctx, tr, table) {
+				continue
+			}
+			return result, fmt.Errorf("无法确认可选升级表 %s 状态，拒绝写入", table)
+		}
 		if code != 0 {
 			return result, fmt.Errorf("读取 %s 失败（rc=%d）", table, code)
 		}
-		for _, sw := range allUpgradeSwitches() {
+		for _, sw := range switches {
 			if sw[0] != table {
 				continue
 			}
-			val, ok := switchField([]byte(out), sw[0], sw[1], sw[2])
+			val, ok := switchField([]byte(out), table, sw[1], sw[2])
+			if table == zlinkUpgradeTable && (!ok || (val != "0" && val != "1")) {
+				return result, fmt.Errorf("无法确认 %s.%s 的开关状态，拒绝写入", table, sw[2])
+			}
 			if ok {
 				result[table+"."+sw[2]] = val
 			}
@@ -850,6 +874,26 @@ func readUpgradeSwitches(ctx context.Context, tr Transport) (map[string]string, 
 		}
 	}
 	return result, nil
+}
+
+func absentUpgradeTable(ctx context.Context, tr Transport, table string) bool {
+	out, _, code, err := tr.Run(ctx, "sendcmd 1 DB all 2>/dev/null")
+	if err != nil {
+		return false
+	}
+	if code == 0 {
+		for _, name := range strings.FieldsFunc(out, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
+		}) {
+			if name == table {
+				return false
+			}
+		}
+	}
+	// Legacy builds can lack both the table and the inventory. This is
+	// never a safe inference on 3B6 or when firmware identity is unknown.
+	fw := liveFirmware(ctx, tr)
+	return fw != "" && fw != sr7420Firmware3B6
 }
 
 var switchRowRE = regexp.MustCompile(`(?s)<Row\s+No="(\d+)"[^>]*>.*?</Row>`)

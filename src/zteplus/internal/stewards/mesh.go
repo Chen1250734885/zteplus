@@ -31,6 +31,7 @@ type DeviceLinkMeta struct {
 	WiFiBand       string // "2.4G" | "5G" | "6G" | "MLO"
 	MeshParent     string // sub-router friendly name when attached to a sub-router
 	MeshParentMAC  string // sub-router MAC when attached to a sub-router
+	BehindMesh     bool   // Parent identity can be absent on a sub-router client.
 	IsMeshNode     bool   // true when this MAC is an EasyMesh sub-router itself
 	MeshName       string // friendly sub-router name from P1905DeviceInfo when IsMeshNode
 	SignalDBm      int    // negative dBm for active Wi-Fi clients when reported
@@ -770,6 +771,7 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 			WiFiBand:       wifiBand,
 			MeshParent:     meshParent,
 			MeshParentMAC:  meshParentMAC,
+			BehindMesh:     parentIsSubRouter,
 			IsMeshNode:     isMeshNode,
 			MeshName:       meshName,
 			IPv6:           parseLaninfoIPv6(row["IPV6Addr"]),

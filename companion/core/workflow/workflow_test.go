@@ -98,7 +98,17 @@ func (f *fakeShell) Close() error {
 }
 
 func fakeSwitchTable(cmd string, switches map[string]string) string {
+	if cmd == "sendcmd 1 DB all 2>/dev/null" {
+		list := "CloudServer TimeUpgrade Upgrade"
+		if _, ok := switches["ZlinkUpgradeCfg.AutoUpgrade"]; ok {
+			list += " ZlinkUpgradeCfg"
+		}
+		return list
+	}
 	table := strings.Fields(cmd)[4]
+	if table == "ZlinkUpgradeCfg" && switches["ZlinkUpgradeCfg.AutoUpgrade"] == "" {
+		return ""
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<Tbl name="%s" RowCount="1"><Row No="0">`, table)
 	for key, value := range switches {
@@ -110,7 +120,10 @@ func fakeSwitchTable(cmd string, switches map[string]string) string {
 }
 
 func isSwitchRead(cmd string) bool {
-	for _, table := range []string{"CloudServer", "TimeUpgrade", "Upgrade"} {
+	if cmd == "sendcmd 1 DB all 2>/dev/null" {
+		return true
+	}
+	for _, table := range []string{"CloudServer", "TimeUpgrade", "Upgrade", "ZlinkUpgradeCfg"} {
 		if cmd == "sendcmd 1 DB p "+table+" 2>/dev/null" {
 			return true
 		}
@@ -157,7 +170,7 @@ func (f *fakeShell) Run(ctx context.Context, command string) (string, string, in
 		return fakeSwitchTable(command, f.switches), "", 0, nil
 	case strings.Contains(command, "sendcmd 1 DB set") &&
 		(strings.Contains(command, "CloudServer") || strings.Contains(command, "TimeUpgrade") ||
-			strings.Contains(command, "Upgrade ")):
+			strings.Contains(command, "Upgrade ") || strings.Contains(command, "ZlinkUpgradeCfg ")):
 		fields := strings.Fields(command)
 		// sendcmd 1 DB set <table> <row> <field> <value>
 		if len(fields) >= 8 {

@@ -532,6 +532,8 @@ func (s postInstallFailShell) Run(_ context.Context, cmd string) (string, string
 		return "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/mtd7 30720 10240 20480 33% /Plugin\n", "", 0, nil
 	case strings.HasPrefix(cmd, "if [ -s ") && strings.Contains(cmd, "echo absent"):
 		return "absent\n", "", 0, nil
+	case cmd == "sendcmd 1 DB all 2>/dev/null":
+		return "CloudServer TimeUpgrade Upgrade", "", 0, nil
 	case strings.Contains(cmd, "DB p CloudServer "):
 		return `<Tbl name="CloudServer"><Row No="0"><DM name="AutoUpgrade" val="0"/><DM name="ScheduledUpgrade" val="0"/></Row></Tbl>`, "", 0, nil
 	case strings.Contains(cmd, "DB p TimeUpgrade "):

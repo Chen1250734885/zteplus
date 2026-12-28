@@ -107,11 +107,19 @@ var UpgradeSwitches = [][4]string{
 	{"Upgrade", "0", "UpgradeUserCfgEn", "0"},
 }
 
+const (
+	zlinkUpgradeTable = "ZlinkUpgradeCfg"
+	sr7420Firmware2B4 = "V1.0.0.2B4.8000"
+	sr7420Firmware3B6 = "V1.0.0.3B6.8000"
+)
+
 // OptionalUpgradeSwitches lists model-specific silent-upgrade switches that
 // are recorded, locked to "0", and restored only when present in the router's
-// DB / config.bin (e.g. CloudServer.RandomUpgrade on ZXSLC SR7011).
+// DB / config.bin (e.g. CloudServer.RandomUpgrade on ZXSLC SR7011 and
+// ZlinkUpgradeCfg.AutoUpgrade on SR7420 3B6).
 var OptionalUpgradeSwitches = [][4]string{
 	{"CloudServer", "0", "RandomUpgrade", "0"},
+	{zlinkUpgradeTable, "0", "AutoUpgrade", "0"},
 }
 
 // UpgradeSwitchFields is the set of field names those switches live in.

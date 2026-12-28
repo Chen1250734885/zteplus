@@ -39,6 +39,181 @@ func TestLockUpgradeSwitchesStandalone(t *testing.T) {
 	}
 }
 
+func TestZlinkAppearsAfterFirstLock(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.shell.hostKeyFP = "SHA256:fixture-router"
+	env.shell.files[SSH32Dir+"/dropbear"] = []byte("existing")
+	env.shell.switches["CloudServer.RandomUpgrade"] = "1"
+	first, err := LockUpgradeSwitches(ctx, env.req(), env.deps, nil)
+	if err != nil || first.Total != 5 {
+		t.Fatalf("lock before upgrade: %+v, %v", first, err)
+	}
+	old := &installRecord{OriginalSwitches: first.OriginalSwitches}
+	const key = "ZlinkUpgradeCfg.AutoUpgrade"
+	env.shell.switches[key] = "1"
+	for _, changed := range []int{1, 0} {
+		got, err := LockUpgradeSwitches(ctx, env.req(), env.deps, nil)
+		if err != nil || got.Total != 6 || got.Changed != changed || env.shell.switches[key] != "0" ||
+			got.OriginalSwitches[key] != "1" || got.OriginalSwitches["CloudServer.AutoUpgrade"] != "1" {
+			t.Fatalf("lock after upgrade: %+v, %v", got, err)
+		}
+	}
+	meta, err := readSSHCompanionMeta(ctx, env.shell)
+	if err != nil || meta == nil || meta.OriginalSwitches[key] != "1" {
+		t.Fatalf("missing new switch in SSH metadata: %+v, %v", meta, err)
+	}
+	_, _, originals := resolveRestoreRecords(ctx, env.shell, env.req(), "be5100", false, old, meta)
+	restored, err := restoreUpgradeSwitches(ctx, env.shell, originals)
+	if err != nil || len(restored) != 6 || env.shell.switches[key] != "1" || env.shell.switches["CloudServer.AutoUpgrade"] != "1" {
+		t.Fatalf("restore after upgrade: %v, %v", restored, err)
+	}
+	if _, ok := old.OriginalSwitches[key]; ok {
+		t.Fatal("first snapshot mutated")
+	}
+}
+
+func TestZlinkReadFailureIsNotAbsence(t *testing.T) {
+	const read = "sendcmd 1 DB p ZlinkUpgradeCfg 2>/dev/null"
+	for _, fail := range []fakeResult{
+		{}, {code: 1}, {code: 124},
+		{stdout: `<Tbl name="ZlinkUpgradeCfg"><Row No="0"><DM name="AutoUpgrade" val="bad"/></Row></Tbl>`},
+		{stdout: `<Tbl name="ZlinkUpgradeCfg"><Row No="1"><DM name="AutoUpgrade" val="1"/></Row></Tbl>`},
+	} {
+		env := newTestEnv(t)
+		env.shell.switches["ZlinkUpgradeCfg.AutoUpgrade"] = "1"
+		env.shell.commands[read] = fail
+		report, err := Inspect(context.Background(), env.req(), env.deps, nil)
+		if err != nil || !report.SSH.Authenticated || len(report.Switches) != 0 || !strings.Contains(strings.Join(report.Warnings, " "), "静默升级开关读取不完整") {
+			t.Fatalf("failed inspection must not report a complete set of switches: %v", err)
+		}
+		if _, err := LockUpgradeSwitches(context.Background(), env.req(), env.deps, nil); err == nil || env.shell.wroteCommand("sendcmd 1 DB set") {
+			t.Fatalf("incomplete read must not lock, got %v", err)
+		}
+		original := map[string]string{"ZlinkUpgradeCfg.AutoUpgrade": "1"}
+		if _, err := restoreUpgradeSwitches(context.Background(), env.shell, original); err == nil || env.shell.wroteCommand("sendcmd 1 DB set") {
+			t.Fatalf("incomplete read must not restore, got %v", err)
+		}
+	}
+}
+
+func TestZlinkAbsentOnOlderFirmware(t *testing.T) {
+	env := newTestEnv(t)
+	env.shell.commands["sendcmd 1 DB p ZlinkUpgradeCfg 2>/dev/null"] = fakeResult{code: 1}
+	got, err := LockUpgradeSwitches(context.Background(), env.req(), env.deps, nil)
+	if err != nil || got.Total != 4 || env.shell.wroteCommand("DB set ZlinkUpgradeCfg") {
+		t.Fatalf("legacy firmware: %+v, %v", got, err)
+	}
+}
+
+func TestZlinkMissingInventory(t *testing.T) {
+	for _, tc := range []struct {
+		firmware string
+		canLock  bool
+	}{
+		{"V1.0.0.4B8.8000", true}, {"V1.0.0.2B4.8000", true}, {"V1.0.0.3B6.8000", false}, {"", false},
+	} {
+		env := newTestEnv(t)
+		env.shell.commands["sendcmd 1 DB all 2>/dev/null"] = fakeResult{}
+		env.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{stdout: tc.firmware}
+		_, err := LockUpgradeSwitches(context.Background(), env.req(), env.deps, nil)
+		if (err == nil) != tc.canLock || env.shell.wroteCommand("DB set") != tc.canLock {
+			t.Errorf("empty inventory firmware %q: %v", tc.firmware, err)
+		}
+	}
+}
+
+func TestPartialInventoryDoesNotHideZlinkOn3B6(t *testing.T) {
+	e := newTestEnv(t)
+	e.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{stdout: "V1.0.0.3B6.8000"}
+	if _, err := LockUpgradeSwitches(context.Background(), e.req(), e.deps, nil); err == nil || e.shell.wroteCommand("DB set") {
+		t.Fatal("3B6 cannot safely treat a missing table response as absence")
+	}
+}
+
+func TestUnknownFirmwareCannotReplaceSwitchSnapshot(t *testing.T) {
+	env := newTestEnv(t)
+	req := env.req()
+	req.ProfileID = "sr7420"
+	env.shell.hostKeyFP = "SHA256:test"
+	original := map[string]string{"CloudServer.AutoUpgrade": "1"}
+	if _, err := saveLocalUpgradeSwitchesOriginalForIdentity(env.workDir, req.Host, env.shell.hostKeyFP, req.ProfileID, "V1.0.0.2B4.8000", original); err != nil {
+		t.Fatal(err)
+	}
+	env.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{code: 1}
+	env.shell.switches["ZlinkUpgradeCfg.AutoUpgrade"] = "1"
+	_, err := LockUpgradeSwitches(context.Background(), req, env.deps, nil)
+	saved := loadUpgradeSwitches(env.workDir, req.Host)
+	if err == nil || env.shell.wroteCommand("DB set") || saved == nil || saved.Firmware != "V1.0.0.2B4.8000" || len(saved.OriginalSwitches) != 1 {
+		t.Fatal("missing firmware must preserve prior identity and original values")
+	}
+	if got := readLocalUpgradeSwitchesFallbackForIdentity(env.workDir, req.Host, env.shell.hostKeyFP, req.ProfileID, ""); len(got) != 0 {
+		t.Fatal("unknown firmware matched a bound snapshot")
+	}
+}
+
+func TestSR7420LocalSwitchesAcrossOTA(t *testing.T) {
+	const fwRead = "cat /proc/zte/verinfo/softVersion 2>/dev/null"
+	const key = "ZlinkUpgradeCfg.AutoUpgrade"
+	for _, tc := range []struct{ sameDevice, installRecordOnly bool }{
+		{true, false}, {false, false}, {true, true}, {false, true},
+	} {
+		sameDevice := tc.sameDevice
+		env := newTestEnv(t)
+		ctx := context.Background()
+		req := env.req()
+		req.ProfileID = "sr7420"
+		env.shell.hostKeyFP = "SHA256:fixture-a"
+		env.shell.commands[fwRead] = fakeResult{stdout: "V1.0.0.2B4.8000"}
+		first, err := LockUpgradeSwitches(ctx, req, env.deps, nil)
+		if err != nil || first.OriginalSwitches["CloudServer.AutoUpgrade"] != "1" {
+			t.Fatalf("initial lock: %+v %v", first, err)
+		}
+		if tc.installRecordOnly {
+			dir := filepath.Join(env.workDir, "backups", "fixture")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			record := installRecord{SchemaVersion: 1, Product: "zteplus", Host: req.Host, ProfileID: req.ProfileID, Firmware: "V1.0.0.2B4.8000", SSHHostKeyFingerprint: env.shell.hostKeyFP, OriginalSwitches: first.OriginalSwitches}
+			if err := writeInstallRecordFile(dir, record); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(upgradeSwitchesOrigPath(env.workDir, req.Host)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !sameDevice {
+			env.shell.hostKeyFP = "SHA256:fixture-b"
+		}
+		env.shell.commands[fwRead] = fakeResult{stdout: "V1.0.0.3B6.8000"}
+		env.shell.switches[key] = "1"
+		if prior := readLocalUpgradeSwitchesFallbackForIdentity(env.workDir, req.Host, env.shell.hostKeyFP, "sr7420", "V1.0.0.3B6.8000"); len(prior) != 0 {
+			t.Fatal("unrelated firmware must never be used for direct restore")
+		}
+		if _, err = LockUpgradeSwitches(ctx, req, env.deps, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, _, saved := resolveRestoreRecords(ctx, env.shell, req, "sr7420", false, nil, nil)
+		if _, err = restoreUpgradeSwitches(ctx, env.shell, saved); err != nil {
+			t.Fatal(err)
+		}
+		want := "0"
+		if sameDevice {
+			want = "1"
+		}
+		if env.shell.switches["CloudServer.AutoUpgrade"] != want || env.shell.switches[key] != "1" {
+			t.Fatalf("same device = %v, restored %+v", sameDevice, env.shell.switches)
+		}
+	}
+}
+
+func TestCleanStockZlinkDisabled(t *testing.T) {
+	xmlDoc := []byte(`<Tbl name="ZlinkUpgradeCfg"><Row No="0"><DM name="AutoUpgrade" val="0"/></Row></Tbl>`)
+	if hasLockedUpgradeSwitchInXML(xmlDoc) {
+		t.Fatal("factory Zlink setting alone must not trigger restore")
+	}
+}
+
 func TestLockUpgradeSwitchesRequiresSSH(t *testing.T) {
 	env := newTestEnv(t)
 	env.sshOpen = false

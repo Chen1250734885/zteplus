@@ -1976,7 +1976,6 @@ func setupStaticARM64SSH(
 		PreExistingDir:     res.PreExistingDir,
 		PreExistingRow:     res.PreExistingRow,
 		OriginalQDUUEnable: startup.originalEnable,
-		OriginalSwitches:   cloneStringMap(res.OriginalSwitches),
 	}
 	if existingMeta != nil {
 		meta.PreExistingSSH = existingMeta.PreExistingSSH
@@ -1985,15 +1984,12 @@ func setupStaticARM64SSH(
 		if existingMeta.OriginalQDUUEnable != "" {
 			meta.OriginalQDUUEnable = existingMeta.OriginalQDUUEnable
 		}
-		if len(existingMeta.OriginalSwitches) > 0 {
-			meta.OriginalSwitches = cloneStringMap(existingMeta.OriginalSwitches)
-		}
+		meta.OriginalSwitches = cloneStringMap(existingMeta.OriginalSwitches)
 	}
 	if localSw := readLocalUpgradeSwitchesFallbackForIdentity(req.WorkDirOrDefault(), host, res.HostKeyFingerprint, profile.ID, liveFirmware(ctx, verify)); len(localSw) > 0 {
-		if existingMeta == nil || len(existingMeta.OriginalSwitches) == 0 {
-			meta.OriginalSwitches = cloneStringMap(localSw)
-		}
+		meta.OriginalSwitches = mergeSwitchOriginals(meta.OriginalSwitches, localSw)
 	}
+	meta.OriginalSwitches = mergeSwitchOriginals(meta.OriginalSwitches, res.OriginalSwitches)
 	if len(meta.OriginalSwitches) > 0 {
 		res.OriginalSwitches = cloneStringMap(meta.OriginalSwitches)
 	}

@@ -2295,15 +2295,11 @@ func setupSSHLiteCore(
 		}
 	}
 
-	if len(existingMeta.OriginalSwitches) == 0 {
-		existingMeta.OriginalSwitches = cloneStringMap(localOrigSwitches)
-		if len(existingMeta.OriginalSwitches) == 0 {
-			existingMeta.OriginalSwitches = cloneStringMap(res.OriginalSwitches)
-		}
-		if len(existingMeta.OriginalSwitches) > 0 {
-			if err := writeLiteCompanionMeta(ctx, verify, host, *existingMeta); err != nil {
-				return nil, fmt.Errorf("保存 Lite 升级开关原值失败，未关闭 Telnet: %w", err)
-			}
+	merged := mergeSwitchOriginals(existingMeta.OriginalSwitches, localOrigSwitches, res.OriginalSwitches)
+	if len(merged) > len(existingMeta.OriginalSwitches) {
+		existingMeta.OriginalSwitches = merged
+		if err := writeLiteCompanionMeta(ctx, verify, host, *existingMeta); err != nil {
+			return nil, fmt.Errorf("保存 Lite 升级开关原值失败，未关闭 Telnet: %w", err)
 		}
 	}
 	res.OriginalSwitches = cloneStringMap(existingMeta.OriginalSwitches)
@@ -2845,12 +2841,11 @@ func installZTEPlusLite(
 		if err != nil {
 			return nil, err
 		}
-		if len(originalSwitches) == 0 {
-			originalSwitches, err = saveLocalUpgradeSwitchesOriginalForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, profile.ID, pf.firmware, before)
-			if err != nil {
-				return nil, fmt.Errorf("保存升级开关原值失败: %w", err)
-			}
+		saved, err := saveLocalUpgradeSwitchesOriginalForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, profile.ID, pf.firmware, mergeSwitchOriginals(originalSwitches, before))
+		if err != nil {
+			return nil, fmt.Errorf("保存升级开关原值失败: %w", err)
 		}
+		originalSwitches = mergeSwitchOriginals(originalSwitches, saved)
 		mergeOriginalSwitchesIntoLiteMeta(ctx, tr, host, originalSwitches)
 		locked, _, err := lockReadSwitches(ctx, tr, before)
 		if err != nil {

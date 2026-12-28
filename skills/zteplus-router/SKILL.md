@@ -101,6 +101,7 @@ Use `stock_csp_inspect(table=...)` on one supported table at a time. Availabilit
 - WAN and Internet detection — `WANC`, `WanAddrStatus`, `WanDetectStatus`, `WANCIP` (DHCP/static), `WANCPPP` (PPPoE).
 - LAN, forwarding and QoS — `DHCP4sPool`, `DHCP4sStaticAddr`, `DHCPSHostInfo`, `NatPtMapping`, `FWPM`, `UPnPCfg`, `UPnPPortMap`, `QOSBasic`, `dynQoS`.
 - Radio and device services — `DevInfo`, `WLANBase`, `WLANAD`, `LEDCfg`, `LedTimerCfg`, `PluginInfo`, `QDCfg`, `CloudServer`, `TimeUpgrade`, `Upgrade`, `SambaCfg`.
+- On builds that advertise `ZlinkUpgradeCfg`, only the row 0 `AutoUpgrade` flag is exposed. It is separate from `CloudServer.AutoUpgrade`.
 
 Use `stock_hardware_perf.ethernet` for wired carrier, driver speed and duplex when reported, plus cumulative RX/TX errors and drops. Compare two samples. Missing counters or speed mean unknown. Avoid assigning WAN/LAN roles by interface number. Check `ipv4_default_route` as one observation from the kernel main table. It cannot establish stock DNS readiness or explain policy routing by itself.
 

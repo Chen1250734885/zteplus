@@ -668,18 +668,12 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		preExistingSSHDir = priorRec.PreExistingSSHDir
 		preExistingSSHRow = priorRec.PreExistingSSHRow
 		priorQDUU = strings.TrimSpace(priorRec.OriginalQDUUEnable)
-		if len(priorRec.OriginalSwitches) > 0 {
-			originalSwitches = cloneStringMap(priorRec.OriginalSwitches)
-		}
 	} else if !sshBootstrapped {
 		if priorSSHMeta != nil {
 			preExistingSSH = priorSSHMeta.PreExistingSSH
 			preExistingSSHDir = priorSSHMeta.PreExistingDir
 			preExistingSSHRow = priorSSHMeta.PreExistingRow
 			priorQDUU = strings.TrimSpace(priorSSHMeta.OriginalQDUUEnable)
-			if len(priorSSHMeta.OriginalSwitches) > 0 && len(originalSwitches) == 0 {
-				originalSwitches = cloneStringMap(priorSSHMeta.OriginalSwitches)
-			}
 		} else {
 			preExistingSSH = true
 			if dirOut, _, dirCode, _ := tr.Run(ctx, "test -d "+SSH32Dir+" && echo yes || echo no"); dirCode == 0 && strings.TrimSpace(dirOut) == "yes" {
@@ -701,16 +695,17 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 	if isAutoProfileID(req.ProfileID) {
 		liveInstProfile = backup.ProfileID
 	}
-	if len(originalSwitches) == 0 {
-		if localRec := readLocalInstallRecordFallbackForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware, true); localRec != nil && len(localRec.OriginalSwitches) > 0 {
-			originalSwitches = cloneStringMap(localRec.OriginalSwitches)
-		}
+	if priorSSHMeta != nil {
+		originalSwitches = mergeSwitchOriginals(priorSSHMeta.OriginalSwitches, originalSwitches)
 	}
-	if len(originalSwitches) == 0 {
-		if localSw := readLocalUpgradeSwitchesFallbackForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware); len(localSw) > 0 {
-			originalSwitches = cloneStringMap(localSw)
-		}
+	if priorRec != nil {
+		originalSwitches = mergeSwitchOriginals(priorRec.OriginalSwitches, originalSwitches)
 	}
+	if localRec := readLocalInstallRecordFallbackForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware, true); localRec != nil {
+		originalSwitches = mergeSwitchOriginals(originalSwitches, localRec.OriginalSwitches)
+	}
+	localSw := readLocalUpgradeSwitchesFallbackForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware)
+	originalSwitches = mergeSwitchOriginals(originalSwitches, localSw)
 
 	// 3-7) Run read-only preflight on the existing-SSH path, or re-check live
 	// /Plugin free space after ssh32 landed on the auto-SSH path.
@@ -814,9 +809,8 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		if err != nil {
 			return nil, fmt.Errorf("workflow: 读取原厂升级开关失败: %w", err)
 		}
-		if len(originalSwitches) == 0 {
-			originalSwitches = cloneStringMap(before)
-		}
+		prior := priorSR7420Locks(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware, before)
+		originalSwitches = mergeSwitchOriginals(originalSwitches, prior, before)
 		res.OriginalSwitches = cloneStringMap(originalSwitches)
 		res.PreExistingSSH = preExistingSSH
 		preRec := buildInstallRecord(req, res, opts, version, preExistingSSH, preExistingSSHDir, preExistingSSHRow)

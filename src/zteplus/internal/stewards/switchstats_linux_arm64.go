@@ -16,7 +16,7 @@ func nativeSwitchReader() portReader {
 		return nil
 	}
 	sum, err := util.SHA256File("/bin/switchtst")
-	if err != nil || sum != "4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a" {
+	if err != nil || !isVerifiedSwitchtstSHA256(sum) {
 		return nil
 	}
 	return readSwitchPort

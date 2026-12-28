@@ -50,6 +50,20 @@ func TestSingleWANReadsOnlyNecessaryRoutes(t *testing.T) {
 	}
 }
 
+func TestVerifiedSwitchtstSHA256(t *testing.T) {
+	for _, known := range []string{
+		"4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 2B4
+		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0", // SR7420 3B6
+	} {
+		if !isVerifiedSwitchtstSHA256(known) {
+			t.Fatalf("verified switchtst hash rejected: %s", known)
+		}
+	}
+	if isVerifiedSwitchtstSHA256("") || isVerifiedSwitchtstSHA256("0000000000000000000000000000000000000000000000000000000000000000") {
+		t.Fatal("unknown switchtst hash must be rejected")
+	}
+}
+
 func TestSwitchByCapability(t *testing.T) {
 	ports := []hwprofile.EthPort{{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}}
 	cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
@@ -158,6 +172,50 @@ func testSwitch(cmd CommandRunner) *SwitchStats {
 	}, cmd)
 }
 
+func TestSwitchExcludesMeshBackhaul(t *testing.T) {
+	now := time.Unix(100, 0)
+	sw := testSwitch(nil)
+	reads := 0
+	sw.direct = func(n byte) (netCounters, bool) { reads++; return netCounters{Rx: uint64(reads * 100)}, true }
+	meter := LinkMeter{Switch: sw}
+	devices := []model.Device{{Online: true, Interface: "eth3", MAC: "02:00:00:00:00:03"}}
+	sample := func(meta DeviceLinkMeta) {
+		now = now.Add(5 * time.Second)
+		ApplyDeviceLinkMeta(devices, map[string]DeviceLinkMeta{devices[0].MAC: meta})
+		meter.update(devices, map[string]int{"eth3": 1}, nil, nil, now)
+	}
+	wired := DeviceLinkMeta{Active: true, ConnectionType: "wired"}
+	sample(wired)
+	sample(wired)
+	if devices[0].RateSource != "port" {
+		t.Fatal("missing direct port rate")
+	}
+	for _, meta := range []DeviceLinkMeta{
+		{Active: true, ConnectionType: "wired", MeshParentMAC: "02:00:00:00:00:04"},
+		{Active: true, ConnectionType: "wired", MeshParent: "node"},
+		{Active: true, ConnectionType: "wired", IsMeshNode: true},
+		{Active: true, ConnectionType: "wifi"},
+	} {
+		sample(meta)
+		if devices[0].RateSource != "" || reads != 2 {
+			t.Fatalf("attributed backhaul to %+v", meta)
+		}
+	}
+	anonymous := ParseLaninfoDeviceLinks(`<Tbl name="LaninfoDev"><Row No="0"><DM name="MACAddress" val="02:00:00:00:00:03"/><DM name="Active" val="1"/><DM name="DevMeshType" val="3"/><DM name="InterfaceType" val="1"/><DM name="Interface" val="eth3"/></Row></Tbl>`, nil, now)
+	sample(anonymous[devices[0].MAC])
+	if reads != 2 {
+		t.Fatal("unidentified Mesh parent was treated as a direct attachment")
+	}
+	sample(wired)
+	if devices[0].RateSource != "" {
+		t.Fatal("roaming reused an old baseline")
+	}
+	sample(wired)
+	if devices[0].RateSource != "port" {
+		t.Fatal("did not resume direct port measurement")
+	}
+}
+
 func TestSwitchTraffic(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	proc := &fakeProc{files: map[string]string{}}
@@ -258,14 +316,16 @@ func TestSwitchScope(t *testing.T) {
 	wan := hwprofile.EthPort{Name: "eth0", Role: "wan"}
 	lan := hwprofile.EthPort{Name: "eth1", Role: "lan"}
 	for _, hw := range []hwprofile.Profile{
-		{BoardType: "SR7100", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7011", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7110", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7310", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7410", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR1010", Ports: []hwprofile.EthPort{wan, lan}},
-		{BoardType: "SR7420", Ports: []hwprofile.EthPort{lan}},
-		{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan, {Name: "eth2", Role: "wan"}}},
+		{BoardType: "SR7100", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7011", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7110", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7310", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7410", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR1010", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}},
+		{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan}}, // implicit eth0
+		{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{lan}},
+		{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan, {Name: wan.Name, Role: "lan"}}},
+		{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan, {Name: "eth2", Role: "wan"}}},
 	} {
 		probeCmd := newCmdFake()
 		if NewZTESwitchStats(hw, probeCmd) != nil {
@@ -278,7 +338,7 @@ func TestSwitchScope(t *testing.T) {
 	// Verified board with neither native direct reader nor /proc/laninfo/portspeed
 	// must return nil rather than forking /bin/switchtst in 2s/5s hot loops.
 	sr7420Cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 1234, 555)}}
-	if NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", Ports: []hwprofile.EthPort{wan, lan}}, sr7420Cmd) != nil {
+	if NewZTESwitchStats(hwprofile.Profile{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{wan, lan}}, sr7420Cmd) != nil {
 		t.Fatal("SR7420 without native direct reader or portspeed cache must not enable subprocess polling")
 	}
 	sw := testSwitch(cmd)

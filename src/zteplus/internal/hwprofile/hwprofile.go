@@ -158,6 +158,9 @@ type Profile struct {
 	USB           USBInfo        `json:"usb"`
 	Capabilities  []string       `json:"capabilities"`
 	Limits        TierLimits     `json:"limits"`
+
+	// An inferred eth0 role is useful for display, never for hardware accounting.
+	ExplicitWANPort bool `json:"-"`
 }
 
 // EffectiveCoreMemoryMB resolves the effective service cgroup memory cap.
@@ -393,7 +396,7 @@ func Probe(ctx context.Context, fs FSReader, cmd CmdRunner) Profile {
 	// 5. Ethernet ports (/proc/capability/ethernetmac, falling back to /sys/class/net/eth*
 	//    when the vendor proc file is absent or uses an unrecognized format).
 	if b, err := fs.ReadFile("/proc/capability/ethernetmac"); err == nil {
-		p.Ports = parseEthernetMac(b)
+		p.Ports, p.ExplicitWANPort = parseEthernetMac(b)
 	}
 	if len(p.Ports) == 0 {
 		p.Ports = probeSysfsPorts(fs)
@@ -607,9 +610,11 @@ func parseFFEMaxFlows(b []byte) int {
 	return 0
 }
 
-func parseEthernetMac(b []byte) []EthPort {
+func parseEthernetMac(b []byte) ([]EthPort, bool) {
 	var ports []EthPort
 	wanLPort := 0
+	declarations := 0
+	explicit := false
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -617,8 +622,10 @@ func parseEthernetMac(b []byte) []EthPort {
 			continue
 		}
 		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "wan_lport") {
+			declarations++
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 				wanLPort = n
+				explicit = true
 			}
 			continue
 		}
@@ -636,12 +643,14 @@ func parseEthernetMac(b []byte) []EthPort {
 			Role:         "lan",
 		})
 	}
+	found := false
 	for i := range ports {
 		if ports[i].Name == "eth"+strconv.Itoa(wanLPort) {
 			ports[i].Role = "wan"
+			found = true
 		}
 	}
-	return ports
+	return ports, found && explicit && declarations == 1 && sc.Err() == nil
 }
 
 func parsePortSpeedMbps(raw string) int {

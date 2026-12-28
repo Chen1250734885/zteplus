@@ -100,25 +100,27 @@ func deviceIdentityMatches(recHostKeyFP, recProfileID, recFirmware, liveHostKeyF
 	}
 	wantFW := strings.TrimSpace(liveFirmware)
 	gotFW := strings.TrimSpace(recFirmware)
-	if wantFW != "" && gotFW != "" && !strings.EqualFold(wantFW, gotFW) {
+	if gotFW != "" && (requireHostKey || wantFW != "") && !strings.EqualFold(wantFW, gotFW) {
 		return false
 	}
 	return true
 }
 
-func readLocalUpgradeSwitchesFallbackForIdentity(workDir, host, hostKeyFP, profileID, firmware string) map[string]string {
+func loadUpgradeSwitches(workDir, host string) *savedUpgradeSwitches {
 	if strings.TrimSpace(workDir) == "" {
 		return nil
 	}
 	raw, err := os.ReadFile(upgradeSwitchesOrigPath(workDir, host))
-	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
-		return nil
-	}
 	var rec savedUpgradeSwitches
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	if err != nil || json.Unmarshal(raw, &rec) != nil || rec.SchemaVersion != 1 {
 		return nil
 	}
-	if rec.SchemaVersion <= 0 {
+	return &rec
+}
+
+func readLocalUpgradeSwitchesFallbackForIdentity(workDir, host, hostKeyFP, profileID, firmware string) map[string]string {
+	rec := loadUpgradeSwitches(workDir, host)
+	if rec == nil {
 		return nil
 	}
 	if !deviceIdentityMatches(rec.SSHHostKeyFingerprint, rec.ProfileID, rec.Firmware, hostKeyFP, profileID, firmware, true) {
@@ -127,11 +129,64 @@ func readLocalUpgradeSwitchesFallbackForIdentity(workDir, host, hostKeyFP, profi
 	return extractUpgradeSwitches(rec.OriginalSwitches)
 }
 
+// Only this verified OTA pair preserves the old locks. Carry forward the
+// first value of switches still locked on the same device, never the new
+// table. Direct restore continues to require a matching firmware record.
+func priorSR7420Locks(workDir, host, fp, profile, fw string, live map[string]string) map[string]string {
+	if profile != "sr7420" || fw != sr7420Firmware3B6 || strings.TrimSpace(fp) == "" {
+		return nil
+	}
+	var saved map[string]string
+	if rec := loadUpgradeSwitches(workDir, host); rec != nil && rec.ProfileID == profile && rec.Firmware == sr7420Firmware2B4 && rec.SSHHostKeyFingerprint == fp {
+		saved = rec.OriginalSwitches
+	}
+	// A standard uninstall may leave only the identity-bound install receipt.
+	if rec := readLocalInstallRecordFallbackForIdentity(workDir, host, fp, profile, sr7420Firmware2B4, true); rec != nil && rec.ProfileID == profile && rec.Firmware == sr7420Firmware2B4 {
+		saved = mergeSwitchOriginals(rec.OriginalSwitches, saved)
+	}
+	prior := make(map[string]string)
+	for _, sw := range allUpgradeSwitches() {
+		key := sw[0] + "." + sw[2]
+		v := saved[key]
+		if sw[0] != zlinkUpgradeTable && live[key] == sw[3] && (v == "0" || v == "1") {
+			prior[key] = v
+		}
+	}
+	return prior
+}
+
+// mergeSwitchOriginals fills missing keys in priority order. A new firmware
+// may add a switch after an older snapshot has already recorded the others.
+// Never replace a recorded pre-lock value with a later read of the locked DB.
+func mergeSwitchOriginals(sources ...map[string]string) map[string]string {
+	var out map[string]string
+	for _, src := range sources {
+		for key, value := range src {
+			if _, ok := out[key]; ok {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[key] = value
+		}
+	}
+	return out
+}
+
 func saveLocalUpgradeSwitchesOriginalForIdentity(workDir, host, hostKeyFP, profileID, firmware string, orig map[string]string) (map[string]string, error) {
-	if existing := readLocalUpgradeSwitchesFallbackForIdentity(workDir, host, hostKeyFP, profileID, firmware); len(existing) > 0 {
+	if strings.TrimSpace(firmware) == "" {
+		rec := loadUpgradeSwitches(workDir, host)
+		if profileID == "sr7420" || (rec != nil && rec.Firmware != "") {
+			return nil, errors.New("无法确认固件版本，保留已有升级开关记录")
+		}
+	}
+	existing := readLocalUpgradeSwitchesFallbackForIdentity(workDir, host, hostKeyFP, profileID, firmware)
+	prior := priorSR7420Locks(workDir, host, hostKeyFP, profileID, firmware, orig)
+	filtered := mergeSwitchOriginals(existing, prior, extractUpgradeSwitches(orig))
+	if len(filtered) == len(existing) {
 		return existing, nil
 	}
-	filtered := extractUpgradeSwitches(orig)
 	if len(filtered) == 0 || strings.TrimSpace(workDir) == "" {
 		return filtered, nil
 	}
@@ -183,11 +238,12 @@ func mergeOriginalSwitchesIntoSSHMetaForProfile(ctx context.Context, tr Transpor
 		}
 	}
 	if existing, metaErr := readMeta(ctx, tr); metaErr == nil && existing != nil {
-		if len(existing.OriginalSwitches) > 0 {
+		merged := mergeSwitchOriginals(existing.OriginalSwitches, orig)
+		if len(merged) == len(existing.OriginalSwitches) {
 			return
 		}
 		updated := *existing
-		updated.OriginalSwitches = cloneStringMap(orig)
+		updated.OriginalSwitches = merged
 		_ = writeMeta(ctx, tr, updated)
 		return
 	}
@@ -215,11 +271,12 @@ func mergeOriginalSwitchesIntoLiteMeta(ctx context.Context, tr Transport, host s
 		return
 	}
 	if existing, metaErr := readLiteCompanionMeta(ctx, tr); metaErr == nil && existing != nil {
-		if len(existing.OriginalSwitches) > 0 {
+		merged := mergeSwitchOriginals(existing.OriginalSwitches, orig)
+		if len(merged) == len(existing.OriginalSwitches) {
 			return
 		}
 		updated := *existing
-		updated.OriginalSwitches = cloneStringMap(orig)
+		updated.OriginalSwitches = merged
 		_ = writeLiteCompanionMeta(ctx, tr, host, updated)
 		return
 	}
@@ -236,7 +293,7 @@ func mergeOriginalSwitchesIntoLiteMeta(ctx context.Context, tr Transport, host s
 	_ = writeLiteCompanionMeta(ctx, tr, host, meta)
 }
 
-// LockUpgradeSwitches disables the four vendor silent-upgrade switches over SSH
+// LockUpgradeSwitches disables the available silent-upgrade switches over SSH
 // (or an already-open LAN Telnet session when SSH is unavailable) without
 // redeploying dropbear or touching any other configuration.
 func LockUpgradeSwitches(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*LockUpgradeResult, error) {

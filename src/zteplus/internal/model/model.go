@@ -134,6 +134,7 @@ type Device struct {
 	WiFiBand       string    `json:"wifi_band,omitempty"`
 	MeshParent     string    `json:"mesh_parent,omitempty"`
 	MeshParentMAC  string    `json:"mesh_parent_mac,omitempty"`
+	BehindMesh     bool      `json:"-"` // Parent identity may be missing. Never attribute the backhaul port.
 	IsMeshNode     bool      `json:"is_mesh_node,omitempty"`
 	MeshName       string    `json:"mesh_name,omitempty"`
 	IPv6           string    `json:"ipv6,omitempty"`

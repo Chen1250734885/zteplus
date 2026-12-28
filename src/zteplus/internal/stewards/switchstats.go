@@ -12,6 +12,19 @@ import (
 
 type portReader func(port byte) (netCounters, bool)
 
+// isVerifiedSwitchtstSHA256 gates direct /dev/switch_dev ioctl access to stock
+// /bin/switchtst binaries whose Command=56 request layout (0x4a8 B, inbytes at
+// +16, outbytes at +112) has been disassembled and verified.
+func isVerifiedSwitchtstSHA256(sum string) bool {
+	switch sum {
+	case "4af2e149453d6759f3720e8e300c4ba50c0e0d80eabbe2a822b0744930e80a8a", // SR7420 V1.0.0.2B4.8000
+		"c6f3949098d58cd91d185b3cc43e2fd41c009c4b713eb7c8fbc44516ef1e8fd0": // SR7420 V1.0.0.3B6.8000
+		return true
+	default:
+		return false
+	}
+}
+
 // SwitchStats reads the physical port counters, including hardware-forwarded
 // packets. The WAN and device samplers share the mapping and stock cache.
 type SwitchStats struct {
@@ -39,7 +52,7 @@ var verifiedSwitchBoards = map[string]bool{
 // reader or /proc/laninfo/portspeed cache). If neither fast source is available,
 // return nil rather than repeatedly forking /bin/switchtst in hot 2s/5s loops.
 func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
-	if !verifiedSwitchBoards[hw.BoardType] || cmd == nil {
+	if !verifiedSwitchBoards[hw.BoardType] || !hw.ExplicitWANPort || cmd == nil {
 		return nil
 	}
 	s := probeSwitch(hw.Ports, cmd, nativeSwitchReader())
@@ -96,6 +109,9 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 		n, ok := ethIndex(p.Name)
 		if !ok {
 			continue
+		}
+		if p.Name == s.wan || s.lan&(1<<n) != 0 {
+			return nil
 		}
 		switch p.Role {
 		case "wan":

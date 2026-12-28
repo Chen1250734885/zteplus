@@ -214,7 +214,7 @@ test('tierMeta maps compact, standard, pro, and ultra hardware tiers cleanly', a
   assert.deepEqual(tierMeta.ultra, { label: '旗舰档 · 2G+', tone: 'violet' })
 })
 
-test('conditional random_upgrade switch row and About copy remain intact', async () => {
+test('optional upgrade switch rows and About copy remain intact', async () => {
   const { buildSilentUpgradeRows } = await systemModPromise
   const src = readFileSync(new URL('../src/system.tsx', import.meta.url), 'utf8')
   const fmt = (v) => (v == null ? '—' : v === 0 ? 'OFF(0)' : `ON(${v})`)
@@ -259,6 +259,13 @@ test('conditional random_upgrade switch row and About copy remain intact', async
       ['随机静默升级 (RandomUpgrade)', 'OFF(0)'],
     ],
   )
+  for (const value of [0, 1]) {
+    const rows = buildSilentUpgradeRows({ auto_upgrade: 0, zlink_auto_upgrade: value }, fmt)
+    assert.deepEqual(rows[0], ['自动升级', 'OFF(0)'])
+    assert.deepEqual(rows.slice(4), [['Zlink 自动升级 (ZlinkUpgradeCfg)', fmt(value)]])
+    const both = buildSilentUpgradeRows({ random_upgrade: 0, zlink_auto_upgrade: value }, fmt)
+    assert.deepEqual(both.slice(4), [['随机静默升级 (RandomUpgrade)', 'OFF(0)'], rows[4]])
+  }
   assert.equal(buildSilentUpgradeRows(undefined, fmt).length, 4)
   assert.equal(src.includes('巡天 BE3600 Pro / BE5100 / BE5100 Pro+ / 问天 BE6800 Pro+ / BE7200 Pro+'), true)
   assert.equal(src.includes('伴侣'), false)

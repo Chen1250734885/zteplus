@@ -89,15 +89,17 @@ func resolveRestoreRecords(ctx context.Context, tr Transport, req Request, profi
 	dir, host := req.WorkDirOrDefault(), req.HostOrDefault()
 	local := readLocalInstallRecordFallbackForIdentity(dir, host, fp, profileID, fw, true)
 	owner := resolveSSHOwnershipForIdentity(remote, local, meta, fp, profileID, fw)
+	var original map[string]string
 	for _, rec := range []*installRecord{remote, local} {
-		if rec != nil && len(rec.OriginalSwitches) > 0 {
-			return local, owner, cloneStringMap(rec.OriginalSwitches)
+		if rec != nil {
+			original = mergeSwitchOriginals(original, rec.OriginalSwitches)
 		}
 	}
-	if meta != nil && len(meta.OriginalSwitches) > 0 {
-		return local, owner, cloneStringMap(meta.OriginalSwitches)
+	if meta != nil {
+		original = mergeSwitchOriginals(original, meta.OriginalSwitches)
 	}
-	return local, owner, readLocalUpgradeSwitchesFallbackForIdentity(dir, host, fp, profileID, fw)
+	saved := readLocalUpgradeSwitchesFallbackForIdentity(dir, host, fp, profileID, fw)
+	return local, owner, mergeSwitchOriginals(original, saved)
 }
 
 // shouldKeepSSH is the single SSH retention policy shared by both the
@@ -1284,6 +1286,11 @@ func checkConfigBinQDCfgClean(xmlDoc []byte, profile ztecfg.DeviceProfile, confi
 
 func hasLockedUpgradeSwitchInXML(xmlDoc []byte) bool {
 	for _, sw := range allUpgradeSwitches() {
+		// 3B6 can ship with Zlink disabled. This value alone is not
+		// evidence of a previous lock or a reason to bootstrap Telnet.
+		if sw[0] == zlinkUpgradeTable {
+			continue
+		}
 		tbl := extractXMLTable(xmlDoc, sw[0])
 		if tbl == "" {
 			continue
