@@ -1,6 +1,7 @@
 package dnsguard
 
 import (
+	"context"
 	"net"
 	"testing"
 )
@@ -72,5 +73,43 @@ func TestStockAnswersAfterUpstreamsUseUpBudget(t *testing.T) {
 	s.Process(makeQuery("budget.example", typeA, 3), "127.0.0.1", "udp")
 	if e := s.Entries(1); len(e) != 1 || e[0].Upstream != "stock" || !e[0].Retried {
 		t.Fatalf("stock did not answer after upstream timeouts: %+v", e)
+	}
+}
+
+// TestRecheckStockClearsOutageStreak covers a boot without WAN: nothing answers,
+// then the upstreams recover and no client query reaches stock again.
+func TestRecheckStockClearsOutageStreak(t *testing.T) {
+	up, stock := startFlakyUpstream(t, 0), startFlakyUpstream(t, 0)
+	up.fail.Store(true)
+	stock.fail.Store(true)
+	s := New(Config{Upstream: stock.addr, Resolver: &ResolverConfig{
+		Strategy: "race", StockFallback: true, StockAddress: stock.addr,
+		Upstreams: []ResolverUpstream{{ID: "up", Address: up.addr, Role: "domestic"}},
+	}})
+	stockHealth := func() Health {
+		all := s.UpstreamHealth()
+		return all[len(all)-1]
+	}
+	s.Process(makeQuery("offline.example", typeA, 4), "127.0.0.1", "udp")
+	s.RecheckStock(context.Background())
+	if h := stockHealth(); h.ConsecutiveFails != 2 || h.Errors != 2 {
+		t.Fatalf("failed recheck must keep the streak: %+v", h)
+	}
+
+	up.fail.Store(false)
+	stock.fail.Store(false)
+	s.Process(makeQuery("online.example", typeA, 5), "127.0.0.1", "udp")
+	if h := stockHealth(); h.ConsecutiveFails != 2 {
+		t.Fatalf("upstream answer should not touch stock: %+v", h)
+	}
+	s.RecheckStock(context.Background())
+	if h := stockHealth(); h.ConsecutiveFails != 0 || h.Errors != 0 || h.Queries != 1 || h.SuccessRate != 1 || h.LastError != "" || h.Tripped {
+		t.Fatalf("streak not cleared after recovery: %+v", h)
+	}
+
+	calls := stock.calls.Load()
+	s.RecheckStock(context.Background())
+	if stock.calls.Load() != calls {
+		t.Fatal("healthy stock must not be queried again")
 	}
 }

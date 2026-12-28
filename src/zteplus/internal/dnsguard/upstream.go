@@ -682,6 +682,30 @@ func (r *resolver) attempt(ctx context.Context, u *upstream, query []byte, netwo
 	return resp, nil
 }
 
+// RecheckStock re-tests a failing stock fallback. Queries reach stock only after
+// every upstream fails, so a streak from a WAN outage would otherwise stay
+// forever. Once stock answers, that streak is dropped from its counters.
+func (s *Server) RecheckStock(ctx context.Context) {
+	for _, r := range []*resolver{s.getResolver(), s.getWAN2Resolver()} {
+		if r == nil || r.stock == nil {
+			continue
+		}
+		m := &r.stock.metrics
+		fails := int64(m.consecutiveFails.Load())
+		if fails == 0 {
+			continue
+		}
+		query, err := bootstrapQuery(DefaultProbeDomain(r.stock.role), uint16(time.Now().UnixNano()))
+		if err != nil {
+			continue
+		}
+		if _, err := r.attempt(ctx, r.stock, query, "udp"); err == nil {
+			m.queries.Add(-fails)
+			m.errs.Add(-fails)
+		}
+	}
+}
+
 // validAnswer accepts NOERROR and NXDOMAIN with the response bit set.
 func validAnswer(msg []byte) bool {
 	if len(msg) < 12 || msg[2]&0x80 == 0 {
