@@ -67,6 +67,7 @@ type DiagnosticReport struct {
 	Arch          string                      `json:"arch"`
 	Platform      string                      `json:"platform"`
 	StorageMode   string                      `json:"storage_mode"`
+	AutoTriage    string                      `json:"auto_triage,omitempty"`
 	Config        *DiagnosticConfigSummary    `json:"config,omitempty"`
 	Inspect       *DiagnosticInspectSummary   `json:"inspect,omitempty"`
 	LastOperation *DiagnosticOperationSummary `json:"last_operation,omitempty"`
@@ -89,6 +90,8 @@ var (
 	diagIPv6Re            = regexp.MustCompile(`(?i)\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\]?(?:/\d{1,3})?`)
 	diagMACRe             = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`)
 	diagSHA256FPRe        = regexp.MustCompile(`SHA256:[A-Za-z0-9+/=_-]{12,}`)
+	diagDropbearFPRe      = regexp.MustCompile(`(?i)\b(?:sha1!!|md5)\s+[0-9a-f:]{16,}`)
+	diagSSHPubKeyRe       = regexp.MustCompile(`\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]{16,}(?:…|\.\.\.)?`)
 	diagLongHexRe         = regexp.MustCompile(`(?i)\b[0-9a-f]{32,}\b`)
 	diagQuotedWinPathRe   = regexp.MustCompile(`"[A-Za-z]:\\[^"]*"|'[A-Za-z]:\\[^']*'|` + "`" + `[A-Za-z]:\\[^` + "`" + `]*` + "`")
 	diagQuotedLocalPathRe = regexp.MustCompile(`"/(?:Users|home|var/folders|var/mobile|private/var|data/user|data/data|storage/emulated|sdcard|mnt|tmp/Test)[^"]*"|'/(?:Users|home|var/folders|var/mobile|private/var|data/user|data/data|storage/emulated|sdcard|mnt|tmp/Test)[^']*'|` + "`" + `/(?:Users|home|var/folders|var/mobile|private/var|data/user|data/data|storage/emulated|sdcard|mnt|tmp/Test)[^` + "`" + `]*` + "`")
@@ -98,10 +101,41 @@ var (
 )
 
 const (
-	maxDiagnosticSummaryRunes = 240
-	maxDiagnosticTrailItems   = 10
-	maxDiagnosticTrailRunes   = 140
+	maxDiagnosticSummaryRunes = 480
+	maxDiagnosticTrailItems   = 14
+	maxDiagnosticTrailRunes   = 260
 )
+
+// diagIPRedactor replaces IPv4 addresses with deterministic, non-identifying
+// relational tags (<loopback>, <any>, <ip-1>, <ip-2>, ...) within a single
+// diagnostic export so equality mismatches (e.g. target IP vs br0 listener)
+// stay immediately visible without ever revealing real addresses.
+type diagIPRedactor struct {
+	seen map[string]string
+	next int
+}
+
+func (r *diagIPRedactor) alias(ip string) string {
+	switch ip {
+	case "127.0.0.1":
+		return "<loopback>"
+	case "0.0.0.0":
+		return "<any>"
+	}
+	if r == nil {
+		return "<ip>"
+	}
+	if r.seen == nil {
+		r.seen = map[string]string{}
+	}
+	if tag, ok := r.seen[ip]; ok {
+		return tag
+	}
+	r.next++
+	tag := fmt.Sprintf("<ip-%d>", r.next)
+	r.seen[ip] = tag
+	return tag
+}
 
 type diagnosticBuildInput struct {
 	ToolVersion, Platform string
@@ -147,6 +181,10 @@ func normalizeDiagnosticMirrorMode(mode string) string {
 // tokens, and local host filesystem paths so troubleshooting text can be pasted
 // publicly without exposing sensitive personal or router data.
 func sanitizeDiagnosticText(raw string) string {
+	return sanitizeDiagnosticTextWithIPs(raw, &diagIPRedactor{})
+}
+
+func sanitizeDiagnosticTextWithIPs(raw string, ipMap *diagIPRedactor) string {
 	s := strings.TrimSpace(workflow.Redact(raw))
 	if s == "" {
 		return ""
@@ -164,6 +202,8 @@ func sanitizeDiagnosticText(raw string) string {
 		return sub[1] + sep + "<redacted>" + sub[3]
 	})
 	s = diagSHA256FPRe.ReplaceAllString(s, "<fingerprint>")
+	s = diagDropbearFPRe.ReplaceAllString(s, "<fingerprint>")
+	s = diagSSHPubKeyRe.ReplaceAllString(s, "<ssh-pubkey>")
 	s = diagMACRe.ReplaceAllString(s, "<mac>")
 	replaceQuotedPath := func(match string) string {
 		if len(match) < 2 {
@@ -181,15 +221,15 @@ func sanitizeDiagnosticText(raw string) string {
 		if len(sub) < 5 {
 			return match
 		}
-		prefix, port, suffix := sub[1], sub[3], sub[4]
-		return prefix + "<ip>" + port + suffix
+		prefix, ip, port, suffix := sub[1], sub[2], sub[3], sub[4]
+		return prefix + ipMap.alias(ip) + port + suffix
 	})
 	s = diagIPv6Re.ReplaceAllStringFunc(s, func(match string) string {
 		// Require at least one "::" or 3 colons so timestamps like 12:34:56 stay intact.
 		if !strings.Contains(match, "::") && strings.Count(match, ":") < 3 {
 			return match
 		}
-		return "<ip>"
+		return "<ipv6>"
 	})
 	s = diagLongHexRe.ReplaceAllString(s, "<hex>")
 	s = diagSpacesRe.ReplaceAllString(s, " ")
@@ -237,6 +277,10 @@ func classifyDiagnosticError(err error) string {
 		return "remote_command_failed"
 	case strings.Contains(msg, "下载") || strings.Contains(msg, "manifest") || strings.Contains(msg, "镜像") || strings.Contains(msg, "release"):
 		return "cloud_download_failed"
+	case strings.Contains(msg, "target_match=no") || strings.Contains(msg, "不在路由器 lan(br0) 监听列表"):
+		return "ssh_target_mismatch"
+	case strings.Contains(msg, "ssh") && (strings.Contains(msg, "dropbear 未监听 :22") || strings.Contains(msg, "dropbear 启动脚本失败")):
+		return "ssh_dropbear_not_listening"
 	case strings.Contains(msg, "software caused connection abort") || strings.Contains(msg, "connection reset by peer") || strings.Contains(msg, "broken pipe"):
 		if strings.Contains(msg, "telnet") {
 			return "telnet_connection_aborted"
@@ -256,6 +300,8 @@ func classifyDiagnosticError(err error) string {
 			return "reboot_wait_timeout"
 		}
 		return "canceled_or_timeout"
+	case strings.Contains(msg, "ssh") && strings.Contains(msg, "connection refused"):
+		return "ssh_connection_refused"
 	case strings.Contains(msg, "telnet"):
 		if strings.Contains(msg, "password") || strings.Contains(msg, "login") || strings.Contains(msg, "密码") || strings.Contains(msg, "登录") || strings.Contains(msg, "incorrect") || strings.Contains(msg, "auth") {
 			return "telnet_auth_failed"
@@ -415,23 +461,78 @@ func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 	if in.LastFailure != nil {
 		rep.LastFailure = sanitizeDiagnosticOp(in.LastFailure)
 	}
+	rep.AutoTriage = buildDiagnosticTriage(rep)
 	rep.Markdown = renderDiagnosticMarkdown(rep)
 	return rep
+}
+
+func buildDiagnosticTriage(rep DiagnosticReport) string {
+	code := ""
+	if rep.LastFailure != nil && rep.LastFailure.ErrorCode != "" {
+		code = rep.LastFailure.ErrorCode
+	} else if rep.LastOperation != nil && rep.LastOperation.Outcome == "error" && rep.LastOperation.ErrorCode != "" {
+		code = rep.LastOperation.ErrorCode
+	}
+	switch code {
+	case "ssh_target_mismatch":
+		return "目标管理地址与路由器 LAN(br0) 不一致，疑似从上级路由/WAN 侧访问（SSH 仅监听 LAN）；请直连中兴自身 Wi-Fi/LAN 并用内网管理地址重试"
+	case "ssh_dropbear_not_listening":
+		return "路由器端 Dropbear 未监听 :22，请查看下方 ssh-boot.log 摘要与分区剩余空间"
+	case "ssh_connection_refused":
+		return "本机连接路由器 :22 被拒绝，请核对是否处于桥接/多网段或 Dropbear 未监听当前访问地址"
+	case "ssh_unreachable":
+		return "连接路由器 :22 超时，疑似 VPN/代理、手机双网加速、访客 Wi-Fi 或路由器防火墙拦截（留意 ipt_drop 与环境标记）"
+	case "ssh_auth_failed":
+		return "SSH 密钥认证未通过，可能使用了不匹配的私钥或路由器尚未追加当前公钥"
+	case "host_key_changed":
+		return "路由器 SSH 主机指纹已变更（常见于重装或恢复原厂），确认是本机路由器后重置指纹即可"
+	case "flash_or_ram_space_low":
+		return "路由器闪存或内存余量低于安全底线，请先清理残留/插件或仅卸载面板释放空间"
+	case "nand_bad_blocks":
+		return "检测到闪存 NAND 坏块超出安全阈值，为防变砖已自动拦截写入"
+	case "cloud_download_failed":
+		return "在线下载清单或安装包失败，可切换下载线路或改用本地离线包"
+	case "web_auth_failed":
+		return "原厂后台登录未通过，请核对路由器原厂管理员密码"
+	case "web_unreachable":
+		return "无法连通路由器原厂后台，请确认已连入路由器局域网、地址正确且未开启全局 VPN/代理"
+	case "telnet_auth_failed":
+		return "原厂 Telnet 登录未通过，请核对机型档案或尝试先重启路由器后再试"
+	case "telnet_unreachable":
+		return "无法连通路由器 Telnet (:23)，请确认已开启临时 Telnet 且未跨网段/开 VPN"
+	case "telnet_connection_aborted", "ssh_connection_aborted", "connection_aborted":
+		return "执行过程中连接被中断（常见于手机切后台/锁屏、双网加速或 VPN 切换），请保持前台直连后重试"
+	case "bridge_or_slave_mode":
+		return "路由器当前处于桥接/有线 AP/Mesh 子节点模式，请确认访问的是当前设备的 LAN 管理地址"
+	case "stock_uu_conflict":
+		return "检测到原厂内置加速组件自启挂钩冲突，请勾选共存或先按提示处理原厂挂钩"
+	case "backup_required":
+		return "本机尚无已校验的原厂配置冷备，请先完成备份后再执行写入操作"
+	case "profile_or_firmware_mismatch":
+		return "检测到路由器机型档案或固件版本与当前支持范围不匹配，请核对原厂上报标识与固件版本"
+	case "remote_command_failed":
+		return "路由器端写入或命令执行失败（常见于分区只读挂载或权限异常），请重启路由器后重试"
+	}
+	if rep.Inspect != nil && !rep.Inspect.WebOK && rep.Inspect.WebErrorSummary != "" {
+		return "原厂 Web 后台暂未连通，请确认已直连路由器局域网且管理地址与密码正确"
+	}
+	return ""
 }
 
 func sanitizeDiagnosticOp(in *DiagnosticOperationSummary) *DiagnosticOperationSummary {
 	if in == nil {
 		return nil
 	}
+	ipMap := &diagIPRedactor{}
 	out := &DiagnosticOperationSummary{
 		Action:       normalizeDiagnosticAction(in.Action),
 		Outcome:      in.Outcome,
 		StartedAt:    in.StartedAt,
 		FinishedAt:   in.FinishedAt,
 		DurationMS:   max(0, in.DurationMS),
-		LastStep:     truncateRunes(sanitizeDiagnosticText(in.LastStep), maxDiagnosticTrailRunes),
+		LastStep:     truncateRunes(sanitizeDiagnosticTextWithIPs(in.LastStep, ipMap), maxDiagnosticTrailRunes),
 		ErrorCode:    strings.TrimSpace(in.ErrorCode),
-		ErrorSummary: sanitizeDiagnosticText(in.ErrorSummary),
+		ErrorSummary: sanitizeDiagnosticTextWithIPs(in.ErrorSummary, ipMap),
 	}
 	switch out.Outcome {
 	case "running", "ok", "error":
@@ -445,7 +546,7 @@ func sanitizeDiagnosticOp(in *DiagnosticOperationSummary) *DiagnosticOperationSu
 		}
 		out.Trail = make([]string, 0, len(in.Trail)-start)
 		for _, item := range in.Trail[start:] {
-			clean := truncateRunes(sanitizeDiagnosticText(item), maxDiagnosticTrailRunes)
+			clean := truncateRunes(sanitizeDiagnosticTextWithIPs(item, ipMap), maxDiagnosticTrailRunes)
 			if clean != "" {
 				out.Trail = append(out.Trail, clean)
 			}
@@ -487,6 +588,9 @@ func writeOpMarkdown(b *strings.Builder, heading string, op *DiagnosticOperation
 func renderDiagnosticMarkdown(rep DiagnosticReport) string {
 	var b strings.Builder
 	b.WriteString("### ZTEPlus 工具箱脱敏排障报告\n\n")
+	if rep.AutoTriage != "" {
+		fmt.Fprintf(&b, "- **自动初判**：%s\n", rep.AutoTriage)
+	}
 	fmt.Fprintf(&b, "- **生成时间 (UTC)**：%s\n", rep.GeneratedAt)
 	fmt.Fprintf(&b, "- **工具版本**：`zteplus-tool %s` (%s/%s, platform=%s, storage=%s)\n",
 		rep.ToolVersion, rep.OS, rep.Arch, rep.Platform, rep.StorageMode)
@@ -539,6 +643,6 @@ func renderDiagnosticMarkdown(rep DiagnosticReport) string {
 	if rep.LastFailure != nil {
 		writeOpMarkdown(&b, "最近一次失败任务（脱敏）", rep.LastFailure)
 	}
-	b.WriteString("\n> 仅供人工预览与反馈；已自动抹除 IP、MAC、主机指纹、本机路径、备份内容、密码与密钥。\n")
+	b.WriteString("\n> 仅供人工预览与反馈；已自动抹除真实 IP（保留 `<ip-1>`/`<ip-2>`/`<loopback>` 关系代号）、MAC、主机指纹、本机路径、备份内容、密码与密钥；公开发送前仍建议人工复核。\n")
 	return b.String()
 }

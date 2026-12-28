@@ -23,7 +23,7 @@ import {
 } from 'lucide-preact'
 import { t } from './i18n'
 import type { Rate, Sample, Status } from './model'
-import { formatApiError, type Remote } from './api'
+import { formatApiError, getRecentApiFailures, type Remote } from './api'
 import { cycleTheme, useTheme } from './theme'
 import mark from './mark.svg'
 
@@ -297,10 +297,32 @@ export function Password({
   )
 }
 export function Failure({ error, retry, children }: { error?: string; retry?: () => void; children?: Child }) {
+  const ctx = useContext(ConsoleContext)
+  const [copied, setCopied] = useState(false)
   if (!error) return null
   const icons = { integrity: ShieldCheck, arch: Cpu, space: HardDrive, memory: Layers, conflict: Unplug }
   const gate = names(icons).find((key) => error.startsWith(`plugins: gate ${key}:`))
   const Icon = gate ? icons[gate] : AlertTriangle
+  async function copyDiag() {
+    const recentErrors = getRecentApiFailures()
+    try {
+      const { formatRouterDiagnosticSummary, formatStandaloneErrorSummary } = await import('./diagnostics-summary')
+      const payload = ctx?.status
+        ? formatRouterDiagnosticSummary({
+            status: ctx.status,
+            sample: ctx.sample,
+            currentError: error,
+            recentErrors,
+          })
+        : formatStandaloneErrorSummary(error!, recentErrors)
+      await copyText(payload)
+      setCopied(true)
+      ctx?.notify?.('已复制脱敏排障信息，可直接粘贴反馈')
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      ctx?.notify?.('复制失败，请到维护页导出脱敏诊断包', 'warn')
+    }
+  }
   return (
     <div class="notice red" role="alert">
       <Icon />
@@ -314,15 +336,26 @@ export function Failure({ error, retry, children }: { error?: string; retry?: ()
         {error}
         {children}
       </div>
-      {retry && (
+      <div class="row tight push">
         <Button
           kind="ghost"
-          class="square push"
-          aria-label={t.retry}
-          icon={<RefreshCw />}
-          onClick={retry}
+          class="square"
+          aria-label="复制脱敏排障信息"
+          title="复制脱敏排障信息"
+          icon={copied ? <Check class="green" /> : <Copy />}
+          onClick={() => void copyDiag()}
         />
-      )}
+        {retry && (
+          <Button
+            kind="ghost"
+            class="square"
+            aria-label={t.retry}
+            title={t.retry}
+            icon={<RefreshCw />}
+            onClick={retry}
+          />
+        )}
+      </div>
     </div>
   )
 }

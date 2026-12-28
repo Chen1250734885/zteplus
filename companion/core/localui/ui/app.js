@@ -407,6 +407,9 @@
 
   function connectionAbortHint(errMsg) {
     var s = String(errMsg || "");
+    if (/target_match=no|不在路由器 LAN\(br0\) 监听列表/i.test(s)) {
+      return "当前连接地址不在路由器 LAN(br0) 监听列表中（常见于中兴接在软路由/主路由下级并从上级网段访问）：SSH 仅监听 LAN 口，请直连中兴路由器自身 Wi-Fi/LAN 并使用其内网管理地址重试。";
+    }
     if (/(:22\b.*i\/o timeout|i\/o timeout.*:22\b|路由器端 :22 已监听)/i.test(s)) {
       if (isIOSPlatform()) {
         return "连接路由器 :22 超时：请先确认已允许「本地网络」权限、关闭 VPN 与「无线局域网助理」，确认未连接访客 Wi-Fi 后重试；若仍超时可导出迁移包在电脑端一键完成。";
@@ -489,22 +492,79 @@
   }
 
   function redactClientText(raw) {
+    var ipMap = Object.create(null);
+    var ipSeq = 0;
     return String(raw || "")
       .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1<redacted>@")
       .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 <redacted>")
       .replace(/\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+/gi, "$1: <redacted>")
       .replace(/(["']?(?:password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|cookie|authorization|session[_-]?id|serial|sn)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]]+)/gi, "$1<redacted>")
+      .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")
+      .replace(/\b(?:sha1!!|md5)\s+[0-9a-f:]{16,}/gi, "<fingerprint>")
+      .replace(/\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]{16,}(?:…|\.\.\.)?/g, "<ssh-pubkey>")
       .replace(/(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/g, "<mac>")
-      .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, "<ip>")
+      .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, function (ip) {
+        if (ip === "127.0.0.1") { return "<loopback>"; }
+        if (ip === "0.0.0.0") { return "<any>"; }
+        if (!ipMap[ip]) {
+          ipSeq++;
+          ipMap[ip] = "<ip-" + ipSeq + ">";
+        }
+        return ipMap[ip];
+      })
       .replace(/\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g, function (m) {
         return (m.indexOf("::") !== -1 || m.split(":").length >= 4) ? "<ipv6>" : m;
       })
-      .replace(/SHA256:[A-Za-z0-9+/=_-]{12,}/g, "<fingerprint>")
       .replace(/\b(?:ZTE|ZX)[A-Z0-9]{8,}\b/g, "<serial>")
       .replace(/["'`][A-Za-z]:\\[^"'`]+["'`]/g, "<path>")
       .replace(/["'`]\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)[^"'`]*["'`]/g, "<path>")
       .replace(/[A-Za-z]:\\(?:[^\s"'`,;)\]]| (?=[A-Za-z0-9_.-]+(?:\\|\/)))+/g, "<path>")
       .replace(/\/(?:Users|home|var\/folders|var\/mobile|private\/var|data\/user|data\/data|storage\/emulated|sdcard)(?:\/[^\s"'`,;)\]]+| [A-Za-z0-9_.-]+(?=\/|\\|\.[A-Za-z0-9]{1,6}\b))*/g, "<path>");
+  }
+
+  function collapseCopyLogLines(raw) {
+    var lines = String(raw || "").split(/\r?\n/);
+    var out = [];
+    var groupKey = "";
+    var groupLast = "";
+    var groupCount = 0;
+
+    function flushGroup() {
+      if (!groupLast) { return; }
+      if (groupCount > 1) {
+        out.push(groupLast + "（已折叠 " + (groupCount - 1) + " 条进度）");
+      } else {
+        out.push(groupLast);
+      }
+      groupKey = "";
+      groupLast = "";
+      groupCount = 0;
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (!line) { continue; }
+      var m = line.match(/^\[[^\]]+\]\s+([^—]+?)\s+—\s+(.*)$/);
+      var isProgress = !!(m && (/正在下载|正在上传|下载进度|上传进度/.test(m[1]) || /\b(?:B|KiB|MiB|GiB)\s*\/\s*[0-9.]+\s*(?:B|KiB|MiB|GiB)\b/.test(m[2])));
+      if (isProgress) {
+        var key = m[1].trim();
+        if (key === groupKey) {
+          groupLast = line;
+          groupCount++;
+        } else {
+          flushGroup();
+          groupKey = key;
+          groupLast = line;
+          groupCount = 1;
+        }
+        continue;
+      }
+      flushGroup();
+      if (out.length > 0 && out[out.length - 1] === line) { continue; }
+      out.push(line);
+    }
+    flushGroup();
+    return out.join("\n") + (out.length ? "\n" : "");
   }
 
   function buildSafeEnvHeader() {
@@ -544,9 +604,9 @@
     }
     var errText = extraErr || state.lastGateError || state.lastRunStage || "";
     if (errText) {
-      lines.push("- **错误摘要**：`" + redactClientText(errText).slice(0, 240) + "`");
+      lines.push("- **错误摘要**：`" + redactClientText(errText).slice(0, 480) + "`");
     }
-    lines.push("", "> 已自动替换常见敏感字段（IP/MAC/指纹/路径/令牌）；公开发送前仍建议人工复核。");
+    lines.push("", "> 已自动替换常见敏感字段（保留 `<ip-1>`/`<ip-2>`/`<loopback>` 关系代号，抹除真实 IP/MAC/指纹/路径/令牌）；公开发送前仍建议人工复核。");
     return lines.join("\n");
   }
 
@@ -5123,7 +5183,8 @@
       var text = $("log") ? $("log").textContent : "";
       if (!text) { return; }
       var header = "# " + buildSafeEnvHeader() + (state.lastErrorCode ? " [" + state.lastErrorCode + "]" : "") + "\n";
-      copyTextToClipboard(redactClientText(header + text), "脱敏日志已复制到剪贴板");
+      var body = collapseCopyLogLines(text);
+      copyTextToClipboard(redactClientText(header + body), "脱敏日志已复制到剪贴板");
     });
     if ($("btn-gate-copy-diag")) {
       $("btn-gate-copy-diag").addEventListener("click", function () {

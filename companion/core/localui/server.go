@@ -1828,9 +1828,15 @@ func (s *server) startWorkflow(w http.ResponseWriter, action, initialSummary str
 
 	s.notifyActivity(true, initialSummary)
 	var opMu sync.Mutex
+	ipMap := &diagIPRedactor{}
+	lastStepNum := workflow.Step(-1)
+	lastTitle := ""
+	lastLevel := workflow.Level("")
+	collapsedTicks := 0
 	emit := func(e workflow.Event) {
 		s.emit(e)
-		cleanTitle := sanitizeDiagnosticText(e.Title)
+		opMu.Lock()
+		cleanTitle := sanitizeDiagnosticTextWithIPs(e.Title, ipMap)
 		if cleanTitle != "" {
 			stepLine := cleanTitle
 			if e.Step > 0 && e.Total > 0 {
@@ -1845,28 +1851,46 @@ func (s *server) startWorkflow(w http.ResponseWriter, action, initialSummary str
 				if e.Level == workflow.LevelError {
 					tag = "ERROR"
 				}
-				if detail := truncateRunes(sanitizeDiagnosticText(e.Detail), 90); detail != "" {
+				if detail := truncateRunes(sanitizeDiagnosticTextWithIPs(e.Detail, ipMap), 220); detail != "" {
 					trailLine = fmt.Sprintf("%s [%s] %s", stepLine, tag, detail)
 				} else {
 					trailLine = fmt.Sprintf("%s [%s]", stepLine, tag)
 				}
+			} else if detail := truncateRunes(sanitizeDiagnosticTextWithIPs(e.Detail, ipMap), 90); detail != "" {
+				trailLine = fmt.Sprintf("%s — %s", stepLine, detail)
 			}
-			trailLine = truncateRunes(trailLine, maxDiagnosticTrailRunes)
 
-			opMu.Lock()
 			op.LastStep = truncateRunes(stepLine, maxDiagnosticTrailRunes)
-			if len(op.Trail) == 0 || op.Trail[len(op.Trail)-1] != trailLine {
-				op.Trail = append(op.Trail, trailLine)
-				if len(op.Trail) > maxDiagnosticTrailItems {
-					op.Trail = append([]string(nil), op.Trail[len(op.Trail)-maxDiagnosticTrailItems:]...)
+			sameInfoProgress := e.Level == workflow.LevelInfo &&
+				lastLevel == workflow.LevelInfo &&
+				e.Step == lastStepNum &&
+				cleanTitle == lastTitle &&
+				len(op.Trail) > 0
+			if sameInfoProgress {
+				collapsedTicks++
+				collapsed := fmt.Sprintf("%s（已折叠 %d 条进度）", trailLine, collapsedTicks)
+				op.Trail[len(op.Trail)-1] = truncateRunes(collapsed, maxDiagnosticTrailRunes)
+			} else {
+				collapsedTicks = 0
+				trimmed := truncateRunes(trailLine, maxDiagnosticTrailRunes)
+				if len(op.Trail) == 0 || op.Trail[len(op.Trail)-1] != trimmed {
+					op.Trail = append(op.Trail, trimmed)
+					if len(op.Trail) > maxDiagnosticTrailItems {
+						op.Trail = append([]string(nil), op.Trail[len(op.Trail)-maxDiagnosticTrailItems:]...)
+					}
 				}
 			}
+			lastStepNum = e.Step
+			lastTitle = cleanTitle
+			lastLevel = e.Level
 			snap := cloneDiagnosticOp(op)
 			opMu.Unlock()
 
 			s.mu.Lock()
 			s.lastOp = snap
 			s.mu.Unlock()
+		} else {
+			opMu.Unlock()
 		}
 		if title := strings.TrimSpace(e.Title); title != "" {
 			summary := title
@@ -1884,7 +1908,7 @@ func (s *server) startWorkflow(w http.ResponseWriter, action, initialSummary str
 		if err != nil {
 			op.Outcome = "error"
 			op.ErrorCode = classifyDiagnosticError(err)
-			op.ErrorSummary = sanitizeDiagnosticText(err.Error())
+			op.ErrorSummary = sanitizeDiagnosticTextWithIPs(err.Error(), ipMap)
 		} else {
 			op.Outcome = "ok"
 		}

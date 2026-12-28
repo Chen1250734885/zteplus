@@ -12,7 +12,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-preact'
-import { ApiError, api, isRequestAborted, uploadForm, useRemote, waitAndReload } from './api'
+import { ApiError, api, getRecentApiFailures, isRequestAborted, uploadForm, useRemote, waitAndReload } from './api'
 import { formatRouterDiagnosticSummary } from './diagnostics-summary'
 import { t } from './i18n'
 import { networkRows, type NetworkSummary } from './network-summary'
@@ -1152,7 +1152,7 @@ export function DiagnosticsCard({ hardware }: { hardware?: HardwareProfile } = {
   }
   async function copySummary() {
     try {
-      await copyText(formatRouterDiagnosticSummary({ status, hardware, sample, report, network }))
+      await copyText(formatRouterDiagnosticSummary({ status, hardware, sample, report, network, recentErrors: getRecentApiFailures() }))
       notify(t.diagSummaryCopied)
     } catch {
       notify('复制失败，请手动导出脱敏诊断包或重试', 'warn')

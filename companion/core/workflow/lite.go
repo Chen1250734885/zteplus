@@ -223,23 +223,43 @@ running() {
 }
 
 detect_lan_ip() {
-    _ip=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
-    [ -n "$_ip" ] || _ip=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
-    [ -n "$_ip" ] || _ip=$(ip -4 addr show br0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | sed '/^0\.0\.0\.0$/d' | sed -n 1p)
-    printf '%s' "$_ip"
+    _raw=$({
+        ifconfig br0 2>/dev/null | sed -n -e 's/.*inet addr:\([0-9][0-9.]*\).*/\1/p' -e 's/.*inet \([0-9][0-9.]*\).*/\1/p'
+        ip -4 addr show br0 2>/dev/null | sed -n 's/.*inet \([0-9][0-9.]*\)\/.*/\1/p'
+    })
+    _out=""
+    _n=0
+    for _ip in $_raw; do
+        case "$_ip" in
+            ""|0.0.0.0|127.*|*[!0-9.]*) continue ;;
+            *.*.*.*) ;;
+            *) continue ;;
+        esac
+        case ",$_out," in
+            *",$_ip,"*) continue ;;
+        esac
+        _out="${_out:+$_out,}$_ip"
+        _n=$((_n + 1))
+        [ "$_n" -ge 4 ] && break
+    done
+    printf '%s' "$_out"
 }
 
 start_dropbear() {
-    _lip="$1"
+    _lips="$1"
     running && return 0
     rm -f "$PIDFILE"
-    HOME=/root setsid /bin/sh -c 'echo "$$" > "$1"; shift; exec "$@"' _ "$PIDFILE" "$RUN/dropbear" \
-        -r "$BASE/host_ed25519" \
-        -D "$BASE" \
-        -p "$_lip:22" -p 127.0.0.1:22 \
-        -P "$PIDFILE" \
-        -s </dev/null >/dev/null 2>&1 &
-    echo "dropbear: start requested on $_lip:22 (pid $!)"
+    set -- "$RUN/dropbear" -r "$BASE/host_ed25519" -D "$BASE"
+    _oldifs=$IFS
+    IFS=,
+    for _a in $_lips; do
+        [ -n "$_a" ] && set -- "$@" -p "$_a:22"
+    done
+    IFS=$_oldifs
+    set -- "$@" -p 127.0.0.1:22 -P "$PIDFILE" -s
+    HOME=/root setsid /bin/sh -c 'echo "$$" > "$1"; shift; exec "$@"' _ "$PIDFILE" "$@" \
+        </dev/null >/dev/null 2>&1 &
+    echo "dropbear: start requested on $_lips:22 (pid $!)"
 }
 
 if [ "$1" = "--wait-lan" ]; then
@@ -331,7 +351,9 @@ sync_dev_nodes() (
     chmod 700 "$BASE" 2>/dev/null
     chmod 600 "$BASE/authorized_keys" 2>/dev/null
     if [ ! -s "$BASE/host_ed25519" ]; then
-        "$RUN/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >>"$LOG" 2>&1
+        if "$RUN/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >/dev/null 2>>"$LOG"; then
+            echo "dropbear: generated host_ed25519"
+        fi
     fi
     chmod 600 "$BASE/host_ed25519" 2>/dev/null
 
@@ -2222,7 +2244,7 @@ func setupSSHLiteCore(
 			}
 		}
 		if probeErr != nil || verify == nil {
-			diagSuffix := diagnoseSSHWithCommand(ctx, write, probeErr, runtime.GOOS, emit, liteVerifyDiagCmd)
+			diagSuffix := diagnoseSSHWithTarget(ctx, write, probeReq.Host, probeErr, runtime.GOOS, emit, liteVerifyDiagCmd)
 			if rbErr := cleanupFailedDeploy(); rbErr != nil {
 				return nil, fmt.Errorf("%w: 新的 Lite SSH 密钥无法登录且恢复原状失败（%w）: %v%s", ErrSSHNotVerified, rbErr, probeErr, diagSuffix)
 			}

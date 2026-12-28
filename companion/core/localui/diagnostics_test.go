@@ -110,6 +110,10 @@ func TestSanitizeDiagnosticTextAndErrorClassification(t *testing.T) {
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: workflow: 初始化临时文件失败（rc=2：Read-only file system）"), "remote_command_failed"},
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: telnet: cannot create /owdptsplugin/bin/owdpts/bin/.version.b64 (rc=1): Permission denied"), "remote_command_failed"},
 		{errors.New("workflow: 上传 /owdptsplugin/bin/owdpts/bin/.version 失败: telnet: base64 write failed (rc=1): Input/output error"), "remote_command_failed"},
+		{errors.New("workflow: SSH 验证失败: dial tcp 192.168.1.50:22: connect: connection refused（当前连接地址不在路由器 LAN(br0) 监听列表中；alive=yes br0=192.168.5.1 listen=192.168.5.1:22,127.0.0.1:22 target_match=no def_dev=nbif0 mode=router）"), "ssh_target_mismatch"},
+		{errors.New("workflow: SSH 验证失败: dial tcp 192.168.1.50:22: i/o timeout（target_match=no）"), "ssh_target_mismatch"},
+		{errors.New("workflow: SSH 验证失败: 新的 SSH 密钥无法登录，已保留原状: dial tcp 192.168.5.1:22: connect: connection refused（路由器端 Dropbear 未监听 :22）"), "ssh_dropbear_not_listening"},
+		{errors.New("workflow: SSH 验证失败: 新的 SSH 密钥无法登录，已保留原状: dial tcp 192.168.5.1:22: connect: connection refused"), "ssh_connection_refused"},
 		{errors.New("检测到当前处于 AP/桥接/Slave 模式"), "bridge_or_slave_mode"},
 	}
 	for _, tc := range cases {
@@ -317,6 +321,89 @@ func TestSanitizeSafeModelTokenAndRawModelInReport(t *testing.T) {
 	}
 	if !strings.Contains(rep.Markdown, "Model=`ZXSLC SR1010P`") || !strings.Contains(rep.Markdown, "Board=`SR1010P`") {
 		t.Fatalf("markdown missing raw model/board line:\n%s", rep.Markdown)
+	}
+}
+
+func TestDiagnosticRelationalIPsProgressCollapseAndAutoTriage(t *testing.T) {
+	srv := &server{
+		version:     "2.3.8",
+		platform:    "android",
+		cfg:         serverConfig{Host: "192.168.1.50", MirrorMode: "auto"},
+		subscribers: map[chan workflow.Event]struct{}{},
+	}
+
+	w := httptest.NewRecorder()
+	emit, done, ok := srv.startWorkflow(w, "install", "正在安装 ZTEPlus")
+	if !ok {
+		t.Fatal("startWorkflow failed")
+	}
+	workflow.Emit(emit, 1, 10, "下载路由器配置", "192.168.1.50", workflow.LevelInfo, 10)
+	workflow.Emit(emit, 2, 10, "往返校验通过", "SR7410Key 分块 65536 字节", workflow.LevelInfo, 20)
+	for i := 1; i <= 50; i++ {
+		workflow.Emit(emit, 4, 10, "正在下载并校验更新包（官方加速 dl.zteplus.org）",
+			"1.0 MiB / 3.70 MiB · 3.0 MiB/s", workflow.LevelInfo, 30+i/2)
+	}
+	workflow.Emit(emit, 5, 10, "SSH 仅监听路由器 LAN 口，当前连接地址不匹配",
+		"alive=yes pid=15548 br0=192.168.5.1 listen=192.168.5.1:22,127.0.0.1:22 target_match=no ipt_drop=0/384 def_dev=nbif0 mode=router",
+		workflow.LevelWarn, 58)
+	done(errors.New("workflow: SSH 验证失败: 新的 SSH 密钥无法登录，已保留原状: dial tcp 192.168.1.50:22: connect: connection refused（当前连接地址不在路由器 LAN(br0) 监听列表中；alive=yes pid=15548 br0=192.168.5.1 listen=192.168.5.1:22,127.0.0.1:22 target_match=no ipt_drop=0/384 def_dev=nbif0 mode=router）"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil)
+	rec := httptest.NewRecorder()
+	srv.handleDiagnostics(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	var body struct {
+		OK   bool             `json:"ok"`
+		Data DiagnosticReport `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	rep := body.Data
+	if rep.LastFailure == nil {
+		t.Fatal("missing LastFailure")
+	}
+	if rep.LastFailure.ErrorCode != "ssh_target_mismatch" {
+		t.Fatalf("ErrorCode = %q, want ssh_target_mismatch", rep.LastFailure.ErrorCode)
+	}
+	if rep.AutoTriage == "" || !strings.Contains(rep.Markdown, "- **自动初判**：") {
+		t.Fatalf("missing AutoTriage in report:\n%s", rep.Markdown)
+	}
+	// Earlier key steps must survive 50 download progress ticks via in-place collapsing.
+	joinedTrail := strings.Join(rep.LastFailure.Trail, "\n")
+	if !strings.Contains(joinedTrail, "往返校验通过") {
+		t.Fatalf("progress ticks evicted earlier trail step:\n%s", joinedTrail)
+	}
+	if !strings.Contains(joinedTrail, "已折叠 49 条进度") {
+		t.Fatalf("expected collapsed progress count in trail:\n%s", joinedTrail)
+	}
+	// Relational IP placeholders must preserve inequality between target (<ip-1>) and br0 (<ip-2>) plus <loopback>.
+	for _, want := range []string{
+		"<ip-1>:22",
+		"br0=<ip-2>",
+		"listen=<ip-2>:22,<loopback>:22",
+		"target_match=no",
+		"def_dev=nbif0",
+		"mode=router",
+	} {
+		if !strings.Contains(rep.LastFailure.ErrorSummary, want) {
+			t.Fatalf("ErrorSummary missing %q:\n%s", want, rep.LastFailure.ErrorSummary)
+		}
+	}
+	for _, leak := range []string{"192.168.1.50", "192.168.5.1", "127.0.0.1"} {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Fatalf("response leaked raw IP %q:\n%s", leak, rec.Body.String())
+		}
+	}
+
+	pubSample := sanitizeDiagnosticText("log=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJhIwQSuK… Fingerprint: sha1!! aa:bb:cc:dd:ee:ff:00:11")
+	if strings.Contains(pubSample, "AAAAC3Nza") || strings.Contains(pubSample, "aa:bb:cc:dd") {
+		t.Fatalf("expected SSH public key and sha1 fingerprint redacted, got: %q", pubSample)
+	}
+	if !strings.Contains(pubSample, "<ssh-pubkey>") || !strings.Contains(pubSample, "<fingerprint>") {
+		t.Fatalf("expected <ssh-pubkey> and <fingerprint> placeholders, got: %q", pubSample)
 	}
 }
 

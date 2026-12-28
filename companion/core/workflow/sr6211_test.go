@@ -338,7 +338,8 @@ func TestLiteSSHStartScriptDeferredLANOnlyStart(t *testing.T) {
 		"detect_lan_ip()",
 		"ip -4 addr show br0",
 		"start_dropbear()",
-		`-p "$_lip:22" -p 127.0.0.1:22`,
+		`-p "$_a:22"`,
+		`-p 127.0.0.1:22`,
 		`if [ "$1" = "--wait-lan" ]; then`,
 		`setsid /bin/sh "$BASE/start.sh" --wait-lan`,
 	} {
@@ -350,8 +351,8 @@ func TestLiteSSHStartScriptDeferredLANOnlyStart(t *testing.T) {
 	if strings.Contains(liteSSHStartScript, "-p 22") || strings.Contains(liteSSHStartScript, `-p "22"`) {
 		t.Fatal("liteSSHStartScript must not bind wildcard -p 22")
 	}
-	if !strings.Contains(liteSSHStartScript, `/^0\.0\.0\.0$/d`) {
-		t.Fatal("liteSSHStartScript detect_lan_ip must reject unspecified 0.0.0.0 address")
+	if !strings.Contains(liteSSHStartScript, `0.0.0.0|127.*`) {
+		t.Fatal("liteSSHStartScript detect_lan_ip must reject unspecified 0.0.0.0 and loopback addresses")
 	}
 	if runtime.GOOS != "windows" {
 		assertPOSIXShellSyntax(t, "liteSSHStartScript", liteSSHStartScript)

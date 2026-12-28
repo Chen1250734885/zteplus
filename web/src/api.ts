@@ -6,11 +6,59 @@ let csrf = ''
 let sessionGen = 0
 const sharedRemoteCache = new Map<string, unknown>()
 const sharedRemoteSeq = new Map<string, number>()
+
+export interface RecentApiFailure {
+  time: string
+  method: string
+  path: string
+  status: number
+  code: string
+  message: string
+}
+
+const recentApiFailures: RecentApiFailure[] = []
+
+function recordApiFailure(method: string, path: string, err: unknown) {
+  const cleanPath = String(path || '').split(/[?#]/)[0] || '/'
+  if (err instanceof ApiError) {
+    if (cleanPath === '/auth/state' && err.status === 401) return
+    recentApiFailures.push({
+      time: new Date().toISOString(),
+      method,
+      path: cleanPath,
+      status: err.status,
+      code: err.code || '',
+      message: err.message || '',
+    })
+  } else if (err instanceof Error && err.name !== 'RequestAbortedError') {
+    recentApiFailures.push({
+      time: new Date().toISOString(),
+      method,
+      path: cleanPath,
+      status: 0,
+      code: '',
+      message: err.message || '请求失败',
+    })
+  } else {
+    return
+  }
+  if (recentApiFailures.length > 3) recentApiFailures.splice(0, recentApiFailures.length - 3)
+}
+
+export function getRecentApiFailures(): RecentApiFailure[] {
+  return recentApiFailures.slice()
+}
+
+export function clearRecentApiFailures() {
+  recentApiFailures.length = 0
+}
+
 export function setSession(token = '') {
   if (token !== csrf) {
     sessionGen++
     sharedRemoteCache.clear()
     sharedRemoteSeq.clear()
+    if (!token) recentApiFailures.length = 0
   }
   csrf = token
 }
@@ -163,10 +211,16 @@ export async function api<T = void>(
     if (!raw) return undefined as T
     return JSON.parse(raw)
   } catch (error) {
-    if (error instanceof ApiError) throw error
+    if (error instanceof ApiError) {
+      recordApiFailure(method, path, error)
+      throw error
+    }
     if (externalSignal?.aborted && !timedOut) throw new RequestAbortedError()
-    if (timedOut || abort.signal.aborted) throw new Error(t.timedOut)
-    throw new Error(error instanceof SyntaxError ? t.invalid : t.disconnected)
+    const mapped = timedOut || abort.signal.aborted
+      ? new Error(t.timedOut)
+      : new Error(error instanceof SyntaxError ? t.invalid : t.disconnected)
+    recordApiFailure(method, path, mapped)
+    throw mapped
   } finally {
     clearTimeout(timer)
     externalSignal?.removeEventListener('abort', onExternalAbort)
@@ -210,9 +264,13 @@ export async function exportFile(path: string, fallbackName: string, method: 'PO
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     return filename
   } catch (error) {
-    if (error instanceof ApiError) throw error
-    if (abort.signal.aborted) throw new Error(t.timedOut)
-    throw new Error(t.disconnected)
+    if (error instanceof ApiError) {
+      recordApiFailure(method, path, error)
+      throw error
+    }
+    const mapped = new Error(abort.signal.aborted ? t.timedOut : t.disconnected)
+    recordApiFailure(method, path, mapped)
+    throw mapped
   } finally {
     clearTimeout(timer)
   }
@@ -249,9 +307,21 @@ export function uploadForm<T = void>(
         onProgress({ loaded, total, speedBps })
       }
     }
-    xhr.onerror = () => reject(new Error(t.disconnected))
-    xhr.ontimeout = () => reject(new Error(t.timedOut))
-    xhr.onabort = () => reject(new Error(t.timedOut))
+    xhr.onerror = () => {
+      const err = new Error(t.disconnected)
+      recordApiFailure('POST', path, err)
+      reject(err)
+    }
+    xhr.ontimeout = () => {
+      const err = new Error(t.timedOut)
+      recordApiFailure('POST', path, err)
+      reject(err)
+    }
+    xhr.onabort = () => {
+      const err = new Error(t.timedOut)
+      recordApiFailure('POST', path, err)
+      reject(err)
+    }
     xhr.onload = () => {
       const raw = xhr.responseText ?? ''
       if (xhr.status < 200 || xhr.status >= 300) {
@@ -263,6 +333,7 @@ export function uploadForm<T = void>(
         if (xhr.status === 423 || err.code === 'update_pending_readonly') {
           window.dispatchEvent(new CustomEvent('update-pending-readonly'))
         }
+        recordApiFailure('POST', path, err)
         reject(err)
         return
       }

@@ -91,9 +91,12 @@ test('redactDiagnosticText strips IPs, MACs, URL credentials, tokens, and secret
   }
   assert.ok(clean.includes('[10:05:01]'), `timestamps must not be redacted as IPv6: ${clean}`)
   assert.equal(clean.includes('\n'), false)
-  assert.ok(clean.includes('<ip>'))
+  assert.ok(clean.includes('<ip-1>'))
   assert.ok(clean.includes('<mac>'))
   assert.ok(clean.includes('<ipv6>'))
+
+  const rel = redactDiagnosticText('dial 192.168.1.50 -> br0 192.168.5.1 listen 192.168.5.1:22,127.0.0.1:22,0.0.0.0:22', 200)
+  assert.equal(rel, 'dial <ip-1> -> br0 <ip-2> listen <ip-2>:22,<loopback>:22,<any>:22')
 })
 
 test('formatRouterDiagnosticSummary formats complete status and redacts leaked sensitive values', async () => {
@@ -240,5 +243,120 @@ test('formatRouterDiagnosticSummary formats complete status and redacts leaked s
     'PrivateBackup',
   ]) {
     assert.equal(summary.includes(secret), false, `summary leaked ${secret}:\n${summary}`)
+  }
+})
+
+test('formatRouterDiagnosticSummary includes currentError, abnormal modules, recent API errors and relational IPs', async () => {
+  const { formatRouterDiagnosticSummary, formatStandaloneErrorSummary } = await diagModPromise
+  const summary = formatRouterDiagnosticSummary({
+    currentError: '应用流控失败：iptables -t mangle (192.168.1.50 -> 192.168.5.1) [qos_apply_failed · HTTP 500]',
+    recentErrors: [
+      {
+        time: '2026-12-28T15:30:01.000Z',
+        method: 'POST',
+        path: '/rpkg-ui/smart-qos/api/apply',
+        status: 500,
+        code: 'qos_apply_failed',
+        message: 'dial 192.168.1.50 failed token=secret999',
+      },
+    ],
+    status: {
+      mode: 'bypass',
+      version: '2.3.8',
+      model: 'BE7200 Pro+',
+      kernel: 'Linux 5.4.213',
+      safe_mode: false,
+      uptime_seconds: 120,
+      time: '2026-12-28T15:30:01Z',
+      ipv6_stock_direct: true,
+      dns_capture_active: true,
+      core: { running: false, state: 'error', last_error: 'bind 192.168.5.1:1053 failed' },
+      stewards: [
+        { id: 'sec-guard', name: '安全护盾', enabled: true, state: 'inactive', summary: 'iptables 引擎校验失败' },
+        { id: 'net-monitor', name: '流量监控', enabled: true, state: 'active', summary: '正常' },
+      ],
+      recovery: { state: 'bypass', crashes_in_120s: 0, safe_mode: false },
+      wan: {
+        iface: 'nbif0',
+        rx_bps: 0,
+        tx_bps: 0,
+        rx_bytes_total: 0,
+        tx_bytes_total: 0,
+        daily_rx_bytes: 0,
+        daily_tx_bytes: 0,
+        upload_download_ratio: 0,
+        pcdn_alert: false,
+        pcdn_window_minutes: 0,
+        pcdn_ratio_threshold: 0,
+        pcdn_min_upload_mib: 0,
+        conntrack_entries: 100,
+      },
+      devices: { online: 3, total: 5, unknown: 0 },
+      plugins: { installed: 1, running: 1, memory_cap_mb: 128, memory_used_mb: 10 },
+      storage: {
+        plugin_free_bytes: 20 * 1024 * 1024,
+        plugin_floor_bytes: 2.5 * 1024 * 1024,
+        plugin_total_bytes: 32 * 1024 * 1024,
+        runtime_free_bytes: 100 * 1024 * 1024,
+      },
+    },
+  })
+
+  assert.ok(summary.includes('- **当前报错**：应用流控失败：iptables -t mangle (<ip-1> -> <ip-2>)'))
+  assert.ok(summary.includes('- **异常模块**：'))
+  assert.ok(summary.includes('core(error): bind <ip-2>:1053 failed'))
+  assert.ok(summary.includes('sec-guard[inactive]：iptables 引擎校验失败'))
+  assert.equal(summary.includes('net-monitor'), false, 'healthy stewards should not clutter abnormal section')
+  assert.ok(summary.includes('- **最近接口报错**：'))
+  assert.ok(summary.includes('[15:30:01] POST /rpkg-ui/smart-qos/api/apply [qos_apply_failed · HTTP 500]：dial <ip-1> failed token=<redacted>'))
+  for (const leak of ['192.168.1.50', '192.168.5.1', 'secret999']) {
+    assert.equal(summary.includes(leak), false, `leaked ${leak}`)
+  }
+
+  const standalone = formatStandaloneErrorSummary('登录失败 127.0.0.1 vs 192.168.5.1')
+  assert.ok(standalone.includes('<loopback> vs <ip-1>'))
+  assert.equal(standalone.includes('192.168.5.1'), false)
+})
+
+test('api tracks last 3 failures, strips query strings, skips /auth/state 401, and clears on logout', async () => {
+  const { api, clearRecentApiFailures, getRecentApiFailures, setSession } = await apiModPromise
+  clearRecentApiFailures()
+  const origFetch = globalThis.fetch
+  const origWindow = globalThis.window
+  const dispatched = []
+  globalThis.window = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    dispatchEvent: (ev) => dispatched.push(ev),
+  }
+  try {
+    setSession('tok-1')
+    globalThis.fetch = async (url) => ({
+      ok: false,
+      status: String(url).includes('/auth/state') ? 401 : 500,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ code: 'err_' + String(url).split('/').pop().split('?')[0], message: 'boom' }),
+    })
+    await assert.rejects(() => api('/auth/state'))
+    assert.equal(getRecentApiFailures().length, 0, '/auth/state 401 must not pollute recent errors')
+
+    for (const p of ['/one?token=secret1', '/two', '/three', '/four?k=v']) {
+      await assert.rejects(() => api(p, 'POST'))
+    }
+    const list = getRecentApiFailures()
+    assert.equal(list.length, 3)
+    assert.deepEqual(
+      list.map((x) => x.path),
+      ['/two', '/three', '/four'],
+    )
+    assert.equal(JSON.stringify(list).includes('secret1'), false)
+    assert.equal(JSON.stringify(list).includes('k=v'), false)
+
+    setSession('')
+    assert.equal(getRecentApiFailures().length, 0, 'logout must clear recent failures')
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.window = origWindow
+    clearRecentApiFailures()
   }
 })

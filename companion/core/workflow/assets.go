@@ -195,22 +195,22 @@ running() {
     fi
 }
 
-first_ipv4() {
+extract_ipv4s() {
     awk '
         $1 == "inet" {
-            sub(/^addr:/, "", $2)
-            sub(/\/.*/, "", $2)
-            if ($2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 != "0.0.0.0") { print $2; exit }
-        }'
+            ip = $2
+            sub(/^addr:/, "", ip)
+            sub(/\/.*/, "", ip)
+            if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && ip != "0.0.0.0" && ip !~ /^127\./ && !seen[ip]++) {
+                out = (out ? out "," : "") ip
+                if (++n >= 4) exit
+            }
+        }
+        END { if (out) print out }'
 }
 
 detect_lan_ip() {
-    addr=$(ifconfig br0 2>/dev/null | first_ipv4)
-    if [ -n "$addr" ]; then
-        echo "$addr"
-    else
-        ip -4 addr show br0 2>/dev/null | first_ipv4
-    fi
+    { ifconfig br0 2>/dev/null; ip -4 addr show br0 2>/dev/null; } | extract_ipv4s
 }
 
 detach() {
@@ -308,16 +308,22 @@ stop_listener() {
 }
 
 start_dropbear() {
-    _lip="$1"
+    _lips="$1"
     rm -f "$PIDFILE"
-    echo "$_lip" >"$IPFILE" 2>/dev/null
+    echo "$_lips" >"$IPFILE" 2>/dev/null
+    set -- -r "$BASE/host_ed25519" -D "$BASE/dbd"
+    _oldifs=$IFS
+    IFS=,
+    for _a in $_lips; do
+        [ -n "$_a" ] && set -- "$@" -p "$_a:22"
+    done
+    IFS=$_oldifs
+    set -- "$@" -p 127.0.0.1:22 -s -P "$PIDFILE"
     HOME=/root LD_LIBRARY_PATH=/kmodule/lib:/lib detach \
         /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
-        "$BASE/dropbear" -r "$BASE/host_ed25519" \
-        -D "$BASE/dbd" \
-        -p "$_lip:22" -p 127.0.0.1:22 -s -P "$PIDFILE" \
+        "$BASE/dropbear" "$@" \
         </dev/null >>"$LOG" 2>&1 &
-    echo "dropbear: start requested on $_lip:22 (pid $!)"
+    echo "dropbear: start requested on $_lips:22 (pid $!)"
 }
 
 spawn_watcher() {
@@ -475,8 +481,10 @@ can_overlay_dev() {
     chmod 600 "$BASE/dbd/authorized_keys" 2>/dev/null
     if [ ! -s "$BASE/host_ed25519" ]; then
         [ -e "$BASE/dropbearkey" ] || ln -sf dropbear "$BASE/dropbearkey"
-        LD_LIBRARY_PATH=/kmodule/lib:/lib /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
-            "$BASE/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >>"$LOG" 2>&1
+        if LD_LIBRARY_PATH=/kmodule/lib:/lib /lib/ld-linux.so.3 --library-path /kmodule/lib:/lib \
+            "$BASE/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >/dev/null 2>>"$LOG"; then
+            echo "dropbear: generated host_ed25519"
+        fi
     fi
     chmod 600 "$BASE/host_ed25519" 2>/dev/null
 

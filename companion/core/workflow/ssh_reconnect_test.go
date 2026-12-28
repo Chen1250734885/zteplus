@@ -117,6 +117,7 @@ func TestDiagnoseSSHVerifyFailure(t *testing.T) {
 	// Include both 16-character token markers and the Telnet shell wrapper.
 	for name, cmd := range map[string]string{
 		"sshVerifyDiagCmd":        sshVerifyDiagCmd,
+		"liteVerifyDiagCmd":       liteVerifyDiagCmd,
 		"sshVerifyNetDiagCmd":     sshVerifyNetDiagCmd,
 		"postRebootFlashReadyCmd": postRebootFlashReadyCmd,
 	} {
@@ -194,6 +195,132 @@ func TestDiagnoseSSHVerifyFailure(t *testing.T) {
 		got := diagnoseSSHVerifyFailure(context.Background(), sh, errors.New("connection refused"), nil)
 		if !strings.Contains(got, "Dropbear 未监听 :22") || !strings.Contains(got, "failed to bind") {
 			t.Fatalf("unexpected diag suffix: %q", got)
+		}
+	})
+
+	t.Run("target_mismatch_refused_behind_soft_router", func(t *testing.T) {
+		sh := newFakeShell()
+		sh.commands[sshVerifyDiagCmd] = fakeResult{
+			stdout: "alive=yes pid=15548 br0=192.168.5.1, listen=192.168.5.1:22,127.0.0.1:22, log=dropbear: start requested on 192.168.5.1:22\n",
+		}
+		sh.commands[sshVerifyNetDiagCmd] = fakeResult{
+			stdout: "ipt_drop=0/384 def_dev=nbif0\n",
+		}
+		refusedErr := errors.New("sshclient: cannot connect to 192.168.1.50:22: dial tcp 192.168.1.50:22: connect: connection refused")
+		var events []Event
+		got := diagnoseSSHVerifyFailureForTarget(context.Background(), sh, "192.168.1.50", refusedErr, func(ev Event) {
+			events = append(events, ev)
+		})
+		if !strings.Contains(got, "target_match=no") || !strings.Contains(got, "不在路由器 LAN(br0) 监听列表中") || !strings.Contains(got, "mode=router") {
+			t.Fatalf("unexpected target-mismatch diag suffix: %q", got)
+		}
+		if len(events) != 1 || events[0].Title != "SSH 仅监听路由器 LAN 口，当前连接地址不匹配" {
+			t.Fatalf("unexpected emitted events: %+v", events)
+		}
+	})
+
+	t.Run("target_mismatch_timeout_notes_wan_side_access", func(t *testing.T) {
+		sh := newFakeShell()
+		sh.commands[sshVerifyDiagCmd] = fakeResult{
+			stdout: "alive=yes pid=900 br0=192.168.5.1, listen=192.168.5.1:22,127.0.0.1:22, log=ok\n",
+		}
+		sh.commands[sshVerifyNetDiagCmd] = fakeResult{
+			stdout: "ipt_drop=0/12 def_dev=nbif0\n",
+		}
+		got := diagnoseSSHWithTarget(context.Background(), sh, "192.168.1.50", errors.New("dial tcp 192.168.1.50:22: i/o timeout"), "android", nil, sshVerifyDiagCmd)
+		if !strings.Contains(got, "target_match=no") || !strings.Contains(got, "不在路由器 LAN(br0) 监听列表中") {
+			t.Fatalf("expected target mismatch timeout hint, got: %q", got)
+		}
+	})
+
+	t.Run("proc_net_tcp_fallback_when_netstat_absent", func(t *testing.T) {
+		if len(sshVerifyDiagCmd) >= 460 || len(liteVerifyDiagCmd) >= 460 || len(sshVerifyProcTCPCmd) >= 240 {
+			t.Fatalf("diag commands exceed BusyBox Telnet budget: ssh=%d lite=%d proctcp=%d",
+				len(sshVerifyDiagCmd), len(liteVerifyDiagCmd), len(sshVerifyProcTCPCmd))
+		}
+		// Execute the exact POSIX awk snippet against a synthetic /proc/net/tcp
+		// snapshot to prove compatibility with BSD/BusyBox awk (no GNU strtonum).
+		if awkBin, err := exec.LookPath("awk"); err == nil {
+			const sample = "  sl  local_address rem_address   st tx_queue rx_queue\n" +
+				"   0: 0105A8C0:0016 00000000:0000 0A 00000000:00000000\n" +
+				"   1: 0100007F:0016 00000000:0000 0A 00000000:00000000\n" +
+				"   2: 00000000:0017 00000000:0000 0A 00000000:00000000\n" +
+				"   3: 0105A8C0:0016 0205A8C0:C001 01 00000000:00000000\n"
+			awkProg := strings.TrimSuffix(strings.TrimPrefix(sshVerifyProcTCPCmd, "awk '"), "' /proc/net/tcp 2>/dev/null")
+			cmd := exec.Command(awkBin, awkProg)
+			cmd.Stdin = strings.NewReader(sample)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("awk /proc/net/tcp decoder failed: %v\n%s", err, out)
+			}
+			if got := extractProcTCP22Listeners(string(out)); got != "192.168.5.1:22,127.0.0.1:22," {
+				t.Fatalf("decoded /proc/net/tcp = %q (raw=%q)", got, string(out))
+			}
+		}
+
+		sh := newFakeShell()
+		sh.commands[liteVerifyDiagCmd] = fakeResult{
+			stdout: "alive=yes pid=2538 br0=192.168.5.1, listen=none log=dropbear: start requested on 192.168.5.1:22\n",
+		}
+		sh.commands[sshVerifyProcTCPCmd] = fakeResult{
+			stdout: "192.168.5.1:22,127.0.0.1:22,\n",
+		}
+		sh.commands[sshVerifyNetDiagCmd] = fakeResult{
+			stdout: "ipt_drop=3/12 def_dev=eth0\n",
+		}
+		got := diagnoseSSHWithTarget(context.Background(), sh, "192.168.5.1", errors.New("dial tcp 192.168.5.1:22: i/o timeout"), "android", nil, liteVerifyDiagCmd)
+		if strings.Contains(got, "Dropbear 未监听 :22") {
+			t.Fatalf("must not misclassify live Dropbear on netstat-less router: %q", got)
+		}
+		if !strings.Contains(got, "路由器端 :22 已监听") || !strings.Contains(got, "listen=192.168.5.1:22,127.0.0.1:22,") || !strings.Contains(got, "ipt_drop=3/12") || !strings.Contains(got, "手机双网加速") {
+			t.Fatalf("expected /proc/net/tcp fallback + android timeout diag, got: %q", got)
+		}
+	})
+
+	t.Run("start_scripts_syntax_and_multi_ip_br0_helper", func(t *testing.T) {
+		shBin, err := exec.LookPath("sh")
+		if err != nil {
+			t.Skip("sh not found")
+		}
+		for name, script := range map[string]string{
+			"ssh32StartScript":      ssh32StartScript,
+			"ssh32StartScriptARM64": ssh32StartScriptARM64,
+			"liteSSHStartScript":    liteSSHStartScript,
+		} {
+			if out, err := exec.Command(shBin, "-n", "-c", script).CombinedOutput(); err != nil {
+				t.Fatalf("sh -n failed for %s: %v\n%s", name, err, out)
+			}
+			if !strings.Contains(script, "IFS=,") || !strings.Contains(script, `-p "$_a:22"`) {
+				t.Fatalf("%s missing multi-IP Dropbear -p loop", name)
+			}
+			// Extract detect_lan_ip (plus extract_ipv4s if present) and run against
+			// synthetic ifconfig + ip outputs containing primary + secondary br0 aliases.
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "ifconfig"), []byte("#!/bin/sh\nprintf '          inet addr:0.0.0.0  Mask:255.255.255.0\\n          inet addr:192.0.2.1  Bcast:192.0.2.255  Mask:255.255.255.0\\n'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "ip"), []byte("#!/bin/sh\nprintf '    inet 192.0.2.1/24 scope global br0\\n    inet 127.0.0.1/8 scope host br0\\n    inet 192.0.2.2/24 scope global secondary br0:2\\n    inet 192.0.2.3/24 scope global secondary br0:3\\n    inet 192.0.2.4/24 scope global secondary br0:4\\n    inet 192.0.2.5/24 scope global secondary br0:5\\n'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var snippet strings.Builder
+			for _, fnName := range []string{"extract_ipv4s()", "detect_lan_ip()"} {
+				if idx := strings.Index(script, fnName); idx >= 0 {
+					rest := script[idx:]
+					if end := strings.Index(rest, "\n}\n"); end >= 0 {
+						snippet.WriteString(rest[:end+3])
+					}
+				}
+			}
+			snippet.WriteString("\ndetect_lan_ip\n")
+			cmd := exec.Command(shBin, "-c", snippet.String())
+			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s detect_lan_ip failed: %v\n%s", name, err, out)
+			}
+			if got := strings.TrimSpace(string(out)); got != "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4" {
+				t.Fatalf("%s detect_lan_ip = %q, want 4 deduplicated br0 IPs", name, got)
+			}
 		}
 	})
 

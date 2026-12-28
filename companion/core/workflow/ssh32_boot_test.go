@@ -125,13 +125,18 @@ func (b ssh32Boot) waitFor(name, marker string) string {
 	return ""
 }
 
-func TestSSH32BindsOneLANAddress(t *testing.T) {
+func TestSSH32BindsAllBr0AddressesCapped(t *testing.T) {
 	b := newSSH32Boot(t)
-	b.write("addresses", " inet addr:0.0.0.0\n inet addr:192.0.2.7\n inet addr:192.0.2.8\n")
+	b.write("addresses", " inet addr:0.0.0.0\n inet addr:127.0.0.1\n inet addr:192.0.2.7\n")
+	b.write("bin/ip", "#!/bin/sh\nprintf '    inet 192.0.2.7/24 scope global br0\\n    inet 192.0.2.8/24 scope global secondary br0:2\\n    inet 192.0.2.9/24 scope global secondary br0:3\\n    inet 192.0.2.10/24 scope global secondary br0:4\\n    inet 192.0.2.11/24 scope global secondary br0:5\\n'\n")
 	b.run("start.sh")
 	args := b.waitFor("launches", "launch")
-	if !strings.Contains(args, " -p 192.0.2.7:22 -p 127.0.0.1:22 -s ") || strings.Count(args, " -p ") != 2 {
-		t.Fatalf("invalid binding: %s", args)
+	want := " -p 192.0.2.7:22 -p 192.0.2.8:22 -p 192.0.2.9:22 -p 192.0.2.10:22 -p 127.0.0.1:22 -s "
+	if !strings.Contains(args, want) || strings.Count(args, " -p ") != 5 {
+		t.Fatalf("invalid multi-IP br0 binding: %s", args)
+	}
+	if strings.Contains(args, "192.0.2.11:22") || strings.Contains(args, "0.0.0.0:22") {
+		t.Fatalf("must cap at 4 br0 IPs and skip 0.0.0.0: %s", args)
 	}
 }
 

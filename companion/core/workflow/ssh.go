@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -780,7 +781,7 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 			}
 		}
 		if probeErr != nil || verify == nil {
-			diagSuffix := diagnoseSSHVerifyFailure(ctx, write, probeErr, emit)
+			diagSuffix := diagnoseSSHVerifyFailureForTarget(ctx, write, probeReq.Host, probeErr, emit)
 			if rbErr := recoverDeployment(); rbErr != nil {
 				return nil, fmt.Errorf("%w: 新的 SSH 密钥无法登录且恢复原状失败（%w）: %v%s", ErrSSHNotVerified, rbErr, probeErr, diagSuffix)
 			}
@@ -905,10 +906,15 @@ const fastPathProbeCmd = "test -x " + SSH32Dir + "/dropbear && test -x " + SSH32
 // verification fails. It distinguishes "Dropbear failed to start/listen" from
 // "Dropbear is listening on :22 but the client's SYN timed out (e.g. firewall
 // drop, bridge/AP isolation, VPN, or mobile dual-channel networking)".
-const sshVerifyDiagCmd = `(p=$(cat /var/run/dropbear.pid); d=no; [ -n "$p" ] && [ -d /proc/$p ] && d=yes; ` +
-	`l=$(netstat -ltn | awk '$4~/:22$/{printf "%s,",$4}'); ` +
-	`b=$(ifconfig br0 | awk '$1=="inet"{sub(/^addr:/,"",$2);print $2;exit}'); ` +
+const sshVerifyDiagCmd = `(p=$(cat /var/run/dropbear.pid);d=no;[ -n "$p" ]&&[ -d /proc/$p ]&&d=yes;` +
+	`l=$(netstat -ltn|awk '$4~/:22$/{printf"%s,",$4}');` +
+	`b=$({ ip -4 a s br0;ifconfig br0; }|awk '$1=="inet"{sub(/.*:|\/.*/,"",$2);if($2!~/^0\./&&!s[$2]++)printf"%s,",$2}');` +
 	`echo "alive=$d pid=$p br0=$b listen=${l:-none} log=$(awk 'NF{a=b;b=c;c=$0}END{print a,b,c}' /var/log/ssh-boot.log)") 2>/dev/null`
+
+// sshVerifyProcTCPCmd decodes listening IPv4 :22 sockets directly from kernel
+// /proc/net/tcp using pure POSIX awk (no netstat/ss/lsof required, e.g. ZXHN
+// E2631 BusyBox v1.17.2). Kept well under the 480-byte BusyBox Telnet cap.
+const sshVerifyProcTCPCmd = `awk '$4=="0A"&&$2~/:0016$/{h="123456789ABCDEF";for(i=7;i>0;i-=2)printf"%d%s",index(h,substr($2,i,1))*16+index(h,substr($2,i+1,1)),(i>1?".":":22,")}' /proc/net/tcp 2>/dev/null`
 
 // sshVerifyNetDiagCmd is a second compact read-only diagnostic one-liner
 // (keeping each command well under the 480-byte BusyBox Telnet framing cap)
@@ -1014,8 +1020,79 @@ func sanitizeDiagSnippet(raw string, maxRunes int) string {
 	return s
 }
 
+var sshDiagIPv4PortRe = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}):22\b`)
+
+func extractSSHDiagTargetIP(targetHost string, probeErr error) string {
+	h := strings.TrimSpace(targetHost)
+	if h != "" {
+		if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+			h = hostOnly
+		}
+		h = strings.Trim(h, "[]")
+		if ip := net.ParseIP(h); ip != nil && ip.To4() != nil {
+			return ip.To4().String()
+		}
+	}
+	if probeErr != nil {
+		if m := sshDiagIPv4PortRe.FindStringSubmatch(probeErr.Error()); len(m) == 2 {
+			if ip := net.ParseIP(m[1]); ip != nil && ip.To4() != nil {
+				return ip.To4().String()
+			}
+		}
+	}
+	return ""
+}
+
+// sshTargetMatchesDiag compares the client's target IP against Dropbear's
+// listen= sockets and br0= addresses. Returns "yes", "no", or "" when unknown.
+func sshTargetMatchesDiag(targetIP, diag string) string {
+	if targetIP == "" {
+		return ""
+	}
+	listeners := parseDiagToken(diag, "listen")
+	if listeners == "" || listeners == "none" {
+		return ""
+	}
+	hasLANListener := false
+	for _, addr := range strings.Split(listeners, ",") {
+		host, ok := strings.CutSuffix(strings.TrimSpace(addr), ":22")
+		if !ok {
+			continue
+		}
+		host = strings.Trim(host, "[]")
+		if host == "*" || host == "0.0.0.0" || host == "::" {
+			return "yes"
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			continue
+		}
+		if !ip.IsLoopback() {
+			hasLANListener = true
+		}
+		if ip.To4() != nil && ip.To4().String() == targetIP {
+			return "yes"
+		}
+	}
+	if !hasLANListener {
+		return ""
+	}
+	for _, raw := range strings.Split(parseDiagToken(diag, "br0"), ",") {
+		ip := net.ParseIP(strings.TrimSpace(raw))
+		if ip != nil && ip.To4() != nil && ip.To4().String() == targetIP {
+			// Target is on br0, though Dropbear is listening on another br0 IP.
+			return "no"
+		}
+	}
+	return "no"
+}
+
 func diagnoseSSHVerifyFailure(ctx context.Context, write Transport, probeErr error, emit ProgressFunc) string {
 	return diagnoseSSHVerifyFailureForOS(ctx, write, probeErr, runtime.GOOS, emit)
+}
+
+func diagnoseSSHVerifyFailureForTarget(ctx context.Context, write Transport, targetHost string, probeErr error, emit ProgressFunc) string {
+	return diagnoseSSHWithTarget(ctx, write, targetHost, probeErr, runtime.GOOS, emit, sshVerifyDiagCmd)
 }
 
 func diagnoseSSHVerifyFailureForOS(ctx context.Context, write Transport, probeErr error, goos string, emit ProgressFunc) string {
@@ -1025,6 +1102,36 @@ func diagnoseSSHVerifyFailureForOS(ctx context.Context, write Transport, probeEr
 var liteVerifyDiagCmd = strings.NewReplacer("/var/run/dropbear.pid", liteDropbearPIDFile, "/var/log/ssh-boot.log", liteSSHLogFile).Replace(sshVerifyDiagCmd)
 
 func diagnoseSSHWithCommand(ctx context.Context, write Transport, probeErr error, goos string, emit ProgressFunc, cmd string) string {
+	return diagnoseSSHWithTarget(ctx, write, "", probeErr, goos, emit, cmd)
+}
+
+func extractProcTCP22Listeners(raw string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	}) {
+		host, ok := strings.CutSuffix(field, ":22")
+		if !ok {
+			continue
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		entry := ip.To4().String() + ":22"
+		if !seen[entry] {
+			seen[entry] = true
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, ",") + ","
+}
+
+func diagnoseSSHWithTarget(ctx context.Context, write Transport, targetHost string, probeErr error, goos string, emit ProgressFunc, cmd string) string {
 	if write == nil || ctx.Err() != nil {
 		return ""
 	}
@@ -1038,10 +1145,29 @@ func diagnoseSSHWithCommand(ctx context.Context, write Transport, probeErr error
 	if !strings.Contains(diag, "alive=") {
 		return ""
 	}
+	if parseDiagToken(diag, "alive") == "yes" && parseDiagToken(diag, "listen") == "none" && diagCtx.Err() == nil {
+		// Routers such as ZXHN E2631 omit netstat from BusyBox, leaving
+		// `listen=none` even while Dropbear is bound; fall back to /proc/net/tcp.
+		if tcpOut, _, _, terr := write.Run(diagCtx, sshVerifyProcTCPCmd); terr == nil {
+			if tcpListen := extractProcTCP22Listeners(tcpOut); tcpListen != "" {
+				diag = strings.Replace(diag, " listen=none", " listen="+tcpListen, 1)
+			}
+		}
+	}
 	listening22 := sshListeningOnLAN(diag)
-	isTimeout := probeErr != nil && strings.Contains(strings.ToLower(probeErr.Error()), "i/o timeout")
+	errLow := ""
+	if probeErr != nil {
+		errLow = strings.ToLower(probeErr.Error())
+	}
+	isTimeout := strings.Contains(errLow, "i/o timeout")
+	isRefused := strings.Contains(errLow, "connection refused")
+	targetIP := extractSSHDiagTargetIP(targetHost, probeErr)
+	targetMatch := sshTargetMatchesDiag(targetIP, diag)
 
 	var extraParts []string
+	if targetMatch != "" {
+		extraParts = append(extraParts, "target_match="+targetMatch)
+	}
 	ipt22Drop := 0
 	isBridge := false
 	if listening22 && diagCtx.Err() == nil {
@@ -1066,12 +1192,23 @@ func diagnoseSSHWithCommand(ctx context.Context, write Transport, probeErr error
 		}
 	}
 	if len(extraParts) > 0 {
-		diag = sanitizeDiagSnippet(diag+" "+strings.Join(extraParts, " "), 340)
+		diag = sanitizeDiagSnippet(diag+" "+strings.Join(extraParts, " "), 360)
 	}
 
 	switch {
+	case listening22 && isRefused && targetMatch == "no":
+		advice := "当前连接地址不在路由器 LAN(br0) 监听列表中（常见于中兴接在软路由/主路由下级并从上级网段访问）。出于安全考虑，SSH 仅监听 LAN 口；请将手机或电脑直连中兴路由器自身的 Wi-Fi/LAN，并使用其 LAN 管理地址（如 192.168.5.1）重试"
+		Emit(emit, StepSSH, TotalSteps, "SSH 仅监听路由器 LAN 口，当前连接地址不匹配",
+			diag+"；"+advice,
+			LevelWarn, 58)
+		return fmt.Sprintf("（%s；%s）", advice, diag)
 	case listening22 && isTimeout:
 		emitHint, errReason := sshVerifyTimeoutAdvice(goos, ipt22Drop, isBridge)
+		if targetMatch == "no" {
+			prefix := "当前连接地址不在路由器 LAN(br0) 监听列表中（疑似从上级路由/WAN 侧访问）"
+			emitHint = prefix + "；请直连中兴路由器自身 Wi-Fi/LAN 并使用其内网管理地址重试；" + emitHint
+			errReason = prefix + "，" + errReason
+		}
 		Emit(emit, StepSSH, TotalSteps, "路由器端 :22 已监听，但本机连接超时",
 			diag+"；"+emitHint,
 			LevelWarn, 58)

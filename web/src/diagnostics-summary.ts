@@ -1,3 +1,4 @@
+import type { RecentApiFailure } from './api'
 import { resolveGuardQuickState, type HardwareProfile, type Sample, type Status } from './model'
 import { networkRows, type NetworkSummary } from './network-summary'
 
@@ -24,6 +25,27 @@ export interface RouterDiagSummaryInput {
   sample?: Sample
   report?: DiagnosticDoctorReport
   network?: NetworkSummary
+  currentError?: string
+  recentErrors?: RecentApiFailure[]
+}
+
+export interface DiagnosticIPRedactor {
+  seen: Map<string, string>
+}
+
+export function createDiagnosticIPRedactor(): DiagnosticIPRedactor {
+  return { seen: new Map() }
+}
+
+function aliasIPv4(ip: string, state: DiagnosticIPRedactor): string {
+  if (ip === '127.0.0.1') return '<loopback>'
+  if (ip === '0.0.0.0') return '<any>'
+  let tag = state.seen.get(ip)
+  if (!tag) {
+    tag = `<ip-${state.seen.size + 1}>`
+    state.seen.set(ip, tag)
+  }
+  return tag
 }
 
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
@@ -37,8 +59,13 @@ const COOKIE_HDR_RE = /\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.
 const SECRET_KV_RE =
   /\b(password|passwd|pwd|pass|token|access_token|refresh_token|secret|api[_-]?key|wpa[_-]?key|pppoe[_-]?(?:user|pass|pwd)|cookie|authorization|session[_-]?id|ssid|host|hostname)\s*([=:])\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi
 const SAFE_IFACE_RE = /^[a-zA-Z0-9_.:-]{1,20}$/
+const ABNORMAL_STEWARD_STATES = new Set(['inactive', 'stale', 'error', 'failed', 'degraded', 'conflict'])
 
-export function redactDiagnosticText(input?: string, maxLen = 160): string {
+export function redactDiagnosticText(
+  input?: string,
+  maxLen = 160,
+  ipState: DiagnosticIPRedactor = createDiagnosticIPRedactor(),
+): string {
   if (!input) return ''
   let text = String(input).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
   if (!text) return ''
@@ -49,12 +76,34 @@ export function redactDiagnosticText(input?: string, maxLen = 160): string {
     .replace(JSON_SECRET_RE, '$1"<redacted>"')
     .replace(SECRET_KV_RE, '$1$2<redacted>')
     .replace(MAC_RE, '<mac>')
-    .replace(IPV4_RE, '<ip>')
+    .replace(IPV4_RE, (ip) => aliasIPv4(ip, ipState))
     .replace(IPV6_RE, (m) => (m.includes('::') || m.split(':').length >= 4 ? '<ipv6>' : m))
   if (maxLen > 0 && text.length > maxLen) {
     return `${text.slice(0, maxLen - 1)}…`
   }
   return text
+}
+
+function formatRecentErrorLine(item: RecentApiFailure, ipState: DiagnosticIPRedactor): string {
+  const stamp = item.time ? item.time.slice(11, 19) : ''
+  const tags = [item.code, item.status >= 400 ? `HTTP ${item.status}` : ''].filter(Boolean).join(' · ')
+  const head = `${stamp ? `[${stamp}] ` : ''}${item.method} ${redactDiagnosticText(item.path, 64, ipState)}`
+  const detail = redactDiagnosticText(item.message, 140, ipState)
+  return `${head}${tags ? ` [${tags}]` : ''}${detail ? `：${detail}` : ''}`
+}
+
+export function formatStandaloneErrorSummary(error: string, recentErrors?: RecentApiFailure[]): string {
+  const ipState = createDiagnosticIPRedactor()
+  const lines = ['### ZTEPlus 面板报错脱敏摘要']
+  lines.push(`- **当前报错**：${redactDiagnosticText(error, 260, ipState) || '未知错误'}`)
+  if (recentErrors?.length) {
+    lines.push('- **最近接口报错**：')
+    for (const item of recentErrors.slice(-3)) {
+      lines.push(`  - ${formatRecentErrorLine(item, ipState)}`)
+    }
+  }
+  lines.push('> 已自动剔除常见敏感字段（保留 `<ip-1>`/`<ip-2>`/`<loopback>` 关系代号），公开发送前仍建议人工复核。')
+  return lines.join('\n')
 }
 
 function fmtBytes(value?: number): string {
@@ -97,16 +146,24 @@ export function formatRouterDiagnosticSummary({
   sample,
   report,
   network,
+  currentError,
+  recentErrors,
 }: RouterDiagSummaryInput): string {
+  const ipState = createDiagnosticIPRedactor()
+  const redact = (raw?: string, maxLen = 160) => redactDiagnosticText(raw, maxLen, ipState)
   const lines: string[] = ['### ZTEPlus 路由器脱敏诊断摘要']
+
+  if (currentError) {
+    lines.push(`- **当前报错**：${redact(currentError, 260)}`)
+  }
 
   lines.push(`- **版本**：${cleanVersion(status)}`)
 
-  const model = redactDiagnosticText((status.model || '未知机型').replace(' (dev-mock)', ''), 64)
+  const model = redact((status.model || '未知机型').replace(' (dev-mock)', ''), 64)
   const hw = hardware ?? status.hardware
   const modelParts = [model]
   if (hw?.board_type) {
-    const board = redactDiagnosticText(hw.board_type, 32)
+    const board = redact(hw.board_type, 32)
     if (board && !model.includes(board)) modelParts[0] = `${model}（${board}）`
   }
   if (hw?.tier) modelParts.push(`档位 ${hw.tier}`)
@@ -115,7 +172,7 @@ export function formatRouterDiagnosticSummary({
 
   const runParts = [`已运行 ${fmtUptime(status.uptime_seconds)}`, `安全模式：${status.safe_mode ? '是' : '否'}`]
   if (status.update_pending) runParts.push('待确认更新：是')
-  if (status.kernel) runParts.push(`内核 ${redactDiagnosticText(status.kernel, 48)}`)
+  if (status.kernel) runParts.push(`内核 ${redact(status.kernel, 48)}`)
   lines.push(`- **运行**：${runParts.join(' · ')}`)
 
   const storage = status.storage
@@ -153,12 +210,12 @@ export function formatRouterDiagnosticSummary({
     `广告过滤：${adState}`,
     `IPv6 直连：${status.ipv6_stock_direct ? '是' : '否'}`,
   ]
-  if (ad?.last_error) netParts.push(`过滤异常：${redactDiagnosticText(ad.last_error, 80)}`)
+  if (ad?.last_error) netParts.push(`过滤异常：${redact(ad.last_error, 80)}`)
   lines.push(`- **网络**：${netParts.join(' · ')}`)
 
   const rec = status.recovery
   const recLabel = rec
-    ? `${redactDiagnosticText(rec.state || 'unknown', 32)}${rec.crashes_in_120s > 0 ? `（120s 内崩溃 ${rec.crashes_in_120s} 次）` : ''}`
+    ? `${redact(rec.state || 'unknown', 32)}${rec.crashes_in_120s > 0 ? `（120s 内崩溃 ${rec.crashes_in_120s} 次）` : ''}`
     : '未知'
   const clk = status.clock
   const clkLabel = !clk
@@ -168,8 +225,32 @@ export function formatRouterDiagnosticSummary({
       : clk.clamped && !clk.sntp_ok
         ? '未同步'
         : '正常'
-  const clkErr = clk?.error ? `（${redactDiagnosticText(clk.error, 60)}）` : ''
+  const clkErr = clk?.error ? `（${redact(clk.error, 60)}）` : ''
   lines.push(`- **恢复与时钟**：恢复状态 ${recLabel} · 时钟 ${clkLabel}${clkErr}`)
+
+  const abnormalModules: string[] = []
+  if (status.core?.last_error) {
+    abnormalModules.push(`core(${redact(status.core.state || 'error', 20)}): ${redact(status.core.last_error, 120)}`)
+  }
+  for (const s of status.stewards ?? []) {
+    if (s.enabled && ABNORMAL_STEWARD_STATES.has(s.state)) {
+      const detail = s.summary ? `：${redact(s.summary, 100)}` : ''
+      abnormalModules.push(`${redact(s.id, 32)}[${redact(s.state, 20)}]${detail}`)
+    }
+  }
+  if (abnormalModules.length) {
+    lines.push('- **异常模块**：')
+    for (const m of abnormalModules.slice(0, 6)) {
+      lines.push(`  - ${m}`)
+    }
+  }
+
+  if (recentErrors?.length) {
+    lines.push('- **最近接口报错**：')
+    for (const item of recentErrors.slice(-3)) {
+      lines.push(`  - ${formatRecentErrorLine(item, ipState)}`)
+    }
+  }
 
   const dev = status.devices
   const plugs = status.plugins
@@ -213,8 +294,8 @@ export function formatRouterDiagnosticSummary({
     } else {
       lines.push(`- **网络体检**：${overallLabel}（耗时 ${report.duration_ms} ms）`)
       for (const c of bad.slice(0, 8)) {
-        const summary = redactDiagnosticText(c.summary, 100)
-        lines.push(`  - [${c.status}] ${redactDiagnosticText(c.label || c.id, 40)}：${summary}`)
+        const summary = redact(c.summary, 100)
+        lines.push(`  - [${c.status}] ${redact(c.label || c.id, 40)}：${summary}`)
       }
     }
   }
@@ -224,11 +305,11 @@ export function formatRouterDiagnosticSummary({
     if (nRows.length) {
       lines.push('- **只读网络概况**：')
       for (const [k, v] of nRows) {
-        lines.push(`  - ${redactDiagnosticText(k, 32)}：${redactDiagnosticText(v, 140)}`)
+        lines.push(`  - ${redact(k, 32)}：${redact(v, 140)}`)
       }
     }
   }
 
-  lines.push('> 已自动剔除常见敏感字段，公开发送前仍建议人工复核。')
+  lines.push('> 已自动剔除常见敏感字段（保留 `<ip-1>`/`<ip-2>`/`<loopback>` 关系代号），公开发送前仍建议人工复核。')
   return lines.join('\n')
 }

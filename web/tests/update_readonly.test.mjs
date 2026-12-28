@@ -396,7 +396,7 @@ async function loadMaintenanceAutoCheck() {
           export const useEffect = () => {}, useRef = (v) => ({ current: v }), useState = (v) => [v, () => {}]
           export const CheckCircle2 = noop, Clock = noop, Copy = noop, Download = noop, FileDown = noop, LoaderCircle = noop, RefreshCw = noop, Stethoscope = noop, Trash2 = noop, Upload = noop
           export class ApiError extends Error {}
-          export const api = async () => ({}), isRequestAborted = () => false, uploadForm = async () => ({}), useRemote = () => ({}), waitAndReload = () => {}
+          export const api = async () => ({}), getRecentApiFailures = () => [], isRequestAborted = () => false, uploadForm = async () => ({}), useRemote = () => ({}), waitAndReload = () => {}
           export const t = {}
           export const networkRows = () => []
           export const describeSystemUpdateProgress = () => undefined, mergeUpdateProgress = (a) => a, parseReleaseNotesBlocks = () => [], resolveGuardQuickState = () => ({ label: '过滤中', tone: 'green' }), resolveUpdateCheckState = () => ({ state: 'unchecked', label: '', tone: 'muted' })
