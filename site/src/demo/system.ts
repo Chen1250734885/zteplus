@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 体验优化\n\n- 路由面板新增一键复制脱敏文字诊断摘要，报错同步附带错误码方便反馈定位\n- 工具箱登录页与报错卡片自动显示版本和机型指纹，支持报错现场一键复制脱敏信息\n\n### 问题修复\n\n- 修复 AP/桥接模式开机切换局域网 IP 后，SSH 仍绑定旧地址导致断连的问题\n- 修复单个设备连接数异常偏高和估算网速严重失真的问题\n- 加固轻量版 DoH 长时间运行的内存与重连稳定性，并修正重装空间不足时的操作指引'
+const updateNotes = '### 体验优化\n\n- 路由面板新增一键复制脱敏文字诊断摘要，报错同步附带错误码方便反馈定位\n- 工具箱登录页与报错卡片自动显示版本和机型指纹，支持报错现场一键复制脱敏信息\n\n### 问题修复\n\n- 修复原厂 DNS 恢复后仍长期误报响应超时及兜底预算不足的问题\n- 修复 AP/桥接模式开机切换局域网 IP 后，SSH 仍绑定旧地址导致断连的问题\n- 修复单个设备连接数异常偏高和估算网速严重失真的问题\n- 加固轻量版 DoH 长时间运行的内存与重连稳定性，并修正重装空间不足时的操作指引'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {

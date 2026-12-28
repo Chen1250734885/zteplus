@@ -141,6 +141,7 @@ type Server struct {
 	closed            chan struct{}
 	lifecycleMu       sync.Mutex
 	permanentlyClosed bool
+	recheckMu         sync.Mutex
 	workerMu          sync.Mutex
 	started           bool
 	closing           bool

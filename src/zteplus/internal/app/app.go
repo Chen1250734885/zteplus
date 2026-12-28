@@ -1529,7 +1529,7 @@ func (a *App) reconcileLoop(ctx context.Context) {
 			a.vendor.Scan()
 			if a.bootNetworkReady() {
 				a.maybeRetrySNTP(ctx, false)
-				if a.dns != nil {
+				if a.dns != nil && a.dns.Running() {
 					a.dns.RecheckStock(ctx)
 				}
 			}

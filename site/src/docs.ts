@@ -125,7 +125,7 @@ const groups: DocGroup[] = [
       { file: 'docs/design/COMPANION-ARCHITECTURE.md', title: '工具箱架构', summary: '全平台统一核心、冷备校验与离线恢复流程' },
       { file: 'web/README.md', title: 'Web 控制台', summary: 'Preact + Vite 离线构建与体积预算规范' },
       { file: 'tools/README.md', title: '离线核验与只读巡检', summary: '零 pip 依赖 Python 校验脚本与静态 Dropbear 构建' },
-      { file: 'docs/versions/v2.3.7.md', title: 'v2.3.7 发行说明', summary: 'AP/桥接模式 SSH 开机换 IP 自动重绑、设备连接数与估算速率修复、Lite DoH 256M 长稳加固与排障脱敏摘要升级' },
+      { file: 'docs/versions/v2.3.7.md', title: 'v2.3.7 发行说明', summary: '原厂 DNS 恢复自愈、AP/桥接模式 SSH 开机换 IP 自动重绑、设备连接数与估算速率修复、Lite DoH 256M 长稳加固与排障脱敏摘要升级' },
       { file: 'docs/versions/v2.3.6.md', title: 'v2.3.6 发行说明', summary: '联网设备有线口号/Wi-Fi 频段/Mesh 所属节点展示、插件市场官方加速与手动查更新、开放社区公共组件底座、工具箱局域网高速固化 SSH 及多项社区稳定性修复' },
       { file: 'docs/versions/v2.3.5.md', title: 'v2.3.5 发行说明', summary: 'AI 原厂网页接口（:80）MCP 控制、iOS 未签名 IPA 工具箱、AX5400 Pro+ / 星云 MAX 首次开 SSH 稳定性修复、USB 插件双向迁移与增量日志归档' },
       { file: 'docs/versions/v2.3.3.md', title: 'v2.3.3 发行说明', summary: 'AX5400 Pro+ 轻量版 ARM64 适配、设备手动选图标、内置过滤规则多线回退与错误诊断、ZTEPlus-Lite 0.2.1-beta' },

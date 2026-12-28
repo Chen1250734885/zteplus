@@ -521,10 +521,12 @@ func (r *resolver) exchange(ctx context.Context, query []byte, network string) (
 	// inflate the "recovered" counter on every query.
 	if r.stock != nil {
 		attempted := len(candidates) > 0 || len(r.upstreams) > 0
-		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < stockGrace {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), stockGrace)
-			defer cancel()
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) < stockGrace {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), stockGrace)
+				defer cancel()
+			}
 		}
 		if resp, err = r.attempt(ctx, r.stock, query, network); err == nil {
 			return resp, attempted, upstreamLabel(r.stock), nil
@@ -682,13 +684,42 @@ func (r *resolver) attempt(ctx context.Context, u *upstream, query []byte, netwo
 	return resp, nil
 }
 
+func (m *metrics) dropRecoveredStreak(limit int64) {
+	if limit <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	errs := m.errs.Load()
+	queries := m.queries.Load()
+	drop := limit
+	if drop > errs {
+		drop = errs
+	}
+	if queries <= 1 {
+		drop = 0
+	} else if drop > queries-1 {
+		drop = queries - 1
+	}
+	if drop > 0 {
+		// Decrement errs before queries so concurrent readers never observe errs > queries.
+		m.errs.Add(-drop)
+		m.queries.Add(-drop)
+	}
+}
+
 // RecheckStock re-tests a failing stock fallback. Queries reach stock only after
 // every upstream fails, so a streak from a WAN outage would otherwise stay
 // forever. Once stock answers, that streak is dropped from its counters.
 func (s *Server) RecheckStock(ctx context.Context) {
+	s.recheckMu.Lock()
+	defer s.recheckMu.Unlock()
 	for _, r := range []*resolver{s.getResolver(), s.getWAN2Resolver()} {
 		if r == nil || r.stock == nil {
 			continue
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		m := &r.stock.metrics
 		fails := int64(m.consecutiveFails.Load())
@@ -699,9 +730,11 @@ func (s *Server) RecheckStock(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if _, err := r.attempt(ctx, r.stock, query, "udp"); err == nil {
-			m.queries.Add(-fails)
-			m.errs.Add(-fails)
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err = r.attempt(probeCtx, r.stock, query, "udp")
+		cancel()
+		if err == nil {
+			m.dropRecoveredStreak(fails)
 		}
 	}
 }

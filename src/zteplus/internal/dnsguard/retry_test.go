@@ -3,7 +3,9 @@ package dnsguard
 import (
 	"context"
 	"net"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestStockOnlyInstallDoesNotReportRetries guards the recovered-today counter:
@@ -111,5 +113,53 @@ func TestRecheckStockClearsOutageStreak(t *testing.T) {
 	s.RecheckStock(context.Background())
 	if stock.calls.Load() != calls {
 		t.Fatal("healthy stock must not be queried again")
+	}
+}
+
+func TestStockGraceRespectsExplicitCancelAndConcurrentRecheckNeverNegative(t *testing.T) {
+	// 1. Explicitly cancelled parent context must NOT be granted stockGrace.
+	stock := startFlakyUpstream(t, 0)
+	r, err := newResolver(ResolverConfig{
+		Strategy:      "failover",
+		StockFallback: true,
+		StockAddress:  stock.addr,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	cancel()
+	if _, _, _, err := r.exchange(ctx, makeQuery("canceled.example", typeA, 6), "udp"); err == nil {
+		t.Fatal("expected canceled exchange to fail")
+	}
+	if stock.calls.Load() != 0 {
+		t.Fatalf("explicitly canceled ctx must not dial stock, calls=%d", stock.calls.Load())
+	}
+
+	// 2. Concurrent RecheckStock calls serialize cleanly and never produce negative counts.
+	up, st := startFlakyUpstream(t, 0), startFlakyUpstream(t, 0)
+	up.fail.Store(true)
+	st.fail.Store(true)
+	s := New(Config{Upstream: st.addr, Resolver: &ResolverConfig{
+		Strategy: "race", StockFallback: true, StockAddress: st.addr,
+		Upstreams: []ResolverUpstream{{ID: "up", Address: up.addr, Role: "domestic"}},
+	}})
+	s.Process(makeQuery("concurrent-fail.example", typeA, 7), "127.0.0.1", "udp")
+	up.fail.Store(false)
+	st.fail.Store(false)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.RecheckStock(context.Background())
+		}()
+	}
+	wg.Wait()
+	all := s.UpstreamHealth()
+	h := all[len(all)-1]
+	if h.Queries < 1 || h.Errors < 0 || h.Errors > h.Queries || h.ConsecutiveFails != 0 || h.SuccessRate != 1 {
+		t.Fatalf("unexpected health after concurrent recheck: %+v", h)
 	}
 }
