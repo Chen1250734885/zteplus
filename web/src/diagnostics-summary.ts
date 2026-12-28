@@ -49,7 +49,7 @@ function aliasIPv4(ip: string, state: DiagnosticIPRedactor): string {
 }
 
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
-const MAC_RE = /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g
+const MAC_RE = /\b(?:[0-9a-fA-F]{2}(?:[:-]|%3[aA])){5}[0-9a-fA-F]{2}\b/g
 const IPV6_RE = /\[?(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\]?(?:\/\d{1,3})?/g
 const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
 const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi

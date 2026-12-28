@@ -1026,6 +1026,24 @@ func TestCheckUpdatesAndDownloadVerifiedToolUpdate(t *testing.T) {
 		}, nil); !errors.Is(err, ErrManifestSignature) {
 			t.Fatalf("unsigned custom manifest err = %v, want ErrManifestSignature", err)
 		}
+		for _, port443URL := range []string{
+			"https://github.com:443/MiohalationM/zteplus/releases/latest/download/manifest.json",
+			"https://dl.zteplus.org:443/latest/manifest.json",
+			"https://cnb.cool:443/zteplus/zteplus/-/releases/latest/download/manifest.json",
+			"https://gitlab.com:443/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
+		} {
+			if !isOfficialManifestURL(port443URL) {
+				t.Fatalf("isOfficialManifestURL(%q) = false, want true", port443URL)
+			}
+			unsigned := signed
+			unsigned.ManifestSignature = ""
+			if err := validateReleaseManifest(unsigned, port443URL, InstallOptions{
+				AllowUnsignedManifest: true,
+				ReleasePublicKeys:     []string{pubB64},
+			}); !errors.Is(err, ErrManifestSignature) {
+				t.Fatalf("explicit :443 official mirror %q bypassed signature check: %v", port443URL, err)
+			}
+		}
 	})
 }
 

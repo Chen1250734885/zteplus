@@ -1702,8 +1702,31 @@ func joinShellOneLine(script string) string {
 	return b.String()
 }
 
+const liteFlushScriptPath = "/tmp/zteplus-lite-flush.sh"
+
+func liteFlushRunCmd() string {
+	return "( /bin/sh " + liteFlushScriptPath + "; rc=$?; rm -f " + liteFlushScriptPath + "; exit $rc )"
+}
+
 func flushLiteFirewallCmd() string {
 	return joinShellOneLine(liteFlushFirewallBody)
+}
+
+// runLiteFlushFirewall stages liteFlushFirewallBody to tmpfs via uploadFileLite
+// so flushing all IPv4/IPv6 chains works reliably over E2631's ~1,024-byte
+// Telnet input buffer without truncation.
+func runLiteFlushFirewall(ctx context.Context, tr Transport) (string, string, int, error) {
+	script := []byte("#!/bin/sh\n" + liteFlushFirewallBody + "\n")
+	if err := uploadFileLite(ctx, tr, "", liteFlushScriptPath, script, 0o700); err != nil {
+		if ctx.Err() != nil {
+			return "", "", 1, ctx.Err()
+		}
+		if _, isTelnet := tr.(*telnet.Client); isTelnet {
+			return "", "", 1, err
+		}
+		return tr.Run(ctx, flushLiteFirewallCmd())
+	}
+	return tr.Run(ctx, liteFlushRunCmd())
 }
 
 var requiredLiteResidueKeys = []string{"nat_dns", "nat_proxy", "filter_guard", "filter_proxy", "filter_paused", "ip6_dns6", "ip6_paused", "bin_dir", "run_bin"}
@@ -3289,28 +3312,36 @@ func runLiteRestoreCore(
 		return res, true, errors.New("无法确认 Lite 已停止，未删除任何配置或插件，已保留 SSH")
 	}
 	res.Executed = append(res.Executed, "停止 zteplus-lite")
-	if err := run("清理 ZTEPLUS DNS 防火墙链", flushLiteFirewallCmd()); err != nil {
+	if _, errOut, code, err := runLiteFlushFirewall(ctx, tr); err != nil || code != 0 {
+		if err == nil {
+			err = fmt.Errorf("清理 ZTEPLUS DNS 防火墙链 失败（rc=%d）：%s", code, truncate(strings.TrimSpace(errOut), 160))
+		}
 		res.Partial = true
 		res.Warnings = append(res.Warnings, "清理 ZTEPLUS 防火墙链未确认完成："+safeErr(err))
 		Emit(emit, StepVerify, TotalSteps, "清理防火墙链出现告警", safeErr(err), LevelWarn, 35)
+	} else {
+		res.Executed = append(res.Executed, "清理 ZTEPLUS DNS 防火墙链")
 	}
-	stdRemove := fmt.Sprintf(
-		"rm -rf %s %s %s %s %s %s/proxy-nodes.json %s/.config.tmp.* %s/.proxy-nodes.tmp.* "+
-			"%s/proxy-domains.txt %s/ads-live.txt %s/lite.log* %s/.feed.* %s/.proxy-feed.* %s/.ads-live.tmp.* %s/.proxy-domains.tmp.* "+
-			"%s/bin/zteplus-lite %s/.zteplus-lite.md5 %s/ca-certificates.crt %s/.ca.md5 "+
-			"%s %s %s /var/log/zteplus-lite.log* "+
-			LiteDir+"/.previous "+LiteDir+"/rpkg-v1 "+LiteRunDir+"/rpkg-v1 "+LiteRunDir+"/.ctl "+LiteRunDir+"/prev "+LiteRunDir+"/stage "+
-			LiteConfigPath+".plugins-disabled "+LiteConfigPath+".direct "+litePendingPath+" "+
-			LiteConfigPath+".plugins-disabled.tmp "+LiteConfigPath+".tmp "+LiteRecordPath+".tmp "+LiteCAGZPath+".tmp "+LiteAdsGZPath+".tmp "+
-			litePendingPath+".tmp "+liteMasterStartPath+".tmp "+liteMasterStopPath+".tmp && sync",
-		LiteBinDir, LiteConfigPath, LiteAdsGZPath, LiteCAGZPath, LiteRecordPath, LiteDir, LiteDir, LiteDir,
-		LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir,
-		LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir,
-		liteSupScriptPath, liteSupPIDFile, liteDaemonPIDFile)
-	if rmErr := run("移除 ZTEPlus-Lite 运行文件", stdRemove); rmErr != nil {
-		res.Partial = true
-		res.Warnings = append(res.Warnings, "移除 ZTEPlus-Lite 文件失败，已保留 SSH："+safeErr(rmErr))
-		return res, false, fmt.Errorf("workflow: %w", rmErr)
+	// Split file cleanup into bounded commands (< 350 B each) so Telnet
+	// SSH-down recovery stays safely below E2631's ~1,024-byte line buffer.
+	stdRemoveSteps := []string{
+		fmt.Sprintf("rm -rf %s %s %s %s %s %s/proxy-nodes.json %s/.config.tmp.* %s/.proxy-nodes.tmp.*",
+			LiteBinDir, LiteConfigPath, LiteAdsGZPath, LiteCAGZPath, LiteRecordPath, LiteDir, LiteDir, LiteDir),
+		fmt.Sprintf("rm -rf %s/proxy-domains.txt %s/ads-live.txt %s/lite.log* %s/.feed.* %s/.proxy-feed.* %s/.ads-live.tmp.* %s/.proxy-domains.tmp.*",
+			LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir),
+		fmt.Sprintf("rm -rf %s/bin/zteplus-lite %s/.zteplus-lite.md5 %s/ca-certificates.crt %s/.ca.md5 %s %s %s /var/log/zteplus-lite.log*",
+			LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, liteSupScriptPath, liteSupPIDFile, liteDaemonPIDFile),
+		fmt.Sprintf("rm -rf %s/.previous %s/rpkg-v1 %s/rpkg-v1 %s/.ctl %s/prev %s/stage %s.plugins-disabled %s.direct %s",
+			LiteDir, LiteDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteRunDir, LiteConfigPath, LiteConfigPath, litePendingPath),
+		fmt.Sprintf("rm -rf %s.plugins-disabled.tmp %s.tmp %s.tmp %s.tmp %s.tmp %s.tmp %s.tmp %s.tmp && sync",
+			LiteConfigPath, LiteConfigPath, LiteRecordPath, LiteCAGZPath, LiteAdsGZPath, litePendingPath, liteMasterStartPath, liteMasterStopPath),
+	}
+	for _, stepCmd := range stdRemoveSteps {
+		if rmErr := run("移除 ZTEPlus-Lite 运行文件", stepCmd); rmErr != nil {
+			res.Partial = true
+			res.Warnings = append(res.Warnings, "移除 ZTEPlus-Lite 文件失败，已保留 SSH："+safeErr(rmErr))
+			return res, false, fmt.Errorf("workflow: %w", rmErr)
+		}
 	}
 	if err := run("核对 Lite 插件和禁启记录", "for p in "+LiteDir+"/.previous "+LiteDir+"/rpkg-v1 "+LiteRunDir+"/rpkg-v1 "+LiteConfigPath+".plugins-disabled "+litePendingPath+" "+LiteConfigPath+".direct "+LiteBinDir+"; do [ ! -e \"$p\" ] && [ ! -L \"$p\" ] || exit 1; done"); err != nil {
 		res.Partial = true
@@ -3519,11 +3550,13 @@ var litePanelArtifactPaths = []string{
 }
 
 func litePanelResidueProbeCmd() string {
-	quoted := make([]string, 0, len(litePanelArtifactPaths))
+	// Keep compact (< 250 B unframed, < 360 B framed) for E2631 BusyBox Telnet.
+	rels := make([]string, 0, len(litePanelArtifactPaths))
+	prefix := LiteDir + "/"
 	for _, p := range litePanelArtifactPaths {
-		quoted = append(quoted, shellQuote(p))
+		rels = append(rels, strings.TrimPrefix(p, prefix))
 	}
-	return "for p in " + strings.Join(quoted, " ") + `; do if [ -e "$p" ] || [ -L "$p" ]; then echo yes; exit 0; fi; done; echo no`
+	return "d=" + LiteDir + ";for p in " + strings.Join(rels, " ") + `;do [ -e "$d/$p" ]||[ -L "$d/$p" ]&&{ echo yes;exit 0;};done;echo no`
 }
 
 func probeLitePanelInstalled(ctx context.Context, tr Transport) bool {

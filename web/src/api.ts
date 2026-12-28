@@ -18,8 +18,16 @@ export interface RecentApiFailure {
 
 const recentApiFailures: RecentApiFailure[] = []
 
+const API_PATH_MAC_RE = /\b(?:[0-9a-fA-F]{2}(?:[:-]|%3[aA])){5}[0-9a-fA-F]{2}\b/g
+const API_PATH_IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
+
+function sanitizeApiFailurePath(path: string): string {
+  const base = String(path || '').split(/[?#]/)[0] || '/'
+  return base.replace(API_PATH_MAC_RE, '<mac>').replace(API_PATH_IPV4_RE, '<ip>')
+}
+
 function recordApiFailure(method: string, path: string, err: unknown) {
-  const cleanPath = String(path || '').split(/[?#]/)[0] || '/'
+  const cleanPath = sanitizeApiFailurePath(path)
   if (err instanceof ApiError) {
     if (cleanPath === '/auth/state' && err.status === 401) return
     recentApiFailures.push({

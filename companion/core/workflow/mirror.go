@@ -50,6 +50,16 @@ type mirrorCandidate struct {
 	Prefix string // empty for direct canonical URL
 }
 
+func isHTTPSHost(u *url.URL, wantHost string) bool {
+	if u == nil || u.Opaque != "" || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), wantHost)
+}
+
 // IsGitHubReleaseURL reports whether rawURL points to a GitHub Releases host
 // eligible for HTTPS mirror prefix acceleration.
 func IsGitHubReleaseURL(rawURL string) bool {
@@ -58,10 +68,13 @@ func IsGitHubReleaseURL(rawURL string) bool {
 		return false
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+	if err != nil || u.Opaque != "" || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
 		return false
 	}
-	switch strings.ToLower(u.Host) {
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
 	case "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
 		return strings.HasPrefix(u.Path, "/") && len(u.Path) > 1
 	default:
@@ -146,8 +159,7 @@ func MirrorCandidates(rawURL, mode, customPrefix string) ([]string, error) {
 func parseOfficialReleaseAsset(rawURL string) (tag, asset string, ok bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	u, err := url.Parse(trimmed)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, "github.com") ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || !isHTTPSHost(u, "github.com") || u.RawQuery != "" || u.Fragment != "" {
 		return "", "", false
 	}
 	const latestPrefix = "/MiohalationM/zteplus/releases/latest/download/"
@@ -277,57 +289,77 @@ func mirrorCandidatesWithPreferred(rawURL, mode, customPrefix, preferredPrefix s
 }
 
 // unwrapMirroredURL strips a known or generic HTTPS mirror prefix wrapping an
-// official GitHub URL so signature policy cannot be bypassed via mirror URLs.
+// official GitHub URL (including explicit :443 default HTTPS ports) so
+// signature policy cannot be bypassed via mirror URLs.
 func unwrapMirroredURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
-	low := strings.ToLower(trimmed)
-	if strings.HasPrefix(low, strings.ToLower(DefaultOfficialCDNBase)) {
-		rest := trimmed[len(DefaultOfficialCDNBase):]
-		parts := strings.Split(rest, "/")
-		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			if parts[0] == "latest" {
-				return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + parts[1]
-			}
-			return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+	if u, err := url.Parse(trimmed); err == nil && u.Opaque == "" && strings.EqualFold(u.Scheme, "https") && u.User == nil {
+		if isHTTPSHost(u, "github.com") && u.Port() == "443" {
+			cp := *u
+			cp.Host = "github.com"
+			return cp.String()
 		}
-	}
-	if strings.HasPrefix(low, strings.ToLower(DefaultOfficialCNBBase)) {
-		rest := trimmed[len(DefaultOfficialCNBBase):]
-		if strings.HasPrefix(rest, "latest/download/") {
-			asset := strings.TrimPrefix(rest, "latest/download/")
-			if asset != "" && !strings.Contains(asset, "/") {
-				return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + asset
-			}
-		}
-		if strings.HasPrefix(rest, "download/") {
-			parts := strings.Split(strings.TrimPrefix(rest, "download/"), "/")
-			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+		if isHTTPSHost(u, "dl.zteplus.org") {
+			rest := strings.TrimPrefix(u.Path, "/")
+			parts := strings.Split(rest, "/")
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+				if parts[0] == "latest" {
+					return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + parts[1]
+				}
 				return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
 			}
 		}
-	}
-	if strings.HasPrefix(low, strings.ToLower(DefaultOfficialGitLabBase)) {
-		rest := trimmed[len(DefaultOfficialGitLabBase):]
-		parts := strings.Split(rest, "/")
-		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			if parts[0] == "latest" {
-				return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + parts[1]
+		if isHTTPSHost(u, "cnb.cool") {
+			const cnbPrefix = "/zteplus/zteplus/-/releases/"
+			if strings.HasPrefix(u.Path, cnbPrefix) {
+				rest := strings.TrimPrefix(u.Path, cnbPrefix)
+				if strings.HasPrefix(rest, "latest/download/") {
+					asset := strings.TrimPrefix(rest, "latest/download/")
+					if asset != "" && !strings.Contains(asset, "/") && asset != "." && asset != ".." {
+						return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + asset
+					}
+				}
+				if strings.HasPrefix(rest, "download/") {
+					parts := strings.Split(strings.TrimPrefix(rest, "download/"), "/")
+					if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+						return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+					}
+				}
 			}
-			return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+		}
+		if isHTTPSHost(u, "gitlab.com") {
+			ep := u.EscapedPath()
+			for _, glPrefix := range []string{
+				"/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/",
+				"/api/v4/projects/zteplus%2fzteplus/packages/generic/releases/",
+				"/api/v4/projects/zteplus/zteplus/packages/generic/releases/",
+			} {
+				if strings.HasPrefix(ep, glPrefix) {
+					rest := strings.TrimPrefix(ep, glPrefix)
+					parts := strings.Split(rest, "/")
+					if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+						if parts[0] == "latest" {
+							return "https://github.com/MiohalationM/zteplus/releases/latest/download/" + parts[1]
+						}
+						return "https://github.com/MiohalationM/zteplus/releases/download/" + parts[0] + "/" + parts[1]
+					}
+				}
+			}
 		}
 	}
+	low := strings.ToLower(trimmed)
 	for _, prefix := range DefaultGitHubMirrorPrefixes {
 		np := normalizeBuiltinMirrorPrefix(prefix)
 		if np != "" && !strings.EqualFold(np, DefaultOfficialCDNBase) &&
 			!strings.EqualFold(np, DefaultOfficialCNBBase) &&
 			!strings.EqualFold(np, DefaultOfficialGitLabBase) &&
 			strings.HasPrefix(low, strings.ToLower(np)) {
-			return trimmed[len(np):]
+			return unwrapMirroredURL(trimmed[len(np):])
 		}
 	}
 	if strings.HasPrefix(low, "https://") {
-		if idx := strings.Index(low, "/https://github.com/"); idx > len("https://") {
-			return trimmed[idx+1:]
+		if idx := strings.Index(low, "/https://github.com"); idx > len("https://") {
+			return unwrapMirroredURL(trimmed[idx+1:])
 		}
 	}
 	return trimmed

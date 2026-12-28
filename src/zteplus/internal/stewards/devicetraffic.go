@@ -112,6 +112,7 @@ type DeviceTrafficLedger struct {
 	lastExportedAt time.Time
 	currentDay     string
 	dirty          bool
+	gen            uint64
 }
 
 // NewDeviceTrafficLedger creates an empty rolling per-MAC traffic ledger.
@@ -232,6 +233,7 @@ func (l *DeviceTrafficLedger) recordDeltaLocked(mac string, rxDelta, txDelta uin
 	entry.Source = mergeTrafficSource(entry.Source, source)
 	entry.LastSeen = at.Unix()
 	l.dirty = true
+	l.gen++
 
 	l.pruneLocked(at)
 	if len(bucket) > l.maxMACsPerDay {
@@ -270,6 +272,7 @@ func (l *DeviceTrafficLedger) pruneLocked(now time.Time) {
 		if dayKey < cutoff {
 			delete(l.days, dayKey)
 			l.dirty = true
+			l.gen++
 		}
 	}
 	// Trim stale tracking baselines so departed guest MACs do not accumulate.
@@ -296,6 +299,7 @@ func (l *DeviceTrafficLedger) MarkExported(at time.Time) {
 	l.mu.Lock()
 	l.lastExportedAt = at.UTC()
 	l.dirty = true
+	l.gen++
 	l.mu.Unlock()
 }
 
@@ -409,17 +413,8 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 		}
 		snap.Days[dayKey] = cpBucket
 	}
+	snapGen := l.gen
 	l.mu.Unlock()
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if freeSpace != nil && minFreeBytes > 0 {
-		if free, err := freeSpace(dir); err == nil && free < minFreeBytes+deviceTrafficSaveHeadroomBytes {
-			return fmt.Errorf("device traffic snapshot skipped: free space %d below floor %d", free, minFreeBytes)
-		}
-	}
 
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
@@ -432,6 +427,21 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 	}
 	if err := gz.Close(); err != nil {
 		return err
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if freeSpace != nil && minFreeBytes > 0 {
+		free, err := freeSpace(dir)
+		if err != nil {
+			return fmt.Errorf("device traffic snapshot skipped: free space check failed: %w", err)
+		}
+		needed := minFreeBytes + int64(buf.Len()) + deviceTrafficSaveHeadroomBytes
+		if free < needed {
+			return fmt.Errorf("device traffic snapshot skipped: free space %d below required %d (floor %d + payload %d)", free, needed, minFreeBytes, buf.Len())
+		}
 	}
 
 	tmp := path + ".tmp"
@@ -459,7 +469,9 @@ func (l *DeviceTrafficLedger) Save(path string, minFreeBytes int64, freeSpace fu
 	}
 
 	l.mu.Lock()
-	l.dirty = false
+	if l.gen == snapGen {
+		l.dirty = false
+	}
 	l.mu.Unlock()
 	return nil
 }

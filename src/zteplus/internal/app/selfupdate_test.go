@@ -4289,3 +4289,70 @@ func TestRemoteFetchRespectsProxyAndKeepsDirectSSRFGuard(t *testing.T) {
 		t.Fatal("ConfigureMarketTransport unexpectedly double-cloned already-configured transport")
 	}
 }
+
+func TestDirectOfficialMirrorManifestRequiresSignature(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "release.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, _ := testBinaryPackage("-direct-mirror")
+	signed := makeSignedTestManifest(priv, "9.22.0", "https://github.com/MiohalationM/zteplus/releases/download/v9.22.0/zteplus.xz", pkg)
+	unsigned := signed
+	unsigned.ManifestSignature = ""
+
+	directMirrorURLs := []string{
+		"https://dl.zteplus.org/latest/manifest.json",
+		"https://dl.zteplus.org:443/latest/manifest.json",
+		"https://cnb.cool/zteplus/zteplus/-/releases/latest/download/manifest.json",
+		"https://cnb.cool:443/zteplus/zteplus/-/releases/latest/download/manifest.json",
+		"https://gitlab.com/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
+		"https://gitlab.com:443/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json",
+	}
+	for _, u := range directMirrorURLs {
+		if !isOfficialMirrorManifestURL(u) {
+			t.Fatalf("isOfficialMirrorManifestURL(%q) = false, want true", u)
+		}
+	}
+
+	var serveSigned atomic.Bool
+	client := &http.Client{
+		Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			man := unsigned
+			if serveSigned.Load() {
+				man = signed
+			}
+			body, _ := json.Marshal(man)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    r,
+			}, nil
+		}),
+	}
+	a := newFeatureApp(t, nil, func(o *Options) {
+		o.UpdateHTTPClient = client
+		o.UpdateURLValidator = func(string) error { return nil }
+	})
+	if err := a.Store().Update(func(c *config.Config) error {
+		c.Update.PublicKeyPath = keyFile
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mirrorURL := range directMirrorURLs {
+		serveSigned.Store(false)
+		if _, _, err := a.fetchVerifiedUpdateManifest(t.Context(), mirrorURL, keyFile); err == nil || !strings.Contains(err.Error(), "manifest_signature") {
+			t.Fatalf("direct unsigned mirror %q must be rejected, got: %v", mirrorURL, err)
+		}
+		serveSigned.Store(true)
+		if man, _, err := a.fetchVerifiedUpdateManifest(t.Context(), mirrorURL, keyFile); err != nil || man.Version != "9.22.0" {
+			t.Fatalf("direct signed mirror %q failed: man=%+v err=%v", mirrorURL, man, err)
+		}
+	}
+}

@@ -212,6 +212,13 @@ func newArtifactHTTPClient() *http.Client {
 			if !strings.EqualFold(req.URL.Scheme, "https") {
 				return errors.New("拒绝降级重定向到非 HTTPS 地址")
 			}
+			for _, prev := range via {
+				if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+					req.Header.Del("Authorization")
+					req.Header.Del("Cookie")
+					break
+				}
+			}
 			return nil
 		},
 	}

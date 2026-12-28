@@ -56,6 +56,54 @@ def redact_secrets(text: str, secrets: list[str]) -> str:
     return out
 
 
+def _origin(url: str) -> tuple[str, str]:
+    u = urllib.parse.urlparse(url)
+    scheme = u.scheme.lower()
+    host = (u.hostname or "").lower()
+    port = u.port
+    if (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    return scheme, netloc
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip auth credentials across origin boundaries and block HTTPS->HTTP downgrade."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        old_scheme, old_netloc = _origin(req.full_url)
+        new_scheme, new_netloc = _origin(resolved)
+        if old_scheme == "https" and new_scheme != "https":
+            raise urllib.error.HTTPError(
+                resolved, code, "Refusing HTTPS-to-HTTP redirect", headers, fp
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None and (old_scheme, old_netloc) != (new_scheme, new_netloc):
+            for k in list(new_req.headers.keys()):
+                if k.lower() in ("authorization", "private-token", "cookie"):
+                    new_req.headers.pop(k, None)
+            for k in list(new_req.unredirected_hdrs.keys()):
+                if k.lower() in ("authorization", "private-token", "cookie"):
+                    new_req.unredirected_hdrs.pop(k, None)
+        return new_req
+
+
+_HTTP_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _is_trusted_origin(url: str, base_url: str) -> bool:
+    u_scheme, u_netloc = _origin(url)
+    b_scheme, b_netloc = _origin(base_url)
+    if not u_netloc or (u_scheme, u_netloc) != (b_scheme, b_netloc):
+        return False
+    if u_scheme == "https":
+        return True
+    # Permit plain HTTP strictly on localhost/127.0.0.1 for offline unit tests.
+    host = urllib.parse.urlparse(url).hostname or ""
+    return u_scheme == "http" and host in ("127.0.0.1", "localhost")
+
+
 def http_json(
     url: str,
     *,
@@ -73,7 +121,7 @@ def http_json(
         hdr.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=hdr, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read()
             if not raw:
                 return resp.status, None
@@ -103,7 +151,7 @@ def http_upload(
         hdr.update(headers)
     req = urllib.request.Request(url, data=data, headers=hdr, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", "replace")
@@ -116,7 +164,7 @@ def download_file(url: str, dst: str, headers: dict[str, str] | None = None, tim
     req = urllib.request.Request(url, headers=hdr, method="GET")
     h = hashlib.sha256()
     size = 0
-    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dst, "wb") as f:
+    with _HTTP_OPENER.open(req, timeout=timeout) as resp, open(dst, "wb") as f:
         while True:
             chunk = resp.read(128 * 1024)
             if not chunk:
@@ -125,6 +173,19 @@ def download_file(url: str, dst: str, headers: dict[str, str] | None = None, tim
             h.update(chunk)
             size += len(chunk)
     return size, h.hexdigest()
+
+
+def resolve_branch_ref(repo_dir: str, branch: str) -> str | None:
+    """Resolve branch ref on both normal and detached tag-triggered checkouts."""
+    for candidate in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
+        proc = subprocess.run(
+            ["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", candidate],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return candidate
+    return None
 
 
 def sync_git(repo_dir: str, org: str, repo: str, gl_token: str, cnb_token: str, branch: str = "main") -> list[str]:
@@ -136,6 +197,12 @@ def sync_git(repo_dir: str, org: str, repo: str, gl_token: str, cnb_token: str, 
     if cnb_token:
         targets.append(("cnb", f"https://cnb:{cnb_token}@cnb.cool/{org}/{repo}.git"))
 
+    src_ref = resolve_branch_ref(repo_dir, branch)
+    refspecs: list[str] = []
+    if src_ref:
+        refspecs.append(f"{src_ref}:refs/heads/{branch}")
+    refspecs.append("--tags")
+
     for label, remote_url in targets:
         cmd = [
             "git",
@@ -144,15 +211,15 @@ def sync_git(repo_dir: str, org: str, repo: str, gl_token: str, cnb_token: str, 
             "push",
             "--force",
             remote_url,
-            f"refs/heads/{branch}:refs/heads/{branch}",
-            "--tags",
+            *refspecs,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             err_msg = redact_secrets((proc.stderr or proc.stdout).strip(), secrets)
             errors.append(f"{label} git push failed (rc={proc.returncode}): {err_msg[:300]}")
         else:
-            print(f"[git] synced {org}/{repo} ({branch} + tags) -> {label}")
+            scope = f"{branch} + tags" if src_ref else "tags only"
+            print(f"[git] synced {org}/{repo} ({scope}) -> {label}")
     return errors
 
 
@@ -172,21 +239,39 @@ def fetch_github_release(owner: str, repo: str, tag: str | None, gh_token: str) 
     return body
 
 
-def gitlab_clean_package_version(project_enc: str, package_version: str, gl_token: str) -> None:
+def gitlab_list_package_files(project_enc: str, package_version: str, gl_token: str) -> list[tuple[int, int]]:
+    """Return existing (package_id, file_id) pairs for a generic package version."""
     hdr = {"PRIVATE-TOKEN": gl_token}
     status, pkgs = http_json(
         f"{GITLAB_API}/projects/{project_enc}/packages?package_type=generic&package_name=releases&per_page=100",
         headers=hdr,
     )
     if status != 200 or not isinstance(pkgs, list):
-        return
+        return []
+    out: list[tuple[int, int]] = []
     for pkg in pkgs:
-        if pkg.get("version") == package_version and pkg.get("id"):
-            http_json(
-                f"{GITLAB_API}/projects/{project_enc}/packages/{pkg['id']}",
-                method="DELETE",
-                headers=hdr,
-            )
+        if pkg.get("version") != package_version or not pkg.get("id"):
+            continue
+        pkg_id = int(pkg["id"])
+        st_f, files = http_json(
+            f"{GITLAB_API}/projects/{project_enc}/packages/{pkg_id}/package_files?per_page=100",
+            headers=hdr,
+        )
+        if st_f == 200 and isinstance(files, list):
+            for pf in files:
+                if pf.get("id"):
+                    out.append((pkg_id, int(pf["id"])))
+    return out
+
+
+def gitlab_delete_package_files(project_enc: str, old_files: list[tuple[int, int]], gl_token: str) -> None:
+    hdr = {"PRIVATE-TOKEN": gl_token}
+    for pkg_id, file_id in old_files:
+        http_json(
+            f"{GITLAB_API}/projects/{project_enc}/packages/{pkg_id}/package_files/{file_id}",
+            method="DELETE",
+            headers=hdr,
+        )
 
 
 def sync_release_gitlab(
@@ -203,10 +288,11 @@ def sync_release_gitlab(
     urls = build_mirror_urls(org, repo, tag)
     hdr = {"PRIVATE-TOKEN": gl_token}
 
-    # Replace any existing files in this tag (and latest) to keep 1 file per name.
-    gitlab_clean_package_version(urls.gitlab_project_encoded, tag, gl_token)
-    if update_latest:
-        gitlab_clean_package_version(urls.gitlab_project_encoded, "latest", gl_token)
+    # Record existing package file IDs BEFORE upload, then delete stale files
+    # only AFTER all replacement uploads succeed so an interrupted run never
+    # leaves `latest` or `<tag>` empty.
+    old_tag_files = gitlab_list_package_files(urls.gitlab_project_encoded, tag, gl_token)
+    old_latest_files = gitlab_list_package_files(urls.gitlab_project_encoded, "latest", gl_token) if update_latest else []
 
     links: list[dict[str, str]] = []
     for name, fpath in assets:
@@ -223,6 +309,10 @@ def sync_release_gitlab(
             if st2 not in (200, 201):
                 raise RuntimeError(f"GitLab upload {name} (latest) failed: HTTP {st2} {resp2[:200]}")
         links.append({"name": name, "url": tag_url, "link_type": "package"})
+
+    gitlab_delete_package_files(urls.gitlab_project_encoded, old_tag_files, gl_token)
+    if update_latest:
+        gitlab_delete_package_files(urls.gitlab_project_encoded, old_latest_files, gl_token)
 
     rel_api = f"{GITLAB_API}/projects/{urls.gitlab_project_encoded}/releases"
     tag_api = f"{rel_api}/{urllib.parse.quote(tag, safe='')}"
@@ -325,7 +415,9 @@ def sync_release_cnb(
             raise RuntimeError(f"CNB asset PUT {name} failed: HTTP {st_put} {put_resp[:200]}")
         verify_url = up_info.get("verify_url")
         if verify_url:
-            st_ver, ver_resp = http_json(verify_url, method="POST", headers=hdr)
+            if not _is_trusted_origin(str(verify_url), CNB_API):
+                raise RuntimeError(f"CNB asset verify {name} rejected untrusted origin")
+            st_ver, ver_resp = http_json(str(verify_url), method="POST", headers=hdr)
             if st_ver not in (200, 201, 204):
                 raise RuntimeError(f"CNB asset verify {name} failed: HTTP {st_ver} {str(ver_resp)[:200]}")
 
@@ -361,8 +453,13 @@ def main(argv: list[str] | None = None) -> int:
         if rel is None:
             print(f"[release] no GitHub release found for {args.owner}/{args.repo} ({args.tag or 'latest'})")
         else:
-            gh_hdr = {"Authorization": f"Bearer {gh_tok}"} if gh_tok else None
             update_latest = not args.no_update_latest and not bool(rel.get("prerelease"))
+            if update_latest and args.tag:
+                # Only promote `latest` when syncing GitHub's actual latest stable
+                # release, preventing historical tag replays from rolling back latest.
+                latest_rel = fetch_github_release(args.owner, args.repo, None, gh_tok)
+                if latest_rel is not None and str(latest_rel.get("tag_name") or "") != str(rel.get("tag_name") or ""):
+                    update_latest = False
             with tempfile.TemporaryDirectory(prefix="zteplus-mirror-") as tmp:
                 assets: list[tuple[str, str]] = []
                 for a in rel.get("assets") or []:
@@ -371,7 +468,9 @@ def main(argv: list[str] | None = None) -> int:
                     if not name or not dl_url or "/" in name or "\\" in name or name in (".", ".."):
                         continue
                     dst = os.path.join(tmp, name)
-                    size, digest = download_file(dl_url, dst, headers=gh_hdr)
+                    # Download public GitHub release assets anonymously so no token
+                    # is sent or forwarded across CDN redirects.
+                    size, digest = download_file(dl_url, dst)
                     print(f"[download] {name} ({size} B, sha256={digest[:12]}...)")
                     assets.append((name, dst))
                 if gl_tok:

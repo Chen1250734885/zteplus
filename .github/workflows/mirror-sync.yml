@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: mirror-sync-${{ github.ref }}-${{ inputs.repo || 'zteplus' }}
+  group: mirror-sync-${{ inputs.repo || 'zteplus' }}
   cancel-in-progress: false
 
 jobs:

@@ -410,9 +410,11 @@ func parsePOSIXTZ(raw string) (*time.Location, bool) {
 		return nil, false
 	}
 	switch s {
-	case "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi",
+	case "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin",
 		"Asia/Hong_Kong", "Asia/Taipei", "Asia/Macau", "Asia/Singapore":
 		return time.FixedZone("CST", 8*3600), true
+	case "Asia/Urumqi":
+		return time.FixedZone("XJT", 6*3600), true
 	case "UTC", "GMT", "Etc/UTC", "Etc/GMT":
 		return time.UTC, true
 	}
@@ -453,6 +455,18 @@ func parsePOSIXTZ(raw string) (*time.Location, bool) {
 	}
 	if n == 0 {
 		return nil, false
+	}
+	tail := rest[n:]
+	// Reject arbitrary trailing garbage; allow either empty tail or a valid
+	// POSIX DST zone indicator (e.g. "EDT", "CEST,M3.5.0,M10.5.0/3", "<+02>").
+	if tail != "" {
+		c := tail[0]
+		if c != '<' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
+			return nil, false
+		}
+		if strings.ContainsAny(tail, " \t") {
+			return nil, false
+		}
 	}
 	parts := strings.Split(rest[:n], ":")
 	if len(parts) > 3 {

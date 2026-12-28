@@ -3641,7 +3641,7 @@ func TestArchAwareHeadroomCapsAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read VERSION: %v", err)
 	}
-	if strings.TrimSpace(string(rawVer)) != "0.2.1-beta" || Version != "0.2.1-beta" {
+	if strings.TrimSpace(string(rawVer)) != "0.2.2-beta" || Version != "0.2.2-beta" {
 		t.Fatalf("version mismatch: file=%q var=%q", strings.TrimSpace(string(rawVer)), Version)
 	}
 	// Verify readable Chinese download error classification preserves raw detail.
@@ -4487,9 +4487,12 @@ func TestBlockedTimestampRFC3339AndPOSIXTZParsing(t *testing.T) {
 		{"EST+5", -5 * 3600, true},
 		{"UTC0", 0, true},
 		{"Asia/Shanghai", 8 * 3600, true},
+		{"Asia/Urumqi", 6 * 3600, true},
 		{"", 0, false},
 		{"garbage", 0, false},
 		{"CST-99", 0, false},
+		{"CST-8 junk", 0, false},
+		{"CST-8/bad", 0, false},
 	}
 	ref := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	for _, tc := range cases {
@@ -4525,6 +4528,11 @@ func TestBlockedTimestampRFC3339AndPOSIXTZParsing(t *testing.T) {
 	}
 	if _, off := ref.In(locUTC).Zone(); off != 0 {
 		t.Fatalf("resolveRouterTimezone(UTC0) offset = %d, want 0", off)
+	}
+	// Ensure app.js timestamp formatter `ft` is not shadowed by `tf=d.traffic||{}`.
+	jsSrc := string(appJS)
+	if !strings.Contains(jsSrc, "const ft=") || !strings.Contains(jsSrc, "ft(x.time)") || strings.Contains(jsSrc, "tf(x.time)") {
+		t.Fatal("app.js must use unshadowed ft(x.time) formatter for recent_blocked entries")
 	}
 }
 

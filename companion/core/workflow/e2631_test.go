@@ -356,18 +356,14 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 			return "yes\n", "", 0, nil
 		}
 		return "no\n", "", 0, nil
-	case strings.HasPrefix(cmd, "for p in ") && strings.Contains(cmd, "echo yes; exit 0; fi; done; echo no"):
-		rest := strings.TrimPrefix(cmd, "for p in ")
-		if idx := strings.Index(rest, "; do "); idx > 0 {
-			for _, tok := range strings.Fields(rest[:idx]) {
-				p := strings.Trim(tok, "'\"")
-				if _, ok := s.files[p]; ok {
+	case cmd == litePanelResidueProbeCmd():
+		for _, p := range litePanelArtifactPaths {
+			if _, ok := s.files[p]; ok {
+				return "yes\n", "", 0, nil
+			}
+			for k := range s.files {
+				if strings.HasPrefix(k, p+"/") {
 					return "yes\n", "", 0, nil
-				}
-				for k := range s.files {
-					if strings.HasPrefix(k, p+"/") {
-						return "yes\n", "", 0, nil
-					}
 				}
 			}
 		}
@@ -1688,9 +1684,10 @@ func TestLiteRestoreDoesNotEnableOriginallyDisabledUUAndReportsStopErrors(t *tes
 	})
 	baseShell.files[LiteMetaPath] = meta
 
+	baseShell.failResidue = true
 	sh := &rollbackSimShell{
 		liteFakeShell: baseShell,
-		failCmdSub:    "ZTEPLUS_LITE_GUARD", // force flushLiteFirewallCmd() rc=1
+		failCmdSub:    liteFlushRunCmd(), // force staged runLiteFlushFirewall rc=1
 	}
 	deps := Deps{
 		OpenSSH: func(context.Context, Request) (Transport, error) { return sh, nil },
@@ -2618,13 +2615,13 @@ func TestLiteRuntimeCleanupPrevRollbackAndConfigReset(t *testing.T) {
 				t.Fatalf("residual %s", path)
 			}
 		}
-		var rmCmd string
+		var rmCmds []string
 		for _, c := range sh.seen {
-			if strings.HasPrefix(c, "rm -rf ") && strings.Contains(c, LiteBinDir) {
-				rmCmd = c
-				break
+			if strings.HasPrefix(c, "rm -rf ") {
+				rmCmds = append(rmCmds, c)
 			}
 		}
+		rmCmd := strings.Join(rmCmds, "\n")
 		for _, want := range []string{
 			LiteDir + "/proxy-nodes.json",
 			LiteDir + "/.config.tmp.*",
@@ -3075,5 +3072,71 @@ ip6tables() {
 				}
 			})
 		}
+	}
+}
+
+type maxLenTransport struct {
+	Transport
+	maxFramed int
+	tooLong   []string
+}
+
+func (m *maxLenTransport) Run(ctx context.Context, cmd string) (string, string, int, error) {
+	// Account for BusyBox Telnet framing overhead (~96 bytes for markers/rc).
+	if len(cmd)+96 > m.maxFramed {
+		m.tooLong = append(m.tooLong, fmt.Sprintf("len=%d framed=%d cmd=%.60q", len(cmd), len(cmd)+96, cmd))
+		return "", "", 1, fmt.Errorf("command exceeds %dB Telnet line buffer", m.maxFramed)
+	}
+	return m.Transport.Run(ctx, cmd)
+}
+
+func TestLiteSSHDownCleanupRespectsE2631TelnetBufferBudget(t *testing.T) {
+	// litePanelResidueProbeCmd must fit comfortably inside the 480B framed budget.
+	if framed := len(litePanelResidueProbeCmd()) + 96; framed > 480 {
+		t.Fatalf("litePanelResidueProbeCmd framed length = %d, want <= 480", framed)
+	}
+
+	sh := newLiteFakeShell(6 * 1024)
+	sh.files[LiteBinaryXZ] = []byte("lite-bin")
+	sh.files[LiteConfigPath] = []byte("{}")
+	sh.files[liteDropbearXZPath] = []byte("dropbear")
+	sh.files[LiteHookDir+"/start.sh"] = []byte(liteHookStartScript)
+	meta, _ := json.Marshal(liteCompanionMeta{SchemaVersion: 1, PreExistingSSH: false})
+	sh.files[LiteMetaPath] = meta
+
+	bounded := &maxLenTransport{Transport: sh, maxFramed: 1024}
+	cleanBlob := syntheticE2631ConfigBlob(t, false)
+	web := &fakeWeb{
+		password:   "test-pw",
+		configBlob: cleanBlob,
+		deviceInfo: WebDeviceInfo{Model: "ZXHN E2631", Firmware: "V1.0.0.8B8.8000"},
+	}
+	telnetOpen := true
+	deps := Deps{
+		NewWeb:     func(Request) WebAPI { return web },
+		OpenSSH:    func(context.Context, Request) (Transport, error) { return nil, errors.New("ssh down") },
+		OpenTelnet: func(context.Context, Request) (Transport, error) { return bounded, nil },
+		Probe: func(_ context.Context, _ string, port int, _ time.Duration) bool {
+			if port == TelnetPort {
+				return telnetOpen && !containsSubstring(sh.seen, "TS_Enable 0")
+			}
+			return false
+		},
+		Sleep: func(context.Context, time.Duration) error { return nil },
+	}
+	res, err := RestoreStock(context.Background(), Request{
+		Host:        "192.168.6.1",
+		WebPassword: "test-pw",
+		WorkDir:     t.TempDir(),
+		ProfileID:   "e2631",
+	}, deps, RestoreOptions{Tier: RestoreStandard, AllowTelnetFallback: true}, nil)
+	if err != nil {
+		t.Fatalf("SSH-down RestoreStandard failed under 1024B Telnet cap: %v (tooLong=%v)", err, bounded.tooLong)
+	}
+	if len(bounded.tooLong) > 0 {
+		t.Fatalf("commands exceeded 1024B framed Telnet buffer: %v", bounded.tooLong)
+	}
+	if res.Partial {
+		t.Fatalf("expected clean RestoreStandard under 1024B cap, got warnings=%v residue=%v", res.Warnings, res.Residue)
 	}
 }

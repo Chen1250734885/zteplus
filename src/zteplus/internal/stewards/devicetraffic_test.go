@@ -3,6 +3,8 @@ package stewards
 import (
 	"bytes"
 	"encoding/csv"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,5 +234,61 @@ func TestParseStockAliasAndBytesFromLaninfoAndAccessDev(t *testing.T) {
 	trunc := TruncateDeviceAlias(longCN)
 	if len(trunc) > 64 || !strings.HasPrefix(longCN, trunc) || len(trunc) < 60 {
 		t.Fatalf("TruncateDeviceAlias bad result len=%d val=%q", len(trunc), trunc)
+	}
+}
+
+func TestDeviceTrafficLedgerFlashFloorAndGenerationCounter(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ledger := NewDeviceTrafficLedger(func() time.Time { return now }, 30)
+	for d := 0; d < 30; d++ {
+		ts := now.AddDate(0, 0, -d)
+		for i := 0; i < 60; i++ {
+			mac := fmt.Sprintf("02:aa:bb:%02x:%02x:%02x", d, i/16, i%16)
+			ledger.RecordDelta(mac, uint64(10000+d*100+i), uint64(5000+i), "wifi", ts)
+		}
+	}
+
+	snapPath := filepath.Join(t.TempDir(), "device-traffic.json.gz")
+	const floor int64 = 2_621_440
+
+	// 1. Free-space probe failure must fail closed and retain dirty state.
+	if err := ledger.Save(snapPath, floor, func(string) (int64, error) {
+		return 0, errors.New("statfs failed")
+	}, false); err == nil {
+		t.Fatal("expected Save to fail closed when freeSpace returns an error")
+	}
+	if !ledger.Dirty() {
+		t.Fatal("ledger must remain dirty after failed Save")
+	}
+
+	// 2. Just barely above floor+64KiB but below floor+64KiB+compressedPayload must be rejected.
+	if err := ledger.Save(snapPath, floor, func(string) (int64, error) {
+		return floor + deviceTrafficSaveHeadroomBytes + 100, nil
+	}, false); err == nil {
+		t.Fatal("expected Save to account for actual compressed payload bytes above floor+headroom")
+	}
+	if !ledger.Dirty() {
+		t.Fatal("ledger must remain dirty after floor rejection")
+	}
+
+	// 3. A delta recorded concurrently during Save must keep dirty=true after Save completes.
+	if err := ledger.Save(snapPath, floor, func(string) (int64, error) {
+		ledger.RecordDelta("02:ff:ee:dd:cc:01", 1234, 5678, "wifi", now)
+		return floor + 10*1024*1024, nil
+	}, false); err != nil {
+		t.Fatalf("Save with ample headroom failed: %v", err)
+	}
+	if !ledger.Dirty() {
+		t.Fatal("expected ledger to remain dirty when a new delta arrived during Save")
+	}
+
+	// 4. Subsequent Save with no concurrent mutation clears dirty cleanly.
+	if err := ledger.Save(snapPath, floor, func(string) (int64, error) {
+		return floor + 10*1024*1024, nil
+	}, false); err != nil {
+		t.Fatalf("second Save failed: %v", err)
+	}
+	if ledger.Dirty() {
+		t.Fatal("expected ledger dirty=false after clean Save")
 	}
 }

@@ -1905,12 +1905,19 @@ func compareReleaseVersions(latest, current string) int {
 	return strings.Compare(latest, current)
 }
 
-func isOfficialGitHubReleaseURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Opaque != "" || u.User != nil {
+func isHTTPSDefaultPortHost(u *url.URL, wantHost string) bool {
+	if u == nil || u.Opaque != "" || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
 		return false
 	}
-	if u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), wantHost)
+}
+
+func isOfficialGitHubReleaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !isHTTPSDefaultPortHost(u, "github.com") {
 		return false
 	}
 	if !strings.HasPrefix(u.Path, "/MiohalationM/zteplus/releases/") {
@@ -1922,6 +1929,41 @@ func isOfficialGitHubReleaseURL(raw string) bool {
 		}
 	}
 	return true
+}
+
+// isOfficialMirrorManifestURL reports whether raw points directly to a
+// first-party ZTEPlus mirror origin (dl.zteplus.org, CNB, GitLab) or wraps
+// an official GitHub Releases URL through an HTTPS mirror prefix.
+// Direct mirror feeds must enforce Ed25519 manifest_signature consistently
+// with automatic mirror fallback.
+func isOfficialMirrorManifestURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Opaque != "" || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	if isHTTPSDefaultPortHost(u, "dl.zteplus.org") {
+		return strings.HasPrefix(u.Path, "/") && len(u.Path) > 1
+	}
+	if isHTTPSDefaultPortHost(u, "cnb.cool") {
+		return strings.HasPrefix(u.Path, "/zteplus/zteplus/-/releases/")
+	}
+	if isHTTPSDefaultPortHost(u, "gitlab.com") {
+		ep := u.EscapedPath()
+		return strings.HasPrefix(ep, "/api/v4/projects/zteplus%2Fzteplus/packages/generic/releases/") ||
+			strings.HasPrefix(ep, "/api/v4/projects/zteplus%2fzteplus/packages/generic/releases/") ||
+			strings.HasPrefix(ep, "/api/v4/projects/zteplus/zteplus/packages/generic/releases/")
+	}
+	low := strings.ToLower(trimmed)
+	if idx := strings.Index(low, "/https://github.com"); idx > len("https://") {
+		return isOfficialGitHubReleaseURL(trimmed[idx+1:])
+	}
+	return false
 }
 
 func normalizeUpdateMirrorPrefix(prefix string) string {
@@ -1937,10 +1979,7 @@ func normalizeUpdateMirrorPrefix(prefix string) string {
 
 func parseOfficialUpdateAsset(raw string) (tag, asset string, ok bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", "", false
-	}
-	if u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+	if err != nil || !isHTTPSDefaultPortHost(u, "github.com") || u.RawQuery != "" || u.Fragment != "" {
 		return "", "", false
 	}
 	const latestPrefix = "/MiohalationM/zteplus/releases/latest/download/"
@@ -2236,6 +2275,9 @@ func (a *App) fetchVerifiedUpdateManifest(ctx context.Context, rawURL, pubKeyPat
 		man, err := parseUpdateManifest(buf.Bytes())
 		if err != nil {
 			return server.UpdateManifest{}, "", err
+		}
+		if isOfficialMirrorManifestURL(rawURL) && strings.TrimSpace(man.ManifestSignature) == "" {
+			return server.UpdateManifest{}, "", errors.New("官方镜像返回的发布清单缺少 Ed25519 签名（manifest_signature）")
 		}
 		if err := verifyManifestSignature(man, pubKeyPath); err != nil {
 			return server.UpdateManifest{}, "", err

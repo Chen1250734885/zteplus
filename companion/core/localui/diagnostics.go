@@ -86,6 +86,10 @@ var (
 
 	diagURLCredRe         = regexp.MustCompile(`(?i)(https?://)[^/\s@]+@`)
 	diagURLQueryFragRe    = regexp.MustCompile(`(?i)(https?://[^\s"'` + "`" + `?#]+)([?#][^\s"'` + "`" + `]*?)([,;)\]]*(?:[\s"'` + "`" + `]|$))`)
+	diagBearerRe          = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	diagCookieHdrRe       = regexp.MustCompile(`(?i)\b(cookie|set-cookie)\s*:\s*(?:[a-zA-Z0-9_.-]+=(?:"(?:\\.|[^"\\])*"|[^;\s,]*)(?:\s*;\s*)?)+`)
+	diagAuthHdrRe         = regexp.MustCompile(`(?i)\b(authorization)\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)\]]+(?:\s+[A-Za-z0-9._~+/=-]{6,})?)`)
+	diagIPv4CoreRe        = regexp.MustCompile(`(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}`)
 	diagIPv4Re            = regexp.MustCompile(`(^|[^0-9A-Za-z.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?:/\d{1,2})?(:\d{1,5})?($|[^0-9A-Za-z.])`)
 	diagIPv6Re            = regexp.MustCompile(`(?i)\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\]?(?:/\d{1,3})?`)
 	diagMACRe             = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`)
@@ -184,12 +188,74 @@ func sanitizeDiagnosticText(raw string) string {
 	return sanitizeDiagnosticTextWithIPs(raw, &diagIPRedactor{})
 }
 
+func isIPv4BoundaryChar(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '.'
+}
+
+// replaceIPv4Tokens replaces every standalone IPv4 address (preserving optional
+// :port while dropping any /cidr mask) without consuming adjacent delimiters
+// such as commas in "192.168.5.1:22,127.0.0.1:22".
+func replaceIPv4Tokens(s string, ipMap *diagIPRedactor) string {
+	idxs := diagIPv4CoreRe.FindAllStringIndex(s, -1)
+	if len(idxs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, span := range idxs {
+		start, end := span[0], span[1]
+		if start < last {
+			continue
+		}
+		if start > 0 && isIPv4BoundaryChar(s[start-1]) {
+			continue
+		}
+		// Optional /cidr suffix (stripped, matching previous behavior) and :port (kept).
+		after := end
+		portStart, portEnd := -1, -1
+		if after < len(s) && s[after] == '/' {
+			j := after + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' && j-(after+1) < 2 {
+				j++
+			}
+			if j > after+1 {
+				after = j
+			}
+		}
+		if after < len(s) && s[after] == ':' {
+			j := after + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' && j-(after+1) < 5 {
+				j++
+			}
+			if j > after+1 {
+				portStart, portEnd = after, j
+				after = j
+			}
+		}
+		if after < len(s) && isIPv4BoundaryChar(s[after]) {
+			continue
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(ipMap.alias(s[start:end]))
+		if portStart >= 0 {
+			b.WriteString(s[portStart:portEnd])
+		}
+		last = after
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func sanitizeDiagnosticTextWithIPs(raw string, ipMap *diagIPRedactor) string {
 	s := strings.TrimSpace(workflow.Redact(raw))
 	if s == "" {
 		return ""
 	}
 	s = diagURLCredRe.ReplaceAllString(s, "${1}<cred>@")
+	s = diagBearerRe.ReplaceAllString(s, "${1} <redacted>")
+	s = diagCookieHdrRe.ReplaceAllString(s, "${1}: <redacted>")
+	s = diagAuthHdrRe.ReplaceAllString(s, "${1}: <redacted>")
 	s = diagURLQueryFragRe.ReplaceAllStringFunc(s, func(match string) string {
 		sub := diagURLQueryFragRe.FindStringSubmatch(match)
 		if len(sub) < 4 {
@@ -216,14 +282,7 @@ func sanitizeDiagnosticTextWithIPs(raw string, ipMap *diagIPRedactor) string {
 	s = diagQuotedLocalPathRe.ReplaceAllStringFunc(s, replaceQuotedPath)
 	s = diagWinPathRe.ReplaceAllString(s, "<path>")
 	s = diagLocalPathRe.ReplaceAllString(s, "<path>")
-	s = diagIPv4Re.ReplaceAllStringFunc(s, func(match string) string {
-		sub := diagIPv4Re.FindStringSubmatch(match)
-		if len(sub) < 5 {
-			return match
-		}
-		prefix, ip, port, suffix := sub[1], sub[2], sub[3], sub[4]
-		return prefix + ipMap.alias(ip) + port + suffix
-	})
+	s = replaceIPv4Tokens(s, ipMap)
 	s = diagIPv6Re.ReplaceAllStringFunc(s, func(match string) string {
 		// Require at least one "::" or 3 colons so timestamps like 12:34:56 stay intact.
 		if !strings.Contains(match, "::") && strings.Count(match, ":") < 3 {
@@ -420,6 +479,7 @@ func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 		cp.MirrorMode = normalizeDiagnosticMirrorMode(cp.MirrorMode)
 		rep.Config = &cp
 	}
+	reportIPMap := &diagIPRedactor{}
 	if ins := in.LastInspect; ins != nil {
 		out := &DiagnosticInspectSummary{
 			WebOK:            ins.WebOK,
@@ -434,7 +494,7 @@ func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 			EnvironmentFlags: classifyEnvironmentFlags(ins),
 		}
 		if !ins.WebOK && strings.TrimSpace(ins.WebDetail) != "" {
-			out.WebErrorSummary = sanitizeDiagnosticText(ins.WebDetail)
+			out.WebErrorSummary = sanitizeDiagnosticTextWithIPs(ins.WebDetail, reportIPMap)
 		}
 		if p, ok := ztecfg.ProfileByID(ins.ProfileID); ok {
 			out.ProfileID = p.ID
@@ -456,10 +516,10 @@ func buildDiagnosticReport(in diagnosticBuildInput) DiagnosticReport {
 		rep.Inspect = out
 	}
 	if in.LastOperation != nil {
-		rep.LastOperation = sanitizeDiagnosticOp(in.LastOperation)
+		rep.LastOperation = sanitizeDiagnosticOpWithIPs(in.LastOperation, reportIPMap)
 	}
 	if in.LastFailure != nil {
-		rep.LastFailure = sanitizeDiagnosticOp(in.LastFailure)
+		rep.LastFailure = sanitizeDiagnosticOpWithIPs(in.LastFailure, reportIPMap)
 	}
 	rep.AutoTriage = buildDiagnosticTriage(rep)
 	rep.Markdown = renderDiagnosticMarkdown(rep)
@@ -520,10 +580,13 @@ func buildDiagnosticTriage(rep DiagnosticReport) string {
 }
 
 func sanitizeDiagnosticOp(in *DiagnosticOperationSummary) *DiagnosticOperationSummary {
+	return sanitizeDiagnosticOpWithIPs(in, &diagIPRedactor{})
+}
+
+func sanitizeDiagnosticOpWithIPs(in *DiagnosticOperationSummary, ipMap *diagIPRedactor) *DiagnosticOperationSummary {
 	if in == nil {
 		return nil
 	}
-	ipMap := &diagIPRedactor{}
 	out := &DiagnosticOperationSummary{
 		Action:       normalizeDiagnosticAction(in.Action),
 		Outcome:      in.Outcome,

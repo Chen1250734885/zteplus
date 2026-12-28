@@ -6,7 +6,7 @@ const busy=async(b,f)=>{if(b)b.disabled=true;try{return await f()}finally{if(b)b
 const po=(p,b)=>api(p,{method:"POST",body:b});
 async function api(p,o){o=Object.assign({credentials:"same-origin",headers:{}},o||{});if(o.body&&typeof o.body!="string"&&!(o.body instanceof Blob)){o.headers["Content-Type"]="application/json";o.body=JSON.stringify(o.body)}const r=await fetch(p,o),d=await r.json().catch(()=>({ok:false,error:"响应错误"}));if(r.status==401&&p!="/api/auth/login"&&p!="/api/auth/password"){showA(true);throw new Error("请先登录")}if(!r.ok)throw new Error(d.error||"HTTP "+r.status);return d}
 const up=s=>{const d=s/86400|0,h=(s%86400)/3600|0,m=(s%3600)/60|0;return(d?d+"天 ":"")+h+"时"+m+"分"};
-const tf=s=>{if(!s||s.length<10)return s||"-";const d=new Date(s);return isNaN(d)?s:d.toLocaleTimeString("zh-CN",{hour12:false})};
+const ft=s=>{if(!s||s.length<10)return s||"-";const d=new Date(s);return isNaN(d)?s:d.toLocaleTimeString("zh-CN",{hour12:false})};
 const spd=b=>{const u=["bps","Kbps","Mbps","Gbps"];let i=0;b=+b||0;while(b>=1000&&i<3){b/=1000;i++}return(i?b.toFixed(1):Math.round(b))+" "+u[i]};
 const byt=b=>{const u=["B","KiB","MiB","GiB","TiB"];let i=0;b=+b||0;while(b>=1024&&i<4){b/=1024;i++}return(i?b.toFixed(i>2?2:1):Math.round(b))+" "+u[i]};
 const cntC=a=>{let n=0;for(const p of(a||"").split(",")){const q=p.trim();if(!q)continue;const r=q.split("-"),x=+r[0],y=r.length>1?+r[1]:x;if(!isNaN(x)&&!isNaN(y)&&y>=x)n+=y-x+1}return n};
@@ -34,7 +34,7 @@ const pp=$("pp");if(dp.paused_active&&dp.paused_count){pl(pp,"已暂停 "+dp.pau
 pl($("pc"),dn.ca_loaded?(dn.dot_backoff?"DoT/DoH 回落中":"DoT/DoH 就绪"):"无 CA(UDP 回落)",dn.ca_loaded&&!dn.dot_backoff?"ok":"wn");
 const q=dn.queries||0,b=dn.blocked||0;$("mq").textContent=q;$("mB").textContent=b;$("mr").textContent=q?(b*100/q).toFixed(1)+"%":"0%";$("mc").textContent=dn.cache_hits||0;$("ml").textContent=d.adblock_rules||0;
 $("dd").textContent=`来源:${d.adblock_source} · DoT:${dn.dot_queries||0} · DoH:${dn.doh_queries||0} · UDP:${dn.udp_queries||0}(回落${dn.udp_fallbacks||0}) · 分流:${dn.split_dns_hits||0} · Hosts:${dn.hosts_hits||0} · 缓存:${dn.cache_entries||0}`;
-const tb=$("bb");tb.textContent="";const ls=d.recent_blocked||[];if(!ls.length)em(tb,5,"暂无记录");else for(const x of ls){const r=E("tr");for(const v of[tf(x.time),x.domain,x.qtype,x.client||"-",x.reason])r.append(E("td",v));tb.append(r)}
+const tb=$("bb");tb.textContent="";const ls=d.recent_blocked||[];if(!ls.length)em(tb,5,"暂无记录");else for(const x of ls){const r=E("tr");for(const v of[ft(x.time),x.domain,x.qtype,x.client||"-",x.reason])r.append(E("td",v));tb.append(r)}
 S.u=d.uu||{};$("uh").textContent=S.u.note||(S.u.supported?(S.u.enabled?"运行中":"已暂停"):"不支持");const ub=$("ub");ub.disabled=!S.u.supported;ub.textContent=S.u.enabled?"暂停释放内存":"恢复运行";ub.className=S.u.enabled?"d":"p";
 if(sy&&d.config){const c=d.config,sl=$("cp");if(!sl.options.length&&d.presets)for(const p of d.presets){const o=E("option",p.label);o.value=p.id;sl.append(o)}
 $("ch").checked=!!c.dns_hijack;$("c6").checked=!!c.ipv6_dns_guard;$("ca").checked=!!c.adblock_enabled;$("cf").checked=!!c.allow_udp_fallback;

@@ -40,6 +40,9 @@ class _FakeMirrorHandler(http.server.BaseHTTPRequestHandler):
         if "/packages?" in self.path:
             self._send_json(200, [{"id": 77, "version": "latest"}])
             return
+        if "/packages/77/package_files" in self.path:
+            self._send_json(200, [{"id": 901, "file_name": "manifest.json"}])
+            return
         if "/releases/v2.3.7" in self.path or "/releases/tags/v2.3.7" in self.path:
             self._send_json(404, {"message": "not found"})
             return
@@ -128,10 +131,183 @@ class MirrorSyncTests(unittest.TestCase):
             self.assertIn("/projects/zteplus%2Fzteplus/packages/generic/releases/latest/manifest.json", _FakeMirrorHandler.uploaded)
             self.assertIn("/cos-put/manifest.json", _FakeMirrorHandler.uploaded)
             self.assertEqual(_FakeMirrorHandler.verified, ["/cnb-verify/manifest.json"])
-            self.assertTrue(any(m == "DELETE" and "/packages/77" in p for m, p, _ in _FakeMirrorHandler.log_entries))
+            # New `latest` asset must be uploaded BEFORE deleting stale package_files.
+            put_idx = next(
+                i for i, (m, p, _) in enumerate(_FakeMirrorHandler.log_entries)
+                if m == "PUT" and "/releases/latest/manifest.json" in p
+            )
+            del_idx = next(
+                i for i, (m, p, _) in enumerate(_FakeMirrorHandler.log_entries)
+                if m == "DELETE" and "/packages/77/package_files/901" in p
+            )
+            self.assertLess(put_idx, del_idx)
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_cnb_rejects_untrusted_verify_url_origin(self) -> None:
+        class _BadVerifyHandler(_FakeMirrorHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                body = self._read_body()
+                self.log_entries.append(("POST", self.path, len(body)))
+                if self.path.endswith("/asset-upload-url"):
+                    base = f"http://127.0.0.1:{self.server.server_port}"
+                    self._send_json(
+                        201,
+                        {
+                            "upload_url": f"{base}/cos-put/x.bin",
+                            "verify_url": "https://evil.example/steal-token",
+                        },
+                    )
+                    return
+                if self.path.endswith("/-/releases"):
+                    self._send_json(201, {"id": "rel-99", "tag_name": "v2.3.8"})
+                    return
+                self._send_json(201, {"ok": True})
+
+        _BadVerifyHandler.log_entries = []
+        _BadVerifyHandler.uploaded = {}
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BadVerifyHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                asset_path = Path(tmp) / "x.bin"
+                asset_path.write_bytes(b"payload")
+                rel = {"tag_name": "v2.3.8", "name": "v2.3.8", "body": "", "prerelease": False}
+                with mock.patch.object(mirror_sync, "CNB_API", base):
+                    with self.assertRaisesRegex(RuntimeError, "untrusted origin"):
+                        mirror_sync.sync_release_cnb("zteplus", "zteplus", rel, [("x.bin", str(asset_path))], "cnb-secret", True)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_cross_origin_redirect_strips_authorization_header(self) -> None:
+        seen_auth: list[str | None] = []
+
+        class _TargetHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                seen_auth.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        target_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        target_port = target_srv.server_port
+
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/asset")
+                self.end_headers()
+
+        redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        t1 = threading.Thread(target=target_srv.serve_forever, daemon=True)
+        t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dst = Path(tmp) / "out.bin"
+                size, _ = mirror_sync.download_file(
+                    f"http://127.0.0.1:{redir_srv.server_port}/start",
+                    str(dst),
+                    headers={"Authorization": "Bearer secret-token"},
+                )
+                self.assertEqual(size, 2)
+                self.assertEqual(seen_auth, [None])
+        finally:
+            target_srv.shutdown()
+            target_srv.server_close()
+            redir_srv.shutdown()
+            redir_srv.server_close()
+
+    def test_resolve_branch_ref_detached_checkout_and_release_workflow_graph(self) -> None:
+        import re
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = Path(tmp) / "origin.git"
+            work = Path(tmp) / "work"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.name", "Test"], check=True)
+            (work / "f.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "add", "f.txt"], check=True)
+            subprocess.run(["git", "-C", str(work), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "tag", "v2.3.8"], check=True)
+            subprocess.run(["git", "-C", str(work), "remote", "add", "origin", str(origin)], check=True)
+            subprocess.run(["git", "-C", str(work), "push", "origin", "main", "--tags"], check=True, capture_output=True)
+            # Simulate tag-triggered detached checkout with only origin/main.
+            subprocess.run(["git", "-C", str(work), "checkout", "--detach", "v2.3.8"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "branch", "-D", "main"], check=True, capture_output=True)
+            self.assertEqual(mirror_sync.resolve_branch_ref(str(work), "main"), "refs/remotes/origin/main")
+
+        # Validate release.yml job dependency graph offline: every job listed in `needs:`
+        # must match a defined job ID under `jobs:`, and mirror-sync must not interpolate
+        # `${{ ... }}` directly inside its shell `run:` script.
+        release_yml = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
+        lines = release_yml.read_text(encoding="utf-8").splitlines()
+        in_jobs = False
+        cur_job = ""
+        defined_jobs: set[str] = set()
+        needs_map: dict[str, list[str]] = {}
+        for line in lines:
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+                continue
+            if in_jobs and re.match(r"^[A-Za-z0-9_-]+:", line):
+                in_jobs = False
+            if not in_jobs:
+                continue
+            m_job = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            if m_job:
+                cur_job = m_job.group(1)
+                defined_jobs.add(cur_job)
+                continue
+            m_needs = re.match(r"^    needs:\s*(.+?)\s*$", line)
+            if cur_job and m_needs:
+                raw_n = m_needs.group(1).strip()
+                if raw_n.startswith("[") and raw_n.endswith("]"):
+                    needs_map[cur_job] = [x.strip() for x in raw_n[1:-1].split(",") if x.strip()]
+                else:
+                    needs_map[cur_job] = [raw_n]
+        self.assertIn("publish-release", defined_jobs)
+        self.assertIn("mirror-sync", defined_jobs)
+        for job, deps in needs_map.items():
+            missing = [d for d in deps if d not in defined_jobs]
+            self.assertEqual(missing, [], f"release.yml job {job!r} depends on undefined job(s): {missing}")
+
+        mirror_section = release_yml.read_text(encoding="utf-8").split("\n  mirror-sync:\n", 1)[1]
+        run_part = mirror_section.split("run: |", 1)[1]
+        self.assertNotIn("${{", run_part, "mirror-sync run block must pass tag via env, not ${{ ... }}")
+
+    def test_replaying_older_tag_does_not_promote_latest(self) -> None:
+        recorded: list[bool] = []
+
+        def fake_fetch(_owner, _repo, tag, _tok):
+            if tag == "v2.3.6":
+                return {"tag_name": "v2.3.6", "name": "v2.3.6", "body": "", "prerelease": False, "assets": []}
+            return {"tag_name": "v2.3.8", "name": "v2.3.8", "body": "", "prerelease": False, "assets": []}
+
+        with (
+            mock.patch.dict(os.environ, {"GITLAB_MIRROR_TOKEN": "gl", "CNB_MIRROR_TOKEN": "cnb"}, clear=False),
+            mock.patch.object(mirror_sync, "fetch_github_release", side_effect=fake_fetch),
+            mock.patch.object(mirror_sync, "sync_release_gitlab", side_effect=lambda *a: recorded.append(a[5])),
+            mock.patch.object(mirror_sync, "sync_release_cnb", side_effect=lambda *a: recorded.append(a[5])),
+        ):
+            rc = mirror_sync.main(["--repo", "zteplus", "--skip-git", "--tag", "v2.3.6"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(recorded, [False, False])
 
     def test_sync_release_cnb_retries_transient_404_after_create(self) -> None:
         _FakeMirrorHandler.log_entries = []

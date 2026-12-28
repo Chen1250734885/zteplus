@@ -335,22 +335,28 @@ test('api tracks last 3 failures, strips query strings, skips /auth/state 401, a
       ok: false,
       status: String(url).includes('/auth/state') ? 401 : 500,
       headers: { get: () => null },
-      text: async () => JSON.stringify({ code: 'err_' + String(url).split('/').pop().split('?')[0], message: 'boom' }),
+      text: async () => JSON.stringify({ code: 'err_req', message: 'boom' }),
     })
     await assert.rejects(() => api('/auth/state'))
     assert.equal(getRecentApiFailures().length, 0, '/auth/state 401 must not pollute recent errors')
 
-    for (const p of ['/one?token=secret1', '/two', '/three', '/four?k=v']) {
+    for (const p of ['/one?token=secret1', '/two', '/devices/AA%3ABB%3ACC%3A11%3A22%3A33?x=1', '/four?k=v']) {
       await assert.rejects(() => api(p, 'POST'))
     }
     const list = getRecentApiFailures()
     assert.equal(list.length, 3)
     assert.deepEqual(
       list.map((x) => x.path),
-      ['/two', '/three', '/four'],
+      ['/two', '/devices/<mac>', '/four'],
     )
     assert.equal(JSON.stringify(list).includes('secret1'), false)
+    assert.equal(JSON.stringify(list).includes('AA%3ABB'), false)
     assert.equal(JSON.stringify(list).includes('k=v'), false)
+
+    const { redactDiagnosticText } = await diagModPromise
+    const red = redactDiagnosticText('PATCH /api/v1/devices/aa%3Abb%3Acc%3A11%3A22%3A33 failed')
+    assert.equal(red.includes('aa%3Abb'), false)
+    assert.ok(red.includes('<mac>'))
 
     setSession('')
     assert.equal(getRecentApiFailures().length, 0, 'logout must clear recent failures')

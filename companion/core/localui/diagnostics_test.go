@@ -405,6 +405,38 @@ func TestDiagnosticRelationalIPsProgressCollapseAndAutoTriage(t *testing.T) {
 	if !strings.Contains(pubSample, "<ssh-pubkey>") || !strings.Contains(pubSample, "<fingerprint>") {
 		t.Fatalf("expected <ssh-pubkey> and <fingerprint> placeholders, got: %q", pubSample)
 	}
+
+	hdrSample := sanitizeDiagnosticText("Authorization: Bearer tok_secret_12345; Cookie: sid=abc987; auth=qq1122 | Set-Cookie: session=xyz321 | listen=192.168.5.1:22,192.168.5.2:22,127.0.0.1:22")
+	for _, leak := range []string{"tok_secret_12345", "abc987", "qq1122", "xyz321", "192.168.5.1", "192.168.5.2", "127.0.0.1"} {
+		if strings.Contains(hdrSample, leak) {
+			t.Fatalf("sanitizeDiagnosticText leaked %q in %q", leak, hdrSample)
+		}
+	}
+	if !strings.Contains(hdrSample, "listen=<ip-1>:22,<ip-2>:22,<loopback>:22") {
+		t.Fatalf("adjacent comma-separated IPs lost distinct aliases: %q", hdrSample)
+	}
+	// A second sanitization pass (e.g. buildDiagnosticReport over stored summaries)
+	// must preserve distinct aliases identically without collapsing <ip-2> into <ip-1>.
+	rep2 := buildDiagnosticReport(diagnosticBuildInput{
+		ToolVersion: "2.3.8",
+		Platform:    "android",
+		LastOperation: &DiagnosticOperationSummary{
+			Action:       "ssh",
+			Outcome:      "error",
+			ErrorSummary: "target 192.168.1.50 vs listen=192.168.5.1:22,192.168.5.2:22,127.0.0.1:22",
+		},
+		LastFailure: &DiagnosticOperationSummary{
+			Action:       "ssh",
+			Outcome:      "error",
+			ErrorSummary: "still 192.168.5.2 vs 192.168.1.50",
+		},
+	})
+	if rep2.LastOperation == nil || !strings.Contains(rep2.LastOperation.ErrorSummary, "<ip-1> vs listen=<ip-2>:22,<ip-3>:22,<loopback>:22") {
+		t.Fatalf("unexpected LastOperation summary: %+v", rep2.LastOperation)
+	}
+	if rep2.LastFailure == nil || !strings.Contains(rep2.LastFailure.ErrorSummary, "still <ip-3> vs <ip-1>") {
+		t.Fatalf("expected consistent IP aliases across LastOperation and LastFailure: %+v", rep2.LastFailure)
+	}
 }
 
 func containsStr(list []string, target string) bool {
