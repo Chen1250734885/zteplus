@@ -1,8 +1,10 @@
 // ZTEPlus 一键工具 — local UI controller.
 //
-// Zero dependencies: no framework, no CDN, no inline eval. The session token is
-// kept only in an HttpOnly cookie set by the server, and the client never sees
-// it, so an XSS in a log line cannot exfiltrate the token.
+// Zero dependencies: no framework, no CDN, no inline eval. The server sets
+// port-scoped HttpOnly; SameSite=Strict session cookies, and the page also
+// retains the per-origin bootstrap token in closure memory / sessionStorage to
+// send X-ZTEPlus-Token so multi-window 127.0.0.1 launches or browsers blocking
+// loopback cookies never spuriously fail with HTTP 401.
 (function () {
   "use strict";
 
@@ -15,6 +17,94 @@
   var initialGateLoaded = false;
   var toastTimer = null;
   var mobDockDismissTimer = null;
+  var SESSION_TOKEN_KEY = "zteplus_session_token";
+  var sessionToken = "";
+
+  function readQueryToken(search) {
+    var s = String(search || "");
+    if (!s) { return ""; }
+    if (typeof URLSearchParams === "function") {
+      try {
+        return new URLSearchParams(s).get("token") || "";
+      } catch (e) { /* fall through */ }
+    }
+    var m = s.match(/(?:^\?|&)token=([^&]+)/);
+    if (!m) { return ""; }
+    try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (e) { return m[1]; }
+  }
+
+  function loadStoredSessionToken() {
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        return window.sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+      }
+    } catch (e) { /* storage blocked */ }
+    return "";
+  }
+
+  function saveStoredSessionToken(tok) {
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        if (tok) { window.sessionStorage.setItem(SESSION_TOKEN_KEY, tok); }
+        else { window.sessionStorage.removeItem(SESSION_TOKEN_KEY); }
+      }
+    } catch (e) { /* storage blocked */ }
+  }
+
+  function apiFetch(path, opts) {
+    var reqOpts = opts ? Object.assign({}, opts) : {};
+    reqOpts.credentials = "same-origin";
+    if (sessionToken) {
+      var headers = Object.assign({}, reqOpts.headers || {});
+      headers["X-ZTEPlus-Token"] = sessionToken;
+      reqOpts.headers = headers;
+    }
+    return fetch(path, reqOpts);
+  }
+
+  function parseFilenameFromDisposition(headerValue, fallbackName) {
+    var cd = String(headerValue || "");
+    var m = cd.match(/filename\*=UTF-8''([^;\s]+)/i);
+    if (m && m[1]) {
+      try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+    m = cd.match(/filename="([^"]+)"/i) || cd.match(/filename=([^;\s]+)/i);
+    if (m && m[1]) { return m[1].trim(); }
+    return fallbackName || "zteplus-download.bin";
+  }
+
+  function downloadAuthenticatedLink(href, fallbackName) {
+    return apiFetch(href)
+      .then(function (resp) {
+        if (!resp.ok) {
+          return parseResponseJSON(resp).then(function (res) {
+            throw new Error((res && res.error) || ("HTTP " + resp.status));
+          });
+        }
+        var disp = resp.headers && typeof resp.headers.get === "function" ? resp.headers.get("Content-Disposition") : "";
+        var name = parseFilenameFromDisposition(disp, fallbackName);
+        return resp.blob().then(function (blob) { return { blob: blob, name: name }; });
+      })
+      .then(function (item) {
+        if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+          throw new Error("浏览器不支持本地 Blob 下载");
+        }
+        var objURL = URL.createObjectURL(item.blob);
+        var a = document.createElement("a");
+        a.href = objURL;
+        a.download = item.name;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        if (a.parentNode) { a.parentNode.removeChild(a); }
+        setTimeout(function () { URL.revokeObjectURL(objURL); }, 60000);
+      })
+      .catch(function (err) {
+        var msg = (err && err.message) || "下载失败";
+        appendLog("错误: " + msg);
+        showToast("下载失败：" + msg, "warn");
+      });
+  }
 
   var state = {
     busy: false,
@@ -60,6 +150,7 @@
       download_supported: true,
     },
     pendingUpload: null,
+    cookieAuthOK: true,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -460,7 +551,8 @@
   }
 
   function copyDiagnosticsQuick(extraErr, extraCode) {
-    return fetch("/api/diagnostics", { credentials: "same-origin" })
+    var fetcher = typeof apiFetch === "function" ? apiFetch : fetch;
+    return fetcher("/api/diagnostics", { credentials: "same-origin" })
       .then(function (resp) { return parseResponseJSON(resp); })
       .then(function (res) {
         if (res && res.ok && res.data && res.data.markdown) {
@@ -558,7 +650,11 @@
 
   function connectEvents() {
     if (state.es) { state.es.close(); }
-    var es = new EventSource("/api/events");
+    var url = "/api/events";
+    if (!state.cookieAuthOK && sessionToken) {
+      url += "?token=" + encodeURIComponent(sessionToken);
+    }
+    var es = new EventSource(url);
     es.onmessage = function (msg) {
       try { onEvent(JSON.parse(msg.data)); } catch (e) { /* ignore malformed frame */ }
     };
@@ -567,10 +663,14 @@
   }
 
   function post(path, body) {
+    var reqHeaders = { "Content-Type": "application/json" };
+    if (typeof sessionToken === "string" && sessionToken) {
+      reqHeaders["X-ZTEPlus-Token"] = sessionToken;
+    }
     return fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: reqHeaders,
       body: JSON.stringify(body || {}),
     }).then(function (resp) {
       return resp.json().catch(function () {
@@ -734,7 +834,7 @@
   }
 
   function loadCapabilities() {
-    return fetch("/api/capabilities", { credentials: "same-origin" })
+    return apiFetch("/api/capabilities")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res || !res.ok) { return; }
@@ -2323,7 +2423,7 @@
   function discoverLocal(autoFill) {
     var wd = (($("gateWorkDir") && $("gateWorkDir").value) || "").trim();
     var q = wd ? ("?work_dir=" + encodeURIComponent(wd)) : "";
-    return fetch("/api/discover" + q, { credentials: "same-origin" })
+    return apiFetch("/api/discover" + q)
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res.ok || !res.data) { return; }
@@ -2430,9 +2530,8 @@
     }
     appendLog("正在导入文件：" + file.name + "…");
     showToast("正在导入文件：" + file.name + "…", "info");
-    fetch("/api/upload", {
+    apiFetch("/api/upload", {
       method: "POST",
-      credentials: "same-origin",
       body: fd,
     })
       .then(parseResponseJSON)
@@ -3724,9 +3823,8 @@
       true
     ).then(function (confirmed) {
       if (!confirmed) { return; }
-      return fetch("/api/backups?path=" + encodeURIComponent(item.rel_path), {
+      return apiFetch("/api/backups?path=" + encodeURIComponent(item.rel_path), {
         method: "DELETE",
-        credentials: "same-origin",
       })
         .then(parseResponseJSON)
         .then(function (res) {
@@ -3875,7 +3973,7 @@
   }
 
   function refreshBackups() {
-    return fetch("/api/backups", { credentials: "same-origin" })
+    return apiFetch("/api/backups")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res || !res.ok) { return; }
@@ -3892,7 +3990,7 @@
   }
 
   function refreshFiles() {
-    return fetch("/api/artifacts", { credentials: "same-origin" })
+    return apiFetch("/api/artifacts")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res.ok) { return; }
@@ -3975,7 +4073,7 @@
   }
 
   function loadInitialProfile() {
-    return fetch("/api/profile", { credentials: "same-origin" })
+    return apiFetch("/api/profile")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res.ok || !res.data) { return null; }
@@ -4410,7 +4508,7 @@
       chkBtn.disabled = true;
       chkBtn.textContent = "检查中…";
     }
-    return fetch("/api/updates/check", { credentials: "same-origin" })
+    return apiFetch("/api/updates/check")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (res && res.ok && res.data) {
@@ -4469,7 +4567,7 @@
     loading.className = "muted";
     loading.textContent = "正在通过 SSH 读取路由器已授权公钥…";
     list.appendChild(loading);
-    fetch("/api/ssh/keys", { credentials: "same-origin" })
+    apiFetch("/api/ssh/keys")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         list.textContent = "";
@@ -4563,7 +4661,7 @@
     state.diagMarkdown = "";
     pre.textContent = "正在生成脱敏排障报告…";
     dlg.showModal();
-    fetch("/api/diagnostics", { credentials: "same-origin" })
+    apiFetch("/api/diagnostics")
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (!res || !res.ok || !res.data) {
@@ -4589,9 +4687,8 @@
     var fd = new FormData();
     fd.append("file", file, file.name);
     appendLog("正在导入迁移包：" + file.name + "…");
-    fetch("/api/migration/import", {
+    apiFetch("/api/migration/import", {
       method: "POST",
-      credentials: "same-origin",
       body: fd,
     })
       .then(parseResponseJSON)
@@ -4623,7 +4720,7 @@
 
   function pollRecoveredRunning() {
     if (!state.recoveredBusy) { return; }
-    fetch("/api/status", { credentials: "same-origin" })
+    apiFetch("/api/status")
       .then(function (resp) {
         if (!resp.ok) { throw new Error("状态请求失败"); }
         return resp.json();
@@ -4677,7 +4774,16 @@
         mq.addEventListener("change", syncVaultPlacement);
       }
     }
-    var hadURLToken = window.location.search.indexOf("token=") !== -1;
+    var urlToken = readQueryToken(window.location.search);
+    var hadURLToken = !!urlToken;
+    var tokenFromStorage = false;
+    if (urlToken) {
+      sessionToken = urlToken;
+      saveStoredSessionToken(urlToken);
+    } else {
+      sessionToken = loadStoredSessionToken();
+      tokenFromStorage = !!sessionToken;
+    }
     state.hadURLToken = hadURLToken;
     syncEnvStamps();
     if (hadURLToken && window.history && window.history.replaceState) {
@@ -4685,17 +4791,31 @@
     }
     var serverRunning = false;
     var sessionAuthError = "";
-    var statusReq = fetch("/api/status", { credentials: "same-origin" })
+    var statusReq = apiFetch("/api/status")
+      .then(function (resp) {
+        if (resp.status === 401 && tokenFromStorage) {
+          // Stale sessionStorage token from an earlier process on the same
+          // fixed --listen port: discard it and retry once with the cookie.
+          sessionToken = "";
+          tokenFromStorage = false;
+          saveStoredSessionToken("");
+          return apiFetch("/api/status");
+        }
+        return resp;
+      })
       .then(function (resp) {
         if (resp.status === 401) {
           sessionAuthError = hadURLToken
-            ? "浏览器拦截了本机 127.0.0.1 的会话 Cookie，工具箱无法通信：请在浏览器设置中允许本地 Cookie、关闭拦截扩展，或换用其他浏览器后重新双击打开工具箱。"
+            ? "本机工具箱会话令牌校验未通过：请关闭所有工具箱窗口与残留进程后，重新双击打开 ZTEPlus 工具箱。"
             : "当前工具箱页面会话已失效（常见于浏览器恢复了旧标签页或直接打开了不含令牌的地址）：请关闭所有工具箱标签页与残留进程后，重新双击打开 ZTEPlus 工具箱。";
           return { ok: false, code: "session_unauthorized", error: sessionAuthError };
         }
         return resp.json();
       })
       .then(function (res) {
+        if (res.ok && typeof res.cookie_auth === "boolean") {
+          state.cookieAuthOK = res.cookie_auth;
+        }
         if (res.ok && res.version && $("version")) {
           $("version").textContent = formatHeaderVersion(res.version);
           $("version").title = "v" + String(res.version).replace(/^v/i, "");
@@ -4728,13 +4848,27 @@
       migrationInput.addEventListener("change", handleMigrationImportSelection);
     }
 
-    Promise.all([loadCapabilities(), statusReq])
+    document.addEventListener("click", function (ev) {
+      if (state.cookieAuthOK || !sessionToken) { return; }
+      var target = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+      if (!target) { return; }
+      var href = target.getAttribute("href") || "";
+      if (href.indexOf("/api/backups/download") !== 0 &&
+          href.indexOf("/api/migration/export") !== 0 &&
+          href.indexOf("/api/diagnostics") !== 0) {
+        return;
+      }
+      ev.preventDefault();
+      downloadAuthenticatedLink(href, target.getAttribute("download") || "");
+    });
+
+    statusReq
       .then(function () {
         if (sessionAuthError) {
           showGate(sessionAuthError, null, "session_unauthorized");
           return null;
         }
-        return loadInitialProfile();
+        return loadCapabilities().then(function () { return loadInitialProfile(); });
       })
       .then(function (p) {
         if (sessionAuthError) { return null; }

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -87,20 +88,25 @@ func TestTokenBootstrapSetsCookie(t *testing.T) {
 		t.Fatalf("GET /?token = %d", rec.Code)
 	}
 	cookies := rec.Result().Cookies()
-	found := false
+	foundLegacy := false
+	foundPort := false
 	for _, c := range cookies {
-		if c.Name == tokenCookie {
-			found = true
+		if c.Name == tokenCookie || c.Name == tokenCookie+"_12345" {
+			if c.Name == tokenCookie {
+				foundLegacy = true
+			} else {
+				foundPort = true
+			}
 			if !c.HttpOnly {
-				t.Fatal("the session cookie is not HttpOnly")
+				t.Fatalf("cookie %s is not HttpOnly", c.Name)
 			}
 			if c.SameSite != http.SameSiteStrictMode {
-				t.Fatal("the session cookie is not SameSite=Strict")
+				t.Fatalf("cookie %s is not SameSite=Strict", c.Name)
 			}
 		}
 	}
-	if !found {
-		t.Fatalf("no session cookie was set: %v", cookies)
+	if !foundLegacy || !foundPort {
+		t.Fatalf("expected both %s and %s_12345 cookies, got %v", tokenCookie, tokenCookie, cookies)
 	}
 }
 
@@ -1736,5 +1742,367 @@ func TestStockTuningEndpointsChunkedDecodeAndroidGateAndUIWiring(t *testing.T) {
 	}
 	if got := srv.config().ProfileID; got != "" {
 		t.Fatalf("active unpinned ProfileID after host change = %q, want empty", got)
+	}
+}
+
+func TestMultiInstancePortScopedCookiesIsolateLoopbackSessions(t *testing.T) {
+	srvA := newServer("token-instance-a-0123456789")
+	srvA.deps = offlineDeps()
+	hA := srvA.routes()
+
+	srvB := newServer("token-instance-b-fedcba9876")
+	srvB.deps = offlineDeps()
+	hB := srvB.routes()
+
+	// Simulate a single browser cookie jar scoped by host (127.0.0.1), NOT port
+	// (RFC 6265): opening instance B overwrites legacy zteplus_session, while
+	// zteplus_session_50001 and zteplus_session_50002 remain isolated.
+	jar := map[string]*http.Cookie{}
+	bootstrap := func(h http.Handler, host, tok string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/?token="+tok, nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bootstrap %s = %d", host, rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			jar[c.Name] = c
+		}
+	}
+
+	bootstrap(hA, "127.0.0.1:50001", srvA.token)
+	bootstrap(hB, "127.0.0.1:50002", srvB.token)
+
+	// Confirm the legacy cookie was clobbered by instance B (the real-world trigger).
+	if jar[tokenCookie] == nil || jar[tokenCookie].Value != srvB.token {
+		t.Fatalf("legacy cookie = %+v, want overwritten by instance B", jar[tokenCookie])
+	}
+
+	// Both instance A and instance B must remain authenticated via their port-scoped cookies
+	// and report cookie_auth=true on /api/status.
+	for _, tc := range []struct {
+		name string
+		h    http.Handler
+		host string
+	}{
+		{"instance A after B clobbered legacy cookie", hA, "127.0.0.1:50001"},
+		{"instance B", hB, "127.0.0.1:50002"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		req.Host = tc.host
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		tc.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/status = %d (%s), want 200", tc.name, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			OK         bool `json:"ok"`
+			CookieAuth bool `json:"cookie_auth"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: decode JSON: %v", tc.name, err)
+		}
+		if !body.OK || !body.CookieAuth {
+			t.Fatalf("%s: status = %+v, want ok=true cookie_auth=true", tc.name, body)
+		}
+	}
+
+	// Header-only auth (cookie blocked by browser) must succeed and report cookie_auth=false.
+	reqNoCookie := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	reqNoCookie.Host = "127.0.0.1:50001"
+	reqNoCookie.Header.Set("X-ZTEPlus-Token", srvA.token)
+	recNoCookie := httptest.NewRecorder()
+	hA.ServeHTTP(recNoCookie, reqNoCookie)
+	if recNoCookie.Code != http.StatusOK {
+		t.Fatalf("header-only /api/status = %d (%s), want 200", recNoCookie.Code, recNoCookie.Body.String())
+	}
+	var noCookieBody struct {
+		OK         bool `json:"ok"`
+		CookieAuth bool `json:"cookie_auth"`
+	}
+	if err := json.Unmarshal(recNoCookie.Body.Bytes(), &noCookieBody); err != nil {
+		t.Fatalf("decode header-only JSON: %v", err)
+	}
+	if !noCookieBody.OK || noCookieBody.CookieAuth {
+		t.Fatalf("header-only status = %+v, want ok=true cookie_auth=false", noCookieBody)
+	}
+
+	// Unrelated third instance on a different port must still reject cookies from A and B.
+	srvC := newServer("token-instance-c-1122334455")
+	srvC.deps = offlineDeps()
+	reqC := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	reqC.Host = "127.0.0.1:50003"
+	for _, c := range jar {
+		reqC.AddCookie(c)
+	}
+	recC := httptest.NewRecorder()
+	srvC.routes().ServeHTTP(recC, reqC)
+	if recC.Code != http.StatusUnauthorized {
+		t.Fatalf("instance C with A/B cookies = %d, want 401", recC.Code)
+	}
+
+	// portCookieName validation edge cases.
+	for host, want := range map[string]string{
+		"127.0.0.1:50001": "zteplus_session_50001",
+		"[::1]:8080":      "zteplus_session_8080",
+		"localhost:65535": "zteplus_session_65535",
+		"127.0.0.1":       "",
+		"127.0.0.1:0":     "",
+		"127.0.0.1:080":   "",
+		"127.0.0.1:65536": "",
+		"127.0.0.1:abc":   "",
+	} {
+		if got := portCookieName(host); got != want {
+			t.Errorf("portCookieName(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestAppJSSessionTokenFallbackWhenCookiesBlockedOrReloaded(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script := `
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const js = fs.readFileSync("ui/app.js", "utf8");
+
+function makeHarness({ search, storedToken, cookieAuth, serverToken, acceptCookie }) {
+  const storage = new Map();
+  if (storedToken) storage.set("zteplus_session_token", storedToken);
+  const fetchCalls = [];
+  const esURLs = [];
+  const replacedURLs = [];
+  const createdAnchors = [];
+  const revokedURLs = [];
+  const docListeners = {};
+  const nodes = Object.create(null);
+
+  function makeEl(id, tag) {
+    return {
+      id: id || "",
+      tagName: (tag || "DIV").toUpperCase(),
+      value: "",
+      textContent: "",
+      title: "",
+      href: "",
+      download: "",
+      checked: false,
+      hidden: false,
+      disabled: false,
+      style: {},
+      dataset: {},
+      placeholder: "",
+      className: "",
+      children: [],
+      parentNode: null,
+      listeners: {},
+      classList: { toggle(){}, add(){}, remove(){}, contains(){ return false; } },
+      addEventListener(ev, fn){ (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+      setAttribute(k, v){ this[k] = v; },
+      removeAttribute(k){ delete this[k]; },
+      getAttribute(k){ return this[k] || ""; },
+      appendChild(c){ c.parentNode = this; this.children.push(c); return c; },
+      removeChild(c){ c.parentNode = null; },
+      focus(){},
+      click(){ this.clicked = true; },
+      showModal(){},
+      close(){},
+      querySelector(){ return null; },
+      querySelectorAll(){ return []; },
+      closest(){ return null; },
+    };
+  }
+  function getEl(id) {
+    if (!nodes[id]) nodes[id] = makeEl(id, "div");
+    return nodes[id];
+  }
+
+  const sandbox = {
+    console,
+    URLSearchParams,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Date,
+    Math,
+    RegExp,
+    Error,
+    Promise,
+    JSON,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout(fn) { return 1; },
+    clearTimeout() {},
+    URL: {
+      createObjectURL(blob) { return "blob:http://127.0.0.1:50001/test-blob"; },
+      revokeObjectURL(u) { revokedURLs.push(u); },
+    },
+    EventSource: function MockES(url) {
+      esURLs.push(url);
+      this.close = () => {};
+    },
+    fetch: async function mockFetch(path, opts) {
+      const headers = (opts && opts.headers) || {};
+      const hdrTok = headers["X-ZTEPlus-Token"] || "";
+      fetchCalls.push({ path, method: (opts && opts.method) || "GET", token: hdrTok });
+      let authed = false;
+      if (hdrTok) {
+        authed = hdrTok === serverToken;
+      } else {
+        authed = !!acceptCookie;
+      }
+      if (!authed) {
+        return {
+          ok: false,
+          status: 401,
+          headers: { get: () => "" },
+          json: async () => ({ ok: false, code: "session_unauthorized", error: "unauth" }),
+        };
+      }
+      if (path === "/api/status") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ ok: true, version: "2.3.7", running: false, cookie_auth: !!cookieAuth, profiles: [] }),
+        };
+      }
+      if (path.startsWith("/api/backups/download")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k) => k.toLowerCase() === "content-disposition" ? 'attachment; filename="stock-config.bin"' : "" },
+          blob: async () => ({ size: 12 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => ({ ok: true, data: {} }),
+      };
+    },
+    document: {
+      body: makeEl("body", "body"),
+      getElementById: getEl,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement(tag) {
+        const el = makeEl("", tag);
+        if (tag === "a") createdAnchors.push(el);
+        return el;
+      },
+      addEventListener(ev, fn) {
+        (docListeners[ev] = docListeners[ev] || []).push(fn);
+      },
+    },
+    location: { protocol: "http:", host: "127.0.0.1:50001", pathname: "/", search: search || "" },
+    window: null,
+  };
+  sandbox.window = {
+    location: sandbox.location,
+    history: {
+      replaceState(_s, _t, u) {
+        replacedURLs.push(u);
+        sandbox.location.search = "";
+      },
+    },
+    sessionStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)); },
+      removeItem: (k) => { storage.delete(k); },
+    },
+    addEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener(){} }),
+  };
+
+  vm.runInNewContext(js, sandbox);
+  assert.ok(docListeners.DOMContentLoaded && docListeners.DOMContentLoaded.length > 0);
+  docListeners.DOMContentLoaded.forEach((fn) => fn());
+
+  return { storage, fetchCalls, esURLs, replacedURLs, createdAnchors, docListeners, nodes };
+}
+
+async function flush() {
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+}
+
+(async () => {
+  // Case 1: Cookies blocked (cookieAuth=false, acceptCookie=false), URL has ?token=tok-a.
+  const c1 = makeHarness({ search: "?token=tok-a", storedToken: "", cookieAuth: false, serverToken: "tok-a", acceptCookie: false });
+  await flush();
+  assert.deepEqual(c1.replacedURLs, ["/"], "must still strip ?token= from address bar");
+  assert.equal(c1.storage.get("zteplus_session_token"), "tok-a", "must save token in per-origin sessionStorage");
+  assert.ok(c1.fetchCalls.some((x) => x.path === "/api/status" && x.token === "tok-a"), "status must send X-ZTEPlus-Token");
+  assert.ok(c1.fetchCalls.some((x) => x.path === "/api/capabilities" && x.token === "tok-a"), "capabilities must send X-ZTEPlus-Token");
+  assert.ok(c1.fetchCalls.some((x) => x.path === "/api/profile" && x.token === "tok-a"), "profile must send X-ZTEPlus-Token");
+  assert.deepEqual(c1.esURLs, ["/api/events?token=tok-a"], "EventSource must fall back to ?token= when cookie_auth=false");
+
+  // Clicking a backup download link when cookies are blocked must use authenticated fetch + Blob download.
+  let prevented = false;
+  const fakeLink = { getAttribute: (k) => k === "href" ? "/api/backups/download?path=demo" : "" };
+  const fakeEvent = { target: { closest: () => fakeLink }, preventDefault() { prevented = true; } };
+  c1.docListeners.click.forEach((fn) => fn(fakeEvent));
+  await flush();
+  assert.equal(prevented, true, "cookie-less download click must be intercepted");
+  assert.ok(c1.fetchCalls.some((x) => x.path === "/api/backups/download?path=demo" && x.token === "tok-a"), "download must send X-ZTEPlus-Token");
+  assert.equal(c1.createdAnchors.length, 1);
+  assert.equal(c1.createdAnchors[0].download, "stock-config.bin");
+  assert.equal(c1.createdAnchors[0].clicked, true);
+
+  // Clicking "连接路由器" (POST /api/connect) when cookies are blocked must also send X-ZTEPlus-Token.
+  c1.nodes["gateHost"].value = "192.168.5.1";
+  c1.nodes["gatePassword"].value = "synthetic-pw";
+  (c1.nodes["connect-form"].listeners.submit || []).forEach((fn) => fn({ preventDefault() {} }));
+  await flush();
+  assert.ok(c1.fetchCalls.some((x) => x.path === "/api/connect" && x.method === "POST" && x.token === "tok-a"), "POST /api/connect must send X-ZTEPlus-Token");
+
+  // Case 2: Normal cookies working (cookieAuth=true): EventSource stays clean and download link is not intercepted.
+  const c2 = makeHarness({ search: "?token=tok-b", storedToken: "", cookieAuth: true, serverToken: "tok-b", acceptCookie: true });
+  await flush();
+  assert.deepEqual(c2.esURLs, ["/api/events"], "EventSource must stay query-free when cookie_auth=true");
+  let c2Prevented = false;
+  c2.docListeners.click.forEach((fn) => fn({ target: { closest: () => fakeLink }, preventDefault() { c2Prevented = true; } }));
+  assert.equal(c2Prevented, false, "native download link must remain untouched when cookie_auth=true");
+
+  // Case 3: Reload (F5) without ?token=, cookies blocked, token recovered from sessionStorage.
+  const c3 = makeHarness({ search: "", storedToken: "tok-c", cookieAuth: false, serverToken: "tok-c", acceptCookie: false });
+  await flush();
+  assert.ok(c3.fetchCalls.some((x) => x.path === "/api/status" && x.token === "tok-c"), "reload must reuse sessionStorage token");
+  assert.deepEqual(c3.esURLs, ["/api/events?token=tok-c"]);
+
+  // Case 4: Fixed --listen port restarted with new server token + valid cookie, while old tab still has stale sessionStorage token.
+  const c4 = makeHarness({ search: "", storedToken: "stale-old-tok", cookieAuth: true, serverToken: "fresh-new-tok", acceptCookie: true });
+  await flush();
+  const statusCalls = c4.fetchCalls.filter((x) => x.path === "/api/status");
+  assert.equal(statusCalls.length, 2, "must retry /api/status once after clearing stale sessionStorage token");
+  assert.equal(statusCalls[0].token, "stale-old-tok");
+  assert.equal(statusCalls[1].token, "");
+  assert.equal(c4.storage.has("zteplus_session_token"), false, "stale token must be removed from sessionStorage");
+  assert.deepEqual(c4.esURLs, ["/api/events"]);
+
+  // Case 5: No token anywhere and no cookie -> stays rejected and shows session_unauthorized gate error.
+  const c5 = makeHarness({ search: "", storedToken: "", cookieAuth: false, serverToken: "tok-e", acceptCookie: false });
+  await flush();
+  assert.equal(c5.esURLs.length, 0, "must not open EventSource on 401");
+  assert.ok(c5.nodes["gate-error"].textContent.includes("会话已失效"), "must surface Chinese session error");
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("app.js session token fallback test failed: %v\n%s", err, string(out))
 	}
 }

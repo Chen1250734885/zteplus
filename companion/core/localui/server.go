@@ -749,6 +749,15 @@ func (s *server) security(next http.Handler) http.Handler {
 					HttpOnly: true,
 					SameSite: http.SameSiteStrictMode,
 				})
+				if portCookie := portCookieName(r.Host); portCookie != "" {
+					http.SetCookie(w, &http.Cookie{
+						Name:     portCookie,
+						Value:    s.token,
+						Path:     "/",
+						HttpOnly: true,
+						SameSite: http.SameSiteStrictMode,
+					})
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -785,8 +794,44 @@ func (s *server) validToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
 }
 
+// portCookieName derives a port-scoped session cookie name (e.g.
+// "zteplus_session_54321") so concurrent ZTEPlus-Tool instances on different
+// 127.0.0.1 ports do not overwrite each other's session cookie (RFC 6265
+// scopes cookies by host, not port).
+func portCookieName(hostport string) string {
+	_, port, err := net.SplitHostPort(strings.TrimSpace(hostport))
+	if err != nil || port == "" || len(port) > 5 || port[0] == '0' {
+		return ""
+	}
+	n := 0
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return ""
+		}
+		n = n*10 + int(port[i]-'0')
+	}
+	if n < 1 || n > 65535 {
+		return ""
+	}
+	return tokenCookie + "_" + port
+}
+
+func (s *server) cookieAuthorized(r *http.Request) bool {
+	if name := portCookieName(r.Host); name != "" {
+		if c, err := r.Cookie(name); err == nil && c.Value != "" {
+			if s.validToken(c.Value) {
+				return true
+			}
+		}
+	}
+	if c, err := r.Cookie(tokenCookie); err == nil && c.Value != "" {
+		return s.validToken(c.Value)
+	}
+	return false
+}
+
 // authorized accepts X-ZTEPlus-Token, Authorization: Bearer <token>,
-// ?token=<token>, or the HttpOnly session cookie.
+// ?token=<token>, or the HttpOnly session cookie (port-scoped or legacy).
 func (s *server) authorized(r *http.Request) bool {
 	if h := r.Header.Get("X-ZTEPlus-Token"); h != "" {
 		return s.validToken(h)
@@ -801,10 +846,7 @@ func (s *server) authorized(r *http.Request) bool {
 	if q := r.URL.Query().Get("token"); q != "" {
 		return s.validToken(q)
 	}
-	if c, err := r.Cookie(tokenCookie); err == nil && c.Value != "" {
-		return s.validToken(c.Value)
-	}
-	return false
+	return s.cookieAuthorized(r)
 }
 
 func isLoopbackHost(hostport string) bool {
@@ -1017,6 +1059,7 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"mirror_defaults": workflow.DefaultGitHubMirrorPrefixes,
 		"running":         s.isRunning(),
 		"about":           s.aboutInfo(),
+		"cookie_auth":     s.cookieAuthorized(r),
 	})
 }
 
