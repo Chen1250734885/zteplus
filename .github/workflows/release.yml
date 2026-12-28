@@ -444,7 +444,7 @@ jobs:
           if-no-files-found: error
 
   build-ios:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     needs: [prepare]
     outputs:
       ipa_name: ${{ steps.ios.outputs.ipa_name }}

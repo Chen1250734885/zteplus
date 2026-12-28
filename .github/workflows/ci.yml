@@ -139,7 +139,7 @@ jobs:
           if grep -qE '^(companion/android/|companion/core/|companion/go\.(mod|sum)$|companion/scripts/build-android\.sh$)' <<< "$CHANGED"; then
             companion_android=true
           fi
-          if grep -qE '^(companion/ios/|companion/cmd/zteplus-ios-core/|companion/core/|companion/go\.(mod|sum)$|companion/scripts/build-ios\.sh$)' <<< "$CHANGED"; then
+          if grep -qE '^(companion/ios/|companion/cmd/zteplus-ios-core/|companion/core/mobile/|companion/go\.(mod|sum)$|companion/scripts/build-ios\.sh$)' <<< "$CHANGED"; then
             companion_ios=true
           fi
           if grep -qE '^(tools/|companion/core/ztecfg/profile\.go$|src/zteplus/(cmd/rpkg/|internal/rpkg)|docs/devices/profiles-contract\.json$)' <<< "$CHANGED"; then
@@ -692,7 +692,7 @@ jobs:
   companion-ios:
     needs: [changes]
     if: ${{ needs.changes.outputs.companion_ios == 'true' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
