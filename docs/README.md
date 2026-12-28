@@ -67,7 +67,6 @@ docs/
 │   ├── PLUGIN-RISK-AND-UI.md          # 权限与文件预览、页面声明、脚本授权与隔离
 │   ├── RPKG-V1.md                     # RPKG v1/v1.1 插件包、USB 托管、共享运行时与开发工具契约
 │   ├── MULTICALL-PLUGIN-BOX-POC.md    # Multi-call 共享运行时 zteplus-box 体积/内存实测与演进方案
-│   ├── KMOD-EXPERIMENT-RESEARCH.md    # 外挂内核模块（.ko）纯内存可逆实验：离线 ABI 调研与护栏设计
 │   └── CONSOLE-AND-TIMELINE.md        # 通用控制台、只追加时间线与 AI 运维设计
 │
 ├── versions/                          # 各公开发行版本说明与验证记录

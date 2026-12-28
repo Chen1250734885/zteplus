@@ -6,7 +6,7 @@
 
 **原厂固件，无损增强。**
 
-面向中兴原厂路由器的 **独立五端开 SSH 工具箱** 与 **免刷机增强面板**——按需二选一：不装面板也能用工具箱安全冷备、固化持久 SSH；装上面板则可**全程一部手机搞定**热加载插件应用、加密 DNS 与原生 AI（MCP）运维，保留原厂 Wi-Fi 7 与硬件加速，随时一键还原。
+面向中兴原厂路由器的 **独立开 SSH 工具箱** 与 **免刷机增强面板**——按需二选一：不装面板也能用工具箱安全冷备、固化持久 SSH；装上面板则可**全程一部手机搞定**热加载插件应用、加密 DNS 与原生 AI（MCP）运维，保留原厂 Wi-Fi 7 与硬件加速，随时一键还原。
 
 <sub>独立开 SSH 工具箱 · 手机直装应用 · 零遥测离线可用 · 热加载插件 · 原生 AI (MCP)</sub>
 
@@ -48,11 +48,11 @@
 
 ## 核心特点
 
-- **🧰 独立五端开 SSH 工具箱（`ZTEPlus-Tool`）**：完全独立于面板，不装控制台也能单独使用；支持 Windows / macOS / Linux / Android / iOS，连上 Wi-Fi 即可自动识别机型、强制完成原厂 `config.bin` 字节级往返冷备、固化持久公钥 SSH 并自动关闭明文 Telnet 与静默升级，随时一键还原原厂。
-- **📱 一部手机搞定，装应用更省心**：无需电脑、无需网线，Android APK 或 iPhone（iOS 16+ 未签名 IPA）连上路由器 Wi-Fi 即可完成冷备、开 SSH 与装面板；手机浏览器直接管理路由，在插件市场一键验签安装各种实用应用。
+- **🧰 独立开 SSH 工具箱（`ZTEPlus-Tool`）**：完全独立于面板，不装控制台也能单独使用；手机与电脑通用，连上 Wi-Fi 即可自动识别机型、强制完成原厂 `config.bin` 字节级往返冷备、固化持久公钥 SSH 并自动关闭明文 Telnet 与静默升级，随时一键还原原厂。
+- **📱 一部手机搞定，装应用更省心**：无需电脑、无需网线，用手机（Android / iOS）连上路由器 Wi-Fi 即可完成冷备、开 SSH 与装面板；手机浏览器直接管理路由，在插件市场一键验签安装各种实用应用。
 - **⚡ 零刷机、多核调度且保留硬件加速**：不动原厂系统分区，原厂 Wi-Fi 7、FFE 硬件转发与官方后台原样保留；自动解除原厂启动器 CPU0 单核限制，缓存与日志全走内存，异常自动恢复直连。
 - **🔒 纯局域网、零遥测、无中心服务器**：无需注册登录、无数据上报与外链脚本，断外网也能正常打开管理面板，并**支持本地包离线升级与离线导入插件**；路由器核心纯 Go 标准库零第三方依赖，源码公开可审计。
-- **🧩 热加载插件生态 & USB 扩展**：应用安装、配置、换图标、启停与卸载全部免重启；搭配官方公共底座（`zteplus-box` / `zteplus-runtime`）后，多数官方轻量包仅 **`9–30 KiB`**（Tailscale slim 含精简核心约 **`3.65 MiB`**），并支持外接 USB 扩展存储与双向迁移。
+- **🧩 热加载插件生态 & USB 扩展**：应用安装、配置、换图标、启停与卸载全部免重启；搭配官方公共底座 `zteplus-box` 后，多数官方轻量包仅 **`9–30 KiB`**（Tailscale slim 含精简核心约 **`3.65 MiB`**），并支持外接 USB 扩展存储与双向迁移。
 - **🛡️ 开箱即用的家庭网络工具**：内置加密 DNS（DoT/DoH）、本地通用域名过滤、按设备限速、游戏主机直连、远程唤醒与 IPv6 放行。
 
 ---
@@ -71,7 +71,7 @@
 
 全程约 **3～5 分钟**，保留原有宽带拨号与 Wi-Fi，准备路由器原厂管理员密码即可开始：
 
-1. **下载五端工具箱**：前往 [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) 或引导页 [`zteplus.org`](https://zteplus.org) 下载对应版本（支持 Android APK、iOS 未签名 IPA 及 Windows / macOS / Linux）。
+1. **下载工具箱**：前往 [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) 或引导页 [`zteplus.org`](https://zteplus.org) 下载对应手机或电脑版本。
 2. **连上路由器 Wi-Fi**：打开工具箱，输入路由器地址（默认 `192.168.5.1`）与原厂管理密码，工具箱自动识别机型并导出校验原厂冷备。
 3. **按需二选一**：
    - **仅用工具箱开 SSH**：不装面板，只做原厂冷备、固化永久公钥 SSH、关明文 Telnet 与静默升级。
@@ -163,7 +163,7 @@
 
 ## 插件生态
 
-9 款官方插件与 2 个开放公共底座（[`zteplus-box`](https://github.com/MiohalationM/zteplus-plugin-box)、[`zteplus-runtime`](https://github.com/MiohalationM/zteplus-plugin-runtime)）均以 **MIT** 独立开源；在面板 **「插件 → 探索市场」** 即可一键验签安装，也支持本地离线拖入 `.rpkg` 包与自定义图标：
+9 款官方插件与官方公共底座（[`zteplus-box`](https://github.com/MiohalationM/zteplus-plugin-box)）均以 **MIT** 独立开源；在面板 **「插件 → 探索市场」** 即可一键验签安装，也支持本地离线拖入 `.rpkg` 包与自定义图标：
 
 - **官方应用**：[`内网测速`](https://github.com/MiohalationM/zteplus-plugin-lan-speed) · [`动态域名 DDNS`](https://github.com/MiohalationM/zteplus-plugin-ddns) · [`WireGuard 回家`](https://github.com/MiohalationM/zteplus-plugin-wireguard) · [`Tailscale 异地组网`](https://github.com/MiohalationM/zteplus-plugin-tailscale) · [`内网域名`](https://github.com/MiohalationM/zteplus-plugin-home-dns) · [`全屋抓包`](https://github.com/MiohalationM/zteplus-plugin-net-capture) · [`智能流控`](https://github.com/MiohalationM/zteplus-plugin-smart-qos) · [`SSH 内网穿透`](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel) · [`IPTV 组播转单播`](https://github.com/MiohalationM/zteplus-plugin-mcast-relay)
 - **查看完整列表与自己做插件**：各插件轻量体积、零编译 Lua 5.1 / Go 静态二进制模板及免审核上架社区市场指南，统一见 [**插件生态与开发指南（`plugins/README.md`）**](plugins/README.md)。

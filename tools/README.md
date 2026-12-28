@@ -21,7 +21,6 @@
 | [`verify_backup.py`](verify_backup.py) | 校验 `backup.py` 产物完整性、Type-4 往返一致性与可选 `--live` SSH 连通性 | 只读 |
 | [`health_check.py`](health_check.py) | 严格只读健康与暴露面巡检（零写入 `/Plugin` 与配置库，绝不输出密码/密钥/SN） | 只读 |
 | [`verify_rpkg.py`](verify_rpkg.py) | 独立离线校验 `.rpkg` 包结构、清单、ELF 架构与可选 Ed25519 签名（不解压、不执行）：`python3 -I tools/verify_rpkg.py --in pkg.rpkg [--pub author.pub] [--current old.rpkg]` | 本地离线 |
-| [`fw_archive_audit.py`](fw_archive_audit.py) | 面向核心维护者的只读固件归档（`pull` 至本地 `.gitignore`d `work/`）与离线逆向结构审计（`audit` / `diff`） | 只读设备 / 本地 |
 | [`zsh_run.py`](zsh_run.py) | 经局域网 Telnet 批量执行只读/调试命令的辅助脚本 | 视命令 |
 | [`aes_pure.py`](aes_pure.py) / [`ed25519_pure.py`](ed25519_pure.py) | 纯标准库 AES-128/192/256 CBC 与 RFC 8032 Ed25519 实现（零第三方依赖基础库） | 内部库 |
 

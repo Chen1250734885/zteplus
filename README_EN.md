@@ -49,11 +49,11 @@ A **standalone cross-platform SSH toolbox** and a **zero-flash web dashboard** f
 
 ## Highlights
 
-- **🧰 Standalone 5-Platform SSH Toolbox (`ZTEPlus-Tool`)**: Works completely independently from the web dashboard on Windows, macOS, Linux, Android, and iOS. Auto-detects supported ZTE models over Wi-Fi, enforces a round-trip verified `config.bin` cold backup before writing, persists key-based Dropbear SSH, closes plaintext Telnet, disables silent stock OTA, and restores stock in one click.
-- **📱 Phone-Only Setup & App Installation**: No PC or Ethernet cable required. Connect an Android phone (APK) or iPhone (unsigned iOS 16+ IPA) to router Wi-Fi to backup, unlock SSH, and install the console — then manage the router and one-click install signed plugins straight from your mobile browser.
+- **🧰 Standalone SSH Toolbox (`ZTEPlus-Tool`)**: Works completely independently from the web dashboard on both phone and desktop. Auto-detects supported ZTE models over Wi-Fi, enforces a round-trip verified `config.bin` cold backup before writing, persists key-based Dropbear SSH, closes plaintext Telnet, disables silent stock OTA, and restores stock in one click.
+- **📱 Phone-Only Setup & App Installation**: No PC or Ethernet cable required. Connect a phone (Android / iOS) to router Wi-Fi to backup, unlock SSH, and install the console — then manage the router and one-click install signed plugins straight from your mobile browser.
 - **⚡ Zero-Flash, Multi-Core Scheduling & Full Hardware Offload**: Never touches read-only stock firmware partitions. Stock Wi-Fi 7 drivers, FFE/NPU hardware offload, and stock admin UI stay intact; automatically clears the stock launcher's CPU0 affinity pin, keeps logs/caches in RAM (`tmpfs`), and falls back to direct forwarding on faults.
 - **🔒 LAN-First, Zero Telemetry & No Central Server**: No account registration, no analytics/tracking, and zero external web fonts/scripts — works completely offline on a pure LAN and **supports offline package updates and local plugin sideloading**. The router core uses pure Go stdlib with zero third-party dependencies for easy auditing.
-- **🧩 Hot-Reload Plugin Ecosystem & USB Storage**: Install, configure, customize icons, start/stop, and uninstall `.rpkg` apps without rebooting. With the shared official runtimes (`zteplus-box` / `zteplus-runtime`), most official lightweight packages are only **`9–30 KiB`** (Tailscale slim includes its core and weighs about **`3.65 MiB`**), plus bidirectional USB storage migration.
+- **🧩 Hot-Reload Plugin Ecosystem & USB Storage**: Install, configure, customize icons, start/stop, and uninstall `.rpkg` apps without rebooting. With the official shared runtime `zteplus-box`, most official lightweight packages are only **`9–30 KiB`** (Tailscale slim includes its core and weighs about **`3.65 MiB`**), plus bidirectional USB storage migration.
 - **🛡️ Ready-to-Use Home Network Suite**: Built-in encrypted DNS (DoT/DoH), local domain filtering, per-device QoS, game-console direct bypass, Wake-on-LAN, and IPv6 firewalling.
 
 ---
@@ -72,7 +72,7 @@ Includes a built-in LAN **MCP (Model Context Protocol)** server and ready-to-use
 
 Takes **3–5 minutes** while preserving existing WAN/PPPoE and Wi-Fi settings. You only need your router's stock admin password:
 
-1. **Download `ZTEPlus-Tool`**: Grab the Android APK, unsigned iOS IPA (iOS 16+), or desktop build (Windows / macOS / Linux) from [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) or [`zteplus.org`](https://zteplus.org).
+1. **Download `ZTEPlus-Tool`**: Grab the mobile or desktop build from [GitHub Releases](https://github.com/MiohalationM/zteplus/releases) or [`zteplus.org`](https://zteplus.org).
 2. **Connect to Router Wi-Fi**: Launch `ZTEPlus-Tool`, enter the router IP (default `192.168.5.1`) and stock admin password. It automatically identifies the device profile and saves a round-trip verified `config.bin` cold backup.
 3. **Choose Your Mode**:
    - **SSH-Only Mode (Toolbox Only)**: Skip the web console and only use `ZTEPlus-Tool` for cold backup, persistent key-based SSH, closing plaintext Telnet, and OTA protection.
@@ -126,7 +126,7 @@ Want to explore the interface first? Try the [**interactive live demo at `zteplu
 
 ## Plugin Ecosystem
 
-All 9 official plugins and 2 shared community runtimes ([`zteplus-box`](https://github.com/MiohalationM/zteplus-plugin-box), [`zteplus-runtime`](https://github.com/MiohalationM/zteplus-plugin-runtime)) are open-sourced in standalone repositories under the **MIT License**. Install with one click from the built-in Plugin Market or sideload local `.rpkg` files offline:
+All 9 official plugins and the official shared runtime ([`zteplus-box`](https://github.com/MiohalationM/zteplus-plugin-box)) are open-sourced in standalone repositories under the **MIT License**. Install with one click from the built-in Plugin Market or sideload local `.rpkg` files offline:
 
 - **Official Apps**: [`lan-speed`](https://github.com/MiohalationM/zteplus-plugin-lan-speed) · [`ddns`](https://github.com/MiohalationM/zteplus-plugin-ddns) · [`wireguard`](https://github.com/MiohalationM/zteplus-plugin-wireguard) · [`tailscale`](https://github.com/MiohalationM/zteplus-plugin-tailscale) · [`home-dns`](https://github.com/MiohalationM/zteplus-plugin-home-dns) · [`net-capture`](https://github.com/MiohalationM/zteplus-plugin-net-capture) · [`smart-qos`](https://github.com/MiohalationM/zteplus-plugin-smart-qos) · [`ssh-tunnel`](https://github.com/MiohalationM/zteplus-plugin-ssh-tunnel) · [`mcast-relay`](https://github.com/MiohalationM/zteplus-plugin-mcast-relay)
 - **Full Catalogue & Plugin Development**: See [`plugins/README.md`](plugins/README.md) for package sizes, zero-compile Lua 5.1 / Go templates, and self-hosted GitHub Release publishing (no central approval required).

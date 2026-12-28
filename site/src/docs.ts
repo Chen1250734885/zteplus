@@ -143,7 +143,6 @@ const groups: DocGroup[] = [
       { file: 'docs/versions/v2.0.0.md', title: 'v2.0.0 发行说明', summary: '完整套件、插件 Beta、AI MCP 与多机型基线' },
       { file: 'docs/versions/v2.0.0-validation.md', title: 'v2.0.0 验证记录', summary: '离线门禁、体积数据与分机型实机验收清单' },
       { file: 'docs/design/V2-FEATURE-REVIEW.md', title: '基础功能评估', summary: '家庭网络核心功能取舍与合规边界复核' },
-      { file: 'docs/design/KMOD-EXPERIMENT-RESEARCH.md', title: '外挂内核模块调研', summary: '5.4.196 离线 DWARF 偏移、四家族 ABI 划分与纯内存可逆 .ko 熔断护栏设计' },
       { file: 'docs/ROADMAP.md', title: '演进路线图', summary: '阶段里程碑与后续规划' },
     ],
   },

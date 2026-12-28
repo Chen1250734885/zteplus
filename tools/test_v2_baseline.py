@@ -1,6 +1,7 @@
 """Replay public model and firmware cases against a synthetic release, offline."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import fw_archive_audit
 import health_check
 import zte_cfg
 
@@ -80,14 +80,23 @@ class ReleaseModelBaselineTests(unittest.TestCase):
                     self.assertEqual(entry["sha256"], manifest["sha256"])
 
     def test_sr7410_slot_and_plugin_number_change_independently(self):
+        mtd_re = re.compile(r'^(mtd\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+"([^"]+)"$')
         for root, plugin in ((8, 18), (9, 12)):
             with self.subTest(root=root):
-                rows = fw_archive_audit.parse_mtd_table(
+                raw = (
                     'mtd8: 04000000 00020000 "rootfs1"\n'
                     'mtd9: 04000000 00020000 "rootfs2"\n'
                     f'mtd{plugin}: 02a00000 00020000 "Plugin"'
                 )
-                active = fw_archive_audit.detect_active_firmware_mtd(f"root=/dev/mtdblock{root}", rows)
+                rows = [
+                    {"dev": m.group(1), "size_hex": m.group(2), "name": m.group(4)}
+                    for line in raw.splitlines()
+                    if (m := mtd_re.match(line))
+                ]
+                cmdline = f"root=/dev/mtdblock{root}"
+                root_match = re.search(r"root=/dev/mtdblock(\d+)", cmdline)
+                self.assertIsNotNone(root_match)
+                active = f"mtd{root_match.group(1)}"
                 self.assertEqual(active, f"mtd{root}")
                 storage = next(row for row in rows if row["name"] == "Plugin")
                 self.assertEqual(storage["dev"], f"mtd{plugin}")
