@@ -1,8 +1,8 @@
-# ZTEPlus HTTP API 契约（`v2.0.0` 纯净基线 · `API v1`）
+# ZTEPlus HTTP API 契约（`v2.3.7` 基线 · `API v1`）
 
 > **文档状态**：持续维护中。本文件是 [`web/`](../../web/README.md) 前端与后端之间**唯一的接口契约**。
 > 后端实现：`src/zteplus/internal/server/`（路由与处理器）、`internal/model/`（响应结构体，JSON tag 即契约）。
-> 目标发行基线：**`v2.0.0`**；API 版本：`v1`；支持固件族：`4B8+` / `7B4+` / `2B4+`（见 [`docs/COMPATIBILITY.md`](../COMPATIBILITY.md)）。
+> 当前发行基线：**`v2.3.7`**；API 版本：`v1`；支持固件族：`4B8+` / `7B4+` / `2B4+` / `2B7+` 等（见 [`docs/COMPATIBILITY.md`](../COMPATIBILITY.md)）。
 >
 > **纯净合规边界**：公开基线仅覆盖全屋加密 DNS（DoT/DoH）、本地隐私/恶意/追踪域名通用过滤、内网 Hosts、按设备策略、家庭实用工具、快照/备份、验签自升级、三级 AI MCP 与原厂底层联合调优，**不包含任何第三方转发核心、规则分流订阅或节点管理接口**。
 >
@@ -86,6 +86,8 @@ go run -tags devmock . --dev-mock --listen 127.0.0.1:9099
 | POST | `/api/v1/rpkg/script` | 完整版在线创建或更新 Shell 脚本服务插件（`run.sh` / 可选 `stop.sh` / 配置文件 / `memory_mb` / `cpu_affinity`） |
 | GET / PUT | `/api/v1/rpkg/{id}/config` | 按需读取 `ConfigBundle`（`config_files` 与内联脚本）或保存表单值、配置文件、网络接入、自启与 `mcp_enabled` |
 | GET / PUT / DELETE | `/api/v1/rpkg/{id}/icon` | 读取（`sandbox` CSP 安全头）、上传（PNG/WebP/JPG/SVG ≤ 64 KiB）或重置自定义插件图标 |
+| POST | `/api/v1/rpkg/check-updates` | 只读单飞并发检查已安装插件更新（不自动安装，并发返回 `409`） |
+| GET / POST / PUT | `/api/v1/rpkg/usb`、`/api/v1/rpkg/usb/{bind,eject,unbind}`、`PUT /api/v1/rpkg/{id}/storage`、`PUT /api/v1/rpkg/usb/logs` | USB 外置存储（Beta）查询、绑定/安全弹出/解绑、闪存↔U 盘双向迁移与增量日志归档 |
 | POST | `/api/v1/rpkg/{id}/{action}` | 支持 `start`、`stop`、`restart`、`rollback`、`remove`；自定义动作走 `/api/v1/rpkg/{id}/action/{action}`，实时日志走 `GET /api/v1/rpkg/{id}/logs`，反代/静态页走 `ANY /api/v1/rpkg-ui/{id}/{rest...}`，社区市场走 `POST /api/v1/rpkg/market`（详见[插件管理接口](../PLUGIN-BETA.md#5-管理接口概览)） |
 | GET | `/api/v1/timeline` | 按新到旧分页，`limit` 默认 50，范围 1–100。`cursor` 必须使用服务端返回的值，跨启动或记录淘汰时按缺口处理 |
 | GET | `/api/v1/timeline/export` | 无参数下载本次运行的脱敏记录，见[时间线约束](CONSOLE-AND-TIMELINE.md) |
@@ -96,7 +98,7 @@ MCP 的 `router_logs` 可单独指定 `source="timeline"`。`lines` 为本页扫
 
 ## 3. 设备策略（`device-policy`）
 
-* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`uu_coexist`、`conn_count`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）。
+* **`GET /api/v1/devices`**：返回在线/离线设备快照（`mac`、`ip`、`hostname`、`alias`、`role`、`adblock_bypass`、`online`、`last_seen`、`vendor`、`interface`、`connection_type`、`port_label`、`wifi_band`、`mesh_parent`、`mesh_parent_mac`、`uu_coexist`、`conn_count`、`rx_bps`/`tx_bps`/`rate_source`、`link_mbps`、`signal_dbm`、`smart_home`、`internet_paused`）。
   * `role`：`adblock_only`（通用域名过滤 · 真实 IP 直连，走 `:1054` 绝不经过转发，保留原厂 FFE/NPU）或 `direct_clean`（纯净直连 · UU 共存，跳过 DNS 过滤）。
   * 无线 `rate_source="wifi"` 由 `internal/wifi` 跨芯片驱动采集（联发科 `iw` / 高通 `apstats` + `wlanconfig`）。
 * **`PATCH /api/v1/devices/{mac}`**（需 CSRF）：更新 `alias`、`role`、`adblock_bypass`、`smart_home`、`internet_paused`、`pause_minutes`、`known`、`uu_coexist`（禁止暂停发起请求的当前设备 IP）。

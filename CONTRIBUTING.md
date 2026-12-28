@@ -59,6 +59,6 @@ REQUIRE_RPKG_INTEROP=1 python3 -m unittest discover -s tools -v
 1. Fork 本仓库并从 `main` 切出清晰的功能/适配分支（如 `feat/device-sr7410`、`fix/dns-probe-timeout`）。
 2. 保持单次 PR 聚焦单一目标，提交信息推荐使用 Conventional Commits（如 `feat(ztecfg): add SR7410 device profile`、`fix(web): ...`、`docs: ...`）。
 3. 创建 PR 时完整填写 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) 中的勾选清单。
-4. 如为**新机型适配 PR**，请务必对照 [`docs/DEVICE-ADAPTATION.md`](docs/DEVICE-ADAPTATION.md) 附上脱敏真机验证记录，并同步更新 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) 与 [`README.md`](README.md)。
+4. 如为**新机型适配 PR**，请务必对照 [`docs/DEVICE-ADAPTATION.md`](docs/DEVICE-ADAPTATION.md) 附上脱敏真机验证记录，并同步更新 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) 与 [`docs/devices/README.md`](docs/devices/README.md)。
 
 不会写代码但有其他中兴路由器真机？可以直接使用「[新机型适配申请 / 真机信息反馈](.github/ISSUE_TEMPLATE/device_adaptation.yml)」Issue 模板提交脱敏后的设备信息；日常使用交流与想法讨论也欢迎前往 [GitHub Discussions](https://github.com/MiohalationM/zteplus/discussions)。

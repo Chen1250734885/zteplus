@@ -15,7 +15,7 @@ companion/        # 可独立使用的五端工具箱 ZTEPlus-Tool（Win/macOS/L
 tools/            # 零 pip 依赖 Python 3.10+ 离线核验/只读巡检脚本与静态 Dropbear 构建脚本（见 tools/README.md）
 plugins/          # 插件开发模板与 9 款官方独立插件 + 2 个官方公共底座仓库索引（见 plugins/README.md）
 skills/           # AI 技能手册（路由运维 zteplus-router / 新机型适配 zteplus-device-adapt / 插件适配 zteplus-plugin-adapt）
-docs/             # 文档中心（docs/README.md、安装恢复、兼容矩阵、插件手册、devices/ 硬件档案、design/ 架构契约、versions/ v2.0.0）
+docs/             # 文档中心（docs/README.md、安装恢复、兼容矩阵、插件手册、devices/ 硬件档案、design/ 架构契约、versions/ 发行说明）
 ```
 
 修改代码时必须守住以下 **硬性红线（CI 自动门禁或 PR 一票否决）**：
@@ -28,7 +28,7 @@ docs/             # 文档中心（docs/README.md、安装恢复、兼容矩阵�
 6. **全部自动化测试必须 100% 离线**：严禁在任何 Go / JS / Python 单测中连接真实路由器或外网敏感目标。
 7. **隐私与合规绝对红线（一票否决）**：
    - 严禁在代码、测试 fixture、文档、日志或 PR 描述中提交真实 `config.bin`、解码后的原始 XML、宽带拨号账号/密码、Wi-Fi 密码、SSH 私钥、AI/HA 令牌、真实 MAC 地址或设备 SN。
-   - 严禁提交原厂固件镜像、闭源二进制或第三方转发核心；公开版本（目标基线 `v2.0.0`）保持纯净合规，仅面向自有零售路由器、局域网本机管理员密码操作与全屋加密 DNS（DoT/DoH）及通用隐私/恶意/追踪域名过滤。公共文档与文案保持客观中立，避免拉踩第三方固件或使用敏感表述。
+   - 严禁提交原厂固件镜像、闭源二进制或第三方转发核心；公开版本保持纯净合规，仅面向自有零售路由器、局域网本机管理员密码操作与全屋加密 DNS（DoT/DoH）及通用隐私/恶意/追踪域名过滤。公共文档与文案保持客观中立，避免拉踩第三方固件或使用敏感表述。
 
 ---
 
@@ -59,7 +59,7 @@ docs/             # 文档中心（docs/README.md、安装恢复、兼容矩阵�
 2. **差异隔离**：优先通过 `DeviceProfile` 字段声明表名、密钥、块大小与能力差异；如需扩展 `workflow`（如不同持久化路径、升级开关字段或 SSH 用户名），必须以 Profile 字段或运行时能力探测驱动，绝不写死影响 `be5100` 的分支。
 3. **保持安全门禁完整**：绝不为了“先跑通”而绕过先备份再写入（`ErrBackupRequired`）、往返校验（`byte_identical`）、先验 SSH 后关 Telnet、`/Plugin ≥ 2.5 MiB` 空间底线或原厂 `uu`/`wanchen` 保护。
 4. **编写脱敏合成单测**：在 `companion/core/ztecfg/`、`tools/test_zte_cfg.py`（及必要时的 `companion/core/workflow/`）补充最小合成 XML 单元测试，覆盖 `ProfileByID`、`FirmwareSupported`、`Encode` → `Decode` → `EnableLANTelnet` 往返一致性。**绝不提交真实路由器导出的 `config.bin` 或真实 XML**。
-5. **同步更新文档**：在 `docs/devices/<BOARD>.md` 记录脱敏硬件与实测档案，同步更新 `docs/devices/README.md` 与 `docs/COMPATIBILITY.md`；仅在用户完成真机验收后，才在 `README.md` 标记为「✅ 真机验证」。
+5. **同步更新文档**：在 `docs/devices/<BOARD>.md` 记录脱敏硬件与实测档案，同步更新 `docs/devices/README.md` 与 `docs/COMPATIBILITY.md`（仅在完成真机闭环验收后在 `docs/COMPATIBILITY.md` 标记为「✅ 真机验证」）。
 
 ### 第 4 步：交付用户进行真机闭环验证
 AI 无法直接替代真机验证。在代码与本地测试全绿后，请向用户输出清晰的 **真机测试步骤**（对照 `docs/DEVICE-ADAPTATION.md` §4）：

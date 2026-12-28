@@ -6,7 +6,7 @@
 
 | 阅读目的 | 入口 |
 | :--- | :--- |
-| 确认机型支持级别与最低固件 | [兼容性矩阵](COMPATIBILITY.md) · [11 机型真机档案](devices/README.md) |
+| 确认机型支持级别与最低固件 | [兼容性矩阵](COMPATIBILITY.md) · [12 机型真机档案](devices/README.md) |
 | 安装、卸载与紧急救援 | [安装与恢复指南](INSTALL-AND-RESTORE.md) · [ZTEPlus 工具箱](../companion/README.md) |
 | 了解控制面与工具箱设计 | [总体架构设计](design/ARCHITECTURE-DESIGN.md) · [五端工具箱架构](design/COMPANION-ARCHITECTURE.md) |
 | 查阅插件包格式、权限与救援 | [插件 Beta 操作手册](PLUGIN-BETA.md) · [RPKG v1/v1.1/v1.2](design/RPKG-V1.md) · [插件生态与长期兼容](design/PLUGIN-ECOSYSTEM.md) |
@@ -30,14 +30,14 @@
 
 ---
 
-## 2. 近期目标（`v2.3.0`：新机型矩阵收官 & 基线打磨）
+## 2. 近期已完成与持续打磨（`v2.3.x` 基线）
 
-1. **完成本轮新购 4 台路由器的全链路真机闭环并发布 `v2.3.0`**：
+1. **已完成 `v2.3.x` 新机型矩阵扩充与实机闭环**：
    - **中兴星云 MAX（`ZXSLC SR1010`）**：✅ 已完成 5×2.5G 纯有线 + USB 3.0 + `/Plugin 40 MiB` 完整版三机联合验收（维护者全 7 阶段闭环 + 社区 PR #14 / #15、双 WAN 流量统计等成果合并）、脱敏档案与出厂固件本地留档；
    - **中兴巡天 AX3000 Pro+（`ZXSLC SR6110`）**：✅ 使用 `ZTEPlus-Lite 0.1.2-beta` 完成首次真机安装、冷启动与性能测试，并完成还原验收与固件本地留档。`0.2.0-beta` 提高了 ARM64 规则、缓存与内存上限，并新增原生 DoH、基于 `/proc` 的流量统计和单设备断网暂停功能；
    - **中兴巡天青春版 AX1500（`ZXSLC SR6001_T`）**：✅ 已完成 128M RAM / 4M `/Plugin` / `uid=500` 受限 Telnet 的 `tier1_config` 避坑、兼容边界核验与纯净还原闭环；
    - **中兴巡天 AX3000T（`ZXHN E2631_T`）**：✅ 已完成 128M RAM / 4M `/Plugin` / `mt7916` / `uid=0(root)` 免重启关 Telnet 的 `tier1_config` 避坑、兼容边界核验与纯净还原闭环；
-   - 对齐 `docs/ROADMAP.md`、[`docs/COMPATIBILITY.md`](COMPATIBILITY.md)、四端 `ZTEPlus-Tool` 与官网支持矩阵，随 `v2.3.0` 正式发版同步推出更新后的多平台安装包。
+   - 已对齐 `docs/ROADMAP.md`、[`docs/COMPATIBILITY.md`](COMPATIBILITY.md)、全平台 `ZTEPlus-Tool` 与官网支持矩阵。
 2. **现有机型体验补强**：
    - 补齐带 USB 机型（如星云 MAX、问天 BE7200 系列）的 USB 外置存储长稳实机验证（多日挂载、热插拔与冷重启恢复）；
    - 持续观察 512M + 大闪存主路由（如星云 MAX）多插件并发场景，如有需要仅微调默认单插件/插件池配额上限，不改 4 档结构；

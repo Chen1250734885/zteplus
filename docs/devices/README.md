@@ -33,4 +33,4 @@
 
 ## 命名约定
 
-新增机型硬件档案统一存放于本目录，文件名为 **`<BOARD>.md`**（全大写后台主板/机型代号，如 `SR7420.md`、`SR7115.md`），并在提交 PR 时同步更新本表、[`docs/COMPATIBILITY.md`](../COMPATIBILITY.md) 与根目录 [`README.md`](../../README.md)（仅在完成真机闭环验收后标记为「✅ 真机验证」）。
+新增机型硬件档案统一存放于本目录，文件名为 **`<BOARD>.md`**（全大写后台主板/机型代号，如 `SR7420.md`、`SR7115.md`），并在提交 PR 时同步更新本表与 [`docs/COMPATIBILITY.md`](../COMPATIBILITY.md)（仅在完成真机闭环验收后标记为「✅ 真机验证」）。
