@@ -37,41 +37,67 @@
 
 ---
 
-## 2. 第一步：在真机采集脱敏信息
+## 2. 第一步：在真机采集脱敏信息与快速分诊
 
-在动代码之前，先通过只读命令确认目标路由器的硬件与系统基线（**输出贴到 Issue 或 PR 前务必删除或打码 SN、MAC、公网 IP、宽带账号与 Wi-Fi 密码**）：
+在动代码之前，先通过下面这段**纯只读命令**确认目标路由器的硬件与系统基线（**输出贴到 Issue 或 PR 前务必删除或打码 SN、MAC、公网 IP、宽带账号与 Wi-Fi 密码；无论本地如何排查自有设备，提交到仓库的内容一律仅限脱敏参数、隔离代码与合成单测，严禁上传固件镜像或原始配置**）：
 
-> **兼容性提示**：部分中兴高通机型的精简 BusyBox（如 v1.17.2）没有 `head`、`tail` 与 `sed -E`，以下命令已统一改用 `sed -n` 保证可直接执行。
+> **兼容性提示**：部分中兴机型的精简 BusyBox（如 v1.17.2）没有 `head`、`tail` 与 `sed -E`，以下命令已统一采用兼容写法，可直接整段复制运行。
 
 ```sh
-# 1. 架构、内核与型号标识
+# 1. 架构、内核、权限与型号标识
 uname -a
-cat /proc/capability/boardtype 2>/dev/null || true
+id
+cat /proc/capability/boardtype /proc/zte/verinfo/fwdescription /proc/zte/verinfo/versionstates 2>/dev/null || true
 sed -n '1,20p' /proc/cpuinfo
 
-# 2. 内存与插件分区可用空间
+# 2. 内存、闪存分区、坏块与挂载空间
 free -m
-df -h
+df -Pk
+cat /proc/mtd 2>/dev/null || true
+for f in /sys/class/mtd/mtd*/bad_blocks; do [ -f "$f" ] && echo "$f=$(cat "$f")"; done
 
-# 3. 原厂配置数据库与插件自启表（只读查看，勿把含密码行贴到公开页面）
+# 3. C 库、动态链接器与常用命令探测（用于判断 Dropbear 形态与精简 BusyBox 边界）
+ls -l /lib/ld-* /lxc/lxclower/bin/busybox 2>/dev/null || true
+busybox 2>&1 | sed -n '1,2p'
+for c in base64 md5sum sha256sum xz xzcat setsid killall pgrep; do
+  which "$c" 2>/dev/null || echo "missing:$c"
+done
+
+# 4. 原厂只读配置表（已自动过滤密码字段，发公开页面前仍请人工复核）
 sendcmd 1 DB p DevInfo 2>/dev/null | sed -n '1,20p'
 sendcmd 1 DB p PluginInfo 2>/dev/null || true
+sendcmd 1 DB p QDCfg 2>/dev/null || true
 sendcmd 1 DB p TelnetCfg 2>/dev/null | grep -viE 'pass|pwd|key' || true
+sendcmd 1 DB p CloudServer 2>/dev/null | grep -viE 'pass|pwd|key|url|ip' || true
+sendcmd 1 DB p TimeUpgrade 2>/dev/null || true
+sendcmd 1 DB p Upgrade 2>/dev/null | grep -viE 'pass|pwd|key|url' || true
 
-# 4. 防火墙、BusyBox 与多机型能力探测节点（Tier 2 必查）
+# 5. 内核特性、防火墙、网口、无线与 USB 能力（Tier 2 / Lite 判定依据）
 iptables -V
 ip6tables -V 2>/dev/null || true
-busybox 2>&1 | sed -n '1,2p'
+cat /proc/cgroups 2>/dev/null || true
+ls -d /dev/net/tun /sys/class/ieee80211/* /sys/bus/usb/devices/* /Plugin /status /owdptsplugin/bin 2>/dev/null || true
 cat /proc/capability/ethernetmac /proc/capability/portinfo 2>/dev/null || true
-ls /sbin/iw /sbin/apstats /sbin/wlanconfig /kmodule/lib 2>/dev/null || true
+sendcmd 1 DB p WLANBase 2>/dev/null | sed -n '1,20p'
+ls /sbin/iw /sbin/apstats /sbin/wlanconfig /sbin/iwpriv /kmodule/lib 2>/dev/null || true
 ```
 
-重点确认以下 5 项：
-1. **配置容器格式与密钥**：原厂 Web 导出的 `config.bin` 是否为 Type-4 容器，对应的 Key / IV 是什么。
-2. **Telnet / 端口控制表名**：XML 中控制局域网 Telnet 的表名是否为 `TelnetCfg` 与 `PortControl`（`ServName=TELNET`）。
-3. **静默升级开关表**：原厂自动升级开关是否与 4B8 基线一致（如不同需单独注明，避免误改未知表项）。
-4. **插件持久化与自启机制**：是否存在可写 `/Plugin` 分区以及 `PluginInfo` 自启表，重启后 Dropbear SSH 是否能被自动拉起。
-5. **Tier 2 专属核验**：CPU 架构（当前 `zteplus.xz` 为静态 ARM64 `aarch64`）、`/Plugin` 扣除安装后是否仍保留 `≥ 2.5 MiB` 安全余量、`iptables` 版本（4B8 基线校验 `iptables 1.4.x` legacy 引擎）。
+### 快速分诊对照表（拿着从未见过的新机型怎么定档）
+
+| 实测特征 | 推荐目标档位 | 下一步重点 |
+| :--- | :--- | :--- |
+| `id` 非 `uid=0`，或既无 `PluginInfo` 也无 `QDCfg` 自启守护，或可写分区 `< 4.5 MiB` | **`tier1_config`**（仅工具箱冷备 / Telnet / 还原） | 声明 `NoPluginPlatform: true`、`AutostartMode: none`，禁止尝试任何提权 |
+| 无 `/Plugin` 与 `PluginInfo`，但有 `/status ≥ 4.5 MiB` 且存在 `/owdptsplugin/bin` 与 `QDCfg.OwdptsplugindEnable` | **`lite_beta`**（`ZTEPlus-Lite`） | 按 `uname -m` 与 `/proc/cpuinfo` 区分 `arm64` 或软浮点 `arm5`，核验装后 `/status ≥ 2.50 MiB` |
+| `aarch64` + 独立 `/Plugin ≥ 15 MiB` + 存在 `PluginInfo` | **`full`**（完整版，`plugininfo` 自启） | 按 `MemTotal` 匹配 `compact` / `standard` / `pro`；多数为 Level A 仅需新增 `DeviceProfile` |
+| `aarch64` + 独立 `/Plugin ≥ 15 MiB` + 无 `PluginInfo`，但存在 `QDCfg.QdUUplugindEnable` | **`full`**（`qduu` 自启） | 若为 256M RAM 采用 `DirectFlashELF: true` 紧凑档，并做好原厂 UU 只读保护与路由模式提示 |
+
+### 重点确认 5 项基线
+
+1. **配置容器格式与密钥**：先执行 `python3 tools/zte_cfg.py inspect --in config.bin` 测试既有密钥族；如为新密钥，可参考公开社区资料（如 `mkst/zte-config-utility`）并结合自有设备 `/proc/zte/verinfo/versionstates` 核验，最终必须通过 `byte_identical = true` 往返实证。
+2. **Telnet / 端口控制表名**：核对 XML 中控制局域网 Telnet 的表名是否为 `TelnetCfg` 与 `PortControl`（`ServName=TELNET`）。
+3. **静默升级开关表**：核对 `CloudServer`（含是否存在 `RandomUpgrade`）、`TimeUpgrade`、`Upgrade` 字段是否与基线一致，避免误改未知表项。
+4. **插件持久化与自启机制**：核对 `/Plugin` 或 `/status` 空间与自启表，确认冷重启后 Dropbear SSH 能稳定自动拉起。
+5. **运行期能力边界**：确认架构（`aarch64` vs `armv7l` 软浮点）、动态链接器（`/lib/ld-linux*` vs `uClibc`）、无线 CLI（`iw` / `wlanconfig`+`apstats` / 纯有线 `VirtualCard=1`）、`iptables 1.4.x` legacy `REDIRECT` 与 `cgroups` / `TUN` 可用性。
 
 ---
 

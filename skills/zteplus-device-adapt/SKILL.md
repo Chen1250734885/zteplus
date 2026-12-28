@@ -40,16 +40,19 @@ Ask the user to confirm the adaptation tier:
 - **`ZTEPlus-Lite (Beta)` (`lite_beta`)**: For `256 MiB` routers without `/Plugin` / `PluginInfo` (`E2631`, `SR6110`, `SR6211`), adding isolated `/status/zteplus-lite` static Dropbear SSH (`arm5`/`arm64`), lightweight `:9099` panel, and single-slot `.rpkg` support (strictly enforcing `/status ≥ 2.50 MiB` free; no AI MCP or stock Wi-Fi/FFE tuning).
 - **Tier 2 (`full`)**: Everything in Tier 1 + `:9099` Web Console, encrypted DNS (DoT/DoH), local domain filtering, utilities, `.rpkg` plugins, and AI MCP.
 
-Have the user run the BusyBox-safe read-only commands in `docs/DEVICE-ADAPTATION.md` §2 (note: older BusyBox v1.17 lacks `head`, `tail`, and `sed -E` — use `sed -n '1,20p'` instead). **Explicitly remind the user to redact SN, MAC, public IP, PPPoE username/password, and Wi-Fi passwords before pasting, and never send raw `config.bin`.**
+Have the user run the BusyBox-safe read-only probe commands in `docs/DEVICE-ADAPTATION.md` §2 (covering `uname`, `id`, `boardtype`, `versionstates`, `cpuinfo`, `mtd`/`bad_blocks`, `df -Pk`, `/lib/ld-*`, missing BusyBox applets, `PluginInfo`/`QDCfg`/upgrade tables, `cgroups`, `ieee80211`, `usb`, and Wi-Fi CLI tools; older BusyBox v1.17 lacks `head`, `tail`, and `sed -E`, so use `sed -n '1,20p'`). **Explicitly remind the user to redact SN, MAC, public IP, PPPoE username/password, and Wi-Fi passwords before pasting, and keep any local investigation strictly local — only clean sanitized facts, isolated code, synthetic tests, and live closure records enter the repo/PR.**
+
+Use the quick triage rules in `docs/DEVICE-ADAPTATION.md` §2 to pick the target tier before touching code:
+- `id` is non-root (`uid != 0`), or no autostart daemon/table exists, or writable partition `< 4.5 MiB` → `tier1_config` (never attempt privilege escalation).
+- No `/Plugin` / `PluginInfo`, but `/status ≥ 4.5 MiB` + `/owdptsplugin/bin` + `QDCfg.OwdptsplugindEnable` → `lite_beta` (`arm64` or soft-float `arm5` per `uname -m` / `cpuinfo`).
+- `aarch64` + `/Plugin ≥ 15 MiB` + `PluginInfo` → `full` (`plugininfo`), or `QDCfg.QdUUplugindEnable` → `full` (`qduu`, with `DirectFlashELF: true` on 256 MiB RAM).
 
 **Offline-first tip**: Keep WAN unplugged during initial cold backup and baseline testing so stock cloud silent updates do not mutate the router before a verified virgin `config.bin` backup is secured.
 
 **Never guess**:
-- Type-4 container Key / IV
+- Type-4 container Key / IV (start with `python3 tools/zte_cfg.py inspect --in config.bin`, check public community references such as `mkst/zte-config-utility`, and confirm via live `byte_identical = true` round-trip)
 - Telnet / PortControl / silent-upgrade table names
 - Minimum verified firmware string
-
-Every value must come from public community-verified references or live verification on the user's device.
 
 ---
 
