@@ -20,6 +20,14 @@ on:
         required: false
         type: boolean
         default: false
+      ios_runner:
+        description: 'iOS build runner (self-hosted = local Mac fast build, macos-15 = GitHub hosted fallback)'
+        required: false
+        type: choice
+        default: 'self-hosted'
+        options:
+          - 'self-hosted'
+          - 'macos-15'
 
 concurrency:
   group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.run_id }}
@@ -444,7 +452,8 @@ jobs:
           if-no-files-found: error
 
   build-ios:
-    runs-on: macos-15
+    environment: local-ios-release
+    runs-on: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.ios_runner == 'macos-15') && '["macos-15"]' || '["self-hosted", "macOS", "ARM64", "zteplus-ios"]') }}
     needs: [prepare]
     outputs:
       ipa_name: ${{ steps.ios.outputs.ipa_name }}
@@ -465,8 +474,13 @@ jobs:
           go-version-file: src/zteplus/go.mod
           cache-dependency-path: companion/go.sum
 
-      - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - name: Ensure XcodeGen is installed
+        run: |
+          if [ -d /opt/homebrew/bin ]; then
+            echo "/opt/homebrew/bin" >> "${GITHUB_PATH}"
+            export PATH="/opt/homebrew/bin:${PATH}"
+          fi
+          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Build iOS Companion IPA (arm64 unsigned)
         id: ios
@@ -474,7 +488,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p dist
+          rm -rf dist && mkdir -p dist
           IPA_NAME="ZTEPlus-Tool-ios-arm64.ipa"
           bash companion/scripts/build-ios.sh "dist/${IPA_NAME}" "${VERSION}"
           test -s "dist/${IPA_NAME}"
