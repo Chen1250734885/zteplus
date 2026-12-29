@@ -42,6 +42,14 @@ import { computeMiniDeviceLimit, formatMeshBackhaul, formatMeshSummary } from '.
 import { MeshNodeModal } from './mesh-modal'
 import type { DeviceTrafficReport, Rate, WANInterface } from './model'
 import {
+  formatCoverageNote,
+  formatHistoryTick,
+  summarizeHistoryWindow,
+  type HistoryPoint,
+  type TrafficDirection as Direction,
+  type TrafficRange as Range,
+} from './traffic-stats'
+import {
   Badge,
   Button,
   bytes,
@@ -63,15 +71,6 @@ import {
   useConsole,
 } from './ui'
 
-type Direction = 'rx_bps' | 'tx_bps'
-type Range = keyof typeof t.ranges
-type HistoryPoint = {
-  time: string
-  rx_bytes: number
-  tx_bytes: number
-  sampled_seconds?: number
-  wans?: Record<string, { rx_bytes: number; tx_bytes: number }>
-}
 type History = { bucket_seconds: number; points: HistoryPoint[] | null }
 const directions: Direction[] = ['rx_bps', 'tx_bps']
 export const ifaceLabel = (iface: string) =>
@@ -219,29 +218,16 @@ function curve(data: Sample[], key: Direction, gap: number) {
   return { path, area: `${area}L0 0 L${start} 0 Z` }
 }
 
-function formatTick(d: Date, range: Range) {
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  if (range === 'live') {
-    const ss = String(d.getSeconds()).padStart(2, '0')
-    return `${hh}:${mm}:${ss}`
-  }
-  if (range === '24h' || range === 'all') {
-    const mo = String(d.getMonth() + 1).padStart(2, '0')
-    const da = String(d.getDate()).padStart(2, '0')
-    return `${mo}/${da} ${hh}:${mm}`
-  }
-  return `${hh}:${mm}`
-}
-
 function RateChart({
   points,
   range,
+  spansCalendarDay = false,
   seriesClasses = ['blue', 'upload'],
   seriesLabels,
 }: {
   points: Rate[]
   range: Range
+  spansCalendarDay?: boolean
   seriesClasses?: [string, string]
   seriesLabels?: [string, string]
 }) {
@@ -263,10 +249,10 @@ function RateChart({
     const levels = stops.map(n => Number(((n * scale) / unit / 4).toFixed(2)))
     const ticks = stops.map(n => {
       const tick = new Date(end - span * 1000 * (1 - n / 4))
-      return formatTick(tick, range)
+      return formatHistoryTick(tick, range, spansCalendarDay)
     })
     return { unitLabel: speed(unit).split(' ')[1], levels, ticks }
-  }, [target, range])
+  }, [target, range, spansCalendarDay])
   function inspect(clientX: number, chart: HTMLElement) {
     const rect = chart.getBoundingClientRect()
     const x = ((clientX - rect.right) / rect.width) * target.span
@@ -324,7 +310,7 @@ function RateChart({
       {index >= 0 && (
         <div class="cursor" style={{ left: `${left}%` }}>
           <div role="status" class={`tooltip ${left > 50 ? 'flip' : ''}`}>
-            {range === '24h' || range === 'all' ? formatTick(new Date(focus.time), range) : time(focus.time, false)}
+            {range === '24h' || range === 'all' || spansCalendarDay ? formatHistoryTick(new Date(focus.time), range, spansCalendarDay) : time(focus.time, false)}
             <span class={seriesClasses[0]}>
               {seriesLabels ? <b>{seriesLabels[0]}</b> : <ArrowDown />}
               {speed(focus.rx_bps)}
@@ -375,60 +361,17 @@ function Plot({ compact = false }: { compact?: boolean }) {
   const path = range === 'live' ? null : `/telemetry/history?range=${range}`
   const source = useRemote<History>(path, 60000, { reuseWithinPoll: true })
 
+  const wanIDs = useMemo(() => wanList.map((w) => w.id), [wanList])
+
   const livePoints = useMemo<Rate[]>(
-    () => projectLiveWanPoints(history, activeWanView, wanList.map((w) => w.id), compareDir),
-    [history, activeWanView, wanList, compareDir],
+    () => projectLiveWanPoints(history, activeWanView, wanIDs, compareDir),
+    [history, activeWanView, wanIDs, compareDir],
   )
 
-  const archived = useMemo<Rate[]>(() => {
-    const bucket = source.data?.bucket_seconds || 60
-    const pts = source.data?.points || []
-    if (!multiWAN || activeWanView === 'all') {
-      return pts.map((p) => ({
-        time: p.time,
-        rx_bps: (p.rx_bytes * 8) / (p.sampled_seconds || bucket),
-        tx_bps: (p.tx_bytes * 8) / (p.sampled_seconds || bucket),
-      }))
-    }
-    if (isCompare) {
-      const id0 = wanList[0]?.id
-      const id1 = wanList[1]?.id
-      const byteKey = compareDir === 'rx_bps' ? 'rx_bytes' : 'tx_bytes'
-      return pts.map((p) => {
-        const sec = p.sampled_seconds || bucket
-        const b0 = p.wans?.[id0]?.[byteKey] ?? 0
-        const b1 = p.wans?.[id1]?.[byteKey] ?? 0
-        return { time: p.time, rx_bps: (b0 * 8) / sec, tx_bps: (b1 * 8) / sec }
-      })
-    }
-    return pts.map((p) => {
-      const sec = p.sampled_seconds || bucket
-      const wb = p.wans?.[activeWanView]
-      return {
-        time: p.time,
-        rx_bps: ((wb?.rx_bytes ?? 0) * 8) / sec,
-        tx_bps: ((wb?.tx_bytes ?? 0) * 8) / sec,
-      }
-    })
-  }, [source.data, multiWAN, activeWanView, isCompare, wanList, compareDir])
-
-  const windowStats = useMemo(() => {
-    if (!archived.length) return undefined
-    let rxSum = 0
-    let txSum = 0
-    let rxPeak = 0
-    let txPeak = 0
-    for (const p of archived) {
-      rxSum += p.rx_bps
-      txSum += p.tx_bps
-      if (p.rx_bps > rxPeak) rxPeak = p.rx_bps
-      if (p.tx_bps > txPeak) txPeak = p.tx_bps
-    }
-    return {
-      avg: { rx_bps: rxSum / archived.length, tx_bps: txSum / archived.length },
-      peak: { rx_bps: rxPeak, tx_bps: txPeak },
-    }
-  }, [archived])
+  const historySummary = useMemo(
+    () => summarizeHistoryWindow(source.data?.points, source.data?.bucket_seconds, activeWanView, wanIDs, compareDir),
+    [source.data, activeWanView, wanIDs, compareDir],
+  )
 
   const liveRates = useMemo(() => {
     const base = ((live || connecting) && sample) || status.wan
@@ -445,13 +388,14 @@ function Plot({ compact = false }: { compact?: boolean }) {
   // Keep the title, rates and graph on the same time range until its replacement arrives.
   const pending = range !== 'live' && !source.data && !source.error
   const current = range === 'live'
-    ? { range, points: livePoints, rates: liveRates, peak: undefined }
-    : { range, points: archived, rates: windowStats?.avg, peak: windowStats?.peak }
+    ? { range, points: livePoints, rates: liveRates, summary: undefined }
+    : { range, points: historySummary.points, rates: historySummary.avg, summary: historySummary }
   const last = useRef(current)
   useLayoutEffect(() => {
     if (!pending) last.current = current
   })
-  const { range: displayed, points, rates, peak } = pending ? last.current : current
+  const { range: displayed, points, rates, summary } = pending ? last.current : current
+  const coverageNote = summary && formatCoverageNote(displayed, summary.sampledSeconds)
   const title = displayed === 'live' ? t.burst : `${t.ranges[displayed]}均速`
   const ranges: Range[] = compact ? ['live', '1h', '24h'] : names(t.ranges)
   const modeTag = dualWanModeLabel(status.wan.dual_wan)
@@ -545,7 +489,7 @@ function Plot({ compact = false }: { compact?: boolean }) {
                 <span class="speed-label">{label}</span>
               </span>
               <strong>{value}</strong> <small>{unit}</small>
-              {peak && <small class="speed-peak">峰值 {speed(peak[key])}</small>}
+              {summary?.peak && <small class="speed-peak">峰值 {speed(summary.peak[key])}</small>}
             </div>
           )
         })}
@@ -555,6 +499,7 @@ function Plot({ compact = false }: { compact?: boolean }) {
           <RateChart
             points={points}
             range={displayed}
+            spansCalendarDay={summary?.spansCalendarDay}
             seriesClasses={chartClasses}
             seriesLabels={compareLabels}
           />
@@ -600,12 +545,18 @@ function Plot({ compact = false }: { compact?: boolean }) {
         </div>
       )}
       <div class="summary">
-        <span>
-          {selectedWan ? `${selectedWan.label} ` : ''}{t.dailyDown} <b>{bytes(dailyDown)}</b>
-        </span>
-        <span>
-          {selectedWan ? `${selectedWan.label} ` : ''}{t.dailyUp} <b>{bytes(dailyUp)}</b>
-        </span>
+        {directions.map((key, i) => {
+          const wan = summary && isCompare ? compareLabels?.[i] : selectedWan?.label
+          const direction = (isCompare ? compareDir : key) === 'rx_bps' ? t.download : t.upload
+          const label = summary ? t.ranges[displayed] + direction : i ? t.dailyUp : t.dailyDown
+          const total = summary ? (i ? summary.totalBytes.tx_bytes : summary.totalBytes.rx_bytes) : i ? dailyUp : dailyDown
+          return (
+            <span key={key}>
+              {wan && `${wan} `}{label} <b>{summary && !points.length ? '—' : bytes(total)}</b>
+            </span>
+          )
+        })}
+        {coverageNote && <small class="muted">{coverageNote}</small>}
         {compact ? (
           <Link page="traffic" class="subtle-link push">{t.transferDetails}</Link>
         ) : (
