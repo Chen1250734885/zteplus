@@ -1047,6 +1047,17 @@ func webLoginErrorDetail(res *workflow.InspectResult) string {
 	return ""
 }
 
+func inspectModelHint(res *workflow.InspectResult) string {
+	if res == nil {
+		return ""
+	}
+	model := strings.TrimSpace(res.Model)
+	if model == "" || model == ztecfg.DefaultProfiles()[0].DisplayName {
+		return ""
+	}
+	return model
+}
+
 func boardTypeFromInspect(res *workflow.InspectResult) string {
 	if res == nil {
 		return ""
@@ -1266,7 +1277,7 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Web DeviceInfo lacked a model string and config.bin's key can reveal SR7410.
 	detectedProfileID := inspectProfileID
 	if !pinned {
-		if matched, ok := ztecfg.ProfileByBoardOrModel(res.Model, boardTypeFromInspect(res)); ok {
+		if matched, ok := ztecfg.ProfileByBoardOrModel(inspectModelHint(res), boardTypeFromInspect(res)); ok {
 			detectedProfileID = matched.ID
 		}
 	}
@@ -2033,7 +2044,7 @@ func (s *server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		matchedProfile := ""
 		if cfg.ProfilePinned {
 			matchedProfile = cfg.ProfileID
-		} else if matched, ok := ztecfg.ProfileByBoardOrModel(res.Model, boardTypeFromInspect(res)); ok {
+		} else if matched, ok := ztecfg.ProfileByBoardOrModel(inspectModelHint(res), boardTypeFromInspect(res)); ok {
 			matchedProfile = matched.ID
 		}
 		current, previous := backupForInspection(req, matchedProfile, res.Firmware, res)

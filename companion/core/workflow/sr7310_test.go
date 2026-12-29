@@ -705,6 +705,25 @@ func TestSR7310SharedBaseCrossModelProtectionsRemainStrict(t *testing.T) {
 		if ins.ProfileID != "be5100" {
 			t.Fatalf("PopulateInspectFromConfigBin clobbered be5100 to %q", ins.ProfileID)
 		}
+
+		// Conversely, when Web returns an unrecognized model string on a real SR7110,
+		// the default be5100 fallback must NOT masquerade as a verified hint and
+		// override SR7110 DevInfo back to be5100.
+		for _, unknownModel := range []string{"ZTE Router", "BE5100Pro+"} {
+			insUnknown := &InspectResult{
+				Host:      "192.168.5.1",
+				ProfileID: "be5100",
+				Model:     unknownModel,
+				Firmware:  "V1.0.0.4B8.8000",
+				WebOK:     true,
+			}
+			if !PopulateInspectFromConfigBin(insUnknown, bk.ConfigPath, "") {
+				t.Fatalf("PopulateInspectFromConfigBin(%q) returned false", unknownModel)
+			}
+			if insUnknown.ProfileID != "sr7110" {
+				t.Fatalf("PopulateInspectFromConfigBin(%q) = %q, want sr7110", unknownModel, insUnknown.ProfileID)
+			}
+		}
 	})
 
 	// 6. ResolveContainerProfile precedence for shared-base vs specific tokens.

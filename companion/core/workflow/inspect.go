@@ -415,9 +415,14 @@ func PopulateInspectFromConfigBin(res *InspectResult, configBinPath, profileID s
 		hintID := ""
 		defaultID := ztecfg.DefaultProfiles()[0].ID
 		defaultDisplay := ztecfg.DefaultProfiles()[0].DisplayName
-		if res.ProfileID != "" && (!strings.EqualFold(res.ProfileID, defaultID) ||
-			(res.WebOK && res.Model != "" && res.Model != defaultDisplay)) {
-			hintID = res.ProfileID
+		if res.ProfileID != "" {
+			if !strings.EqualFold(res.ProfileID, defaultID) {
+				hintID = res.ProfileID
+			} else if res.WebOK && res.Model != "" && res.Model != defaultDisplay {
+				if webProf, ok := ztecfg.ProfileByBoardOrModel(res.Model, ""); ok && strings.EqualFold(webProf.ID, defaultID) {
+					hintID = res.ProfileID
+				}
+			}
 		}
 		if matched, ok, _ := ResolveContainerProfile(hintID, container); ok {
 			profile = matched

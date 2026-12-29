@@ -1317,3 +1317,57 @@ func TestSR7310SharedBaseSR7110ConnectAutoBackupAndListIsolation(t *testing.T) {
 		t.Fatalf("findExistingVerifiedBackupForProfile(sr7110) = (%q, %v), want sr7110 dir", gotSR71, ok)
 	}
 }
+
+func TestSR7110AutoConnectWithEmptyOrUnrecognizedWebModelDoesNotMislabelBE5100(t *testing.T) {
+	sr71Prof, ok := ztecfg.ProfileByID("sr7110")
+	if !ok {
+		t.Fatal("sr7110 profile missing")
+	}
+	sr71Blob := syntheticConfigBlob(t, sr71Prof.Keys[0], `<DM name="HostName" val="ZXSLC SR7110-000000"/>`)
+
+	for _, tc := range []struct {
+		name     string
+		webModel string
+	}{
+		{"empty web model", ""},
+		{"unrecognized web model", "ZTE Router"},
+		{"compact BE5100Pro+ web model", "BE5100Pro+"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wd := t.TempDir()
+			srv := newTestServer(t)
+			srv.baseWorkDir = wd
+			srv.enableProfileStore(t.TempDir())
+			web := &sr7410ConnectFakeWeb{
+				wantPassword: "test-pw",
+				model:        tc.webModel,
+				firmware:     "V1.0.0.4B8.8000",
+				configBlob:   sr71Blob,
+			}
+			srv.deps = offlineDeps()
+			srv.deps.NewWeb = func(workflow.Request) workflow.WebAPI { return web }
+
+			headers := map[string]string{"X-ZTEPlus-Token": srv.token, "Content-Type": "application/json"}
+			rec := do(t, srv.routes(), http.MethodPost, "/api/connect",
+				strings.NewReader(`{"host":"192.168.0.1","profile_id":"auto","web_password":"test-pw","auto_backup":true}`),
+				headers)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/connect = %d: %s", rec.Code, rec.Body.String())
+			}
+			if srv.config().ProfileID != "sr7110" {
+				t.Fatalf("connected active profile = %q, want sr7110", srv.config().ProfileID)
+			}
+
+			items, err := ListBackups(wd)
+			if err != nil {
+				t.Fatalf("ListBackups: %v", err)
+			}
+			if len(items) != 1 || items[0].ProfileID != "sr7110" {
+				t.Fatalf("ListBackups = %+v, want single sr7110 entry", items)
+			}
+			if got, _, ok := findExistingVerifiedBackupForProfile(wd, "192.168.0.1", "be5100"); ok {
+				t.Fatalf("be5100 unexpectedly matched SR7110 backup %q", got)
+			}
+		})
+	}
+}

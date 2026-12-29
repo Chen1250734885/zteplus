@@ -104,6 +104,11 @@ def _parse_go_profile_block(block, constants):
     if m:
         aliases = re.findall(r'"([^"]+)"', m.group(1))
 
+    shared_devinfo_models = []
+    m = re.search(r"\bSharedDevInfoModels:\s*\[\]string\{([^}]*)\}", block)
+    if m:
+        shared_devinfo_models = re.findall(r'"([^"]+)"', m.group(1))
+
     no_plugin = _bool_field("NoPluginPlatform")
     lite = _bool_field("LitePlatform")
     if lite:
@@ -118,6 +123,7 @@ def _parse_go_profile_block(block, constants):
         "id": _str_field("ID"),
         "board": _str_field("BoardType"),
         "aliases": aliases,
+        "shared_devinfo_models": shared_devinfo_models,
         "min_firmware": _str_field("FirmwareMin"),
         "support_tier": tier,
         "autostart": mode or ("owdpts" if lite else "plugininfo"),
@@ -212,6 +218,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(go_profiles[0]["id"], "be5100")
 
         contract = _load_contract()["profiles"]
+        py_by_id = {p["id"]: p for p in zte_cfg.default_profiles()}
         go_by_id = {p["id"]: p for p in go_profiles}
         self.assertEqual(len(go_by_id), len(go_profiles), "duplicate Go profile IDs")
         self.assertEqual(set(go_by_id.keys()), {c["id"] for c in contract})
@@ -221,6 +228,11 @@ class ProfileContractTests(unittest.TestCase):
             g = go_by_id[pid]
             self.assertEqual(g["board"], c["board"], pid)
             self.assertEqual(sorted(g["aliases"]), sorted(c["aliases"]), pid)
+            self.assertEqual(
+                sorted(g["shared_devinfo_models"]),
+                sorted(py_by_id[pid].get("shared_devinfo_models") or []),
+                pid,
+            )
             self.assertEqual(g["min_firmware"], c["min_firmware"], pid)
             self.assertEqual(g["support_tier"], c["support_tier"], pid)
             self.assertEqual(g["autostart"], c["autostart"], pid)
