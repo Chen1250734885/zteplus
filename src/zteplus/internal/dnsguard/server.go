@@ -996,7 +996,7 @@ func (s *Server) ApplyWAN2ResolverConfig(cfg *ResolverConfig, clients []string) 
 	s.wan2 = r
 	s.wan2Clients = clientSet
 	s.resMu.Unlock()
-	if old != nil && old.http != r.http {
+	if old != nil && old.getHTTPClient() != r.getHTTPClient() {
 		old.Close()
 	}
 	return nil
@@ -1083,7 +1083,7 @@ func (s *Server) ApplyResolverConfig(cfg ResolverConfig) error {
 	s.mu.Lock()
 	clear(s.recent[:])
 	s.mu.Unlock()
-	if old != nil && old.http != r.http {
+	if old != nil && old.getHTTPClient() != r.getHTTPClient() {
 		old.Close()
 	}
 	return nil
@@ -1138,6 +1138,21 @@ func (s *Server) UpstreamHealth() []Health {
 
 // ResolverEnabled reports whether the multi-upstream optimiser is active.
 func (s *Server) ResolverEnabled() bool { return s.getResolver() != nil }
+
+// ResetUpstreams drops and recreates pooled DoH transports on both the primary
+// and secondary-WAN resolvers so dead TCP/HTTP2 sockets after a WAN IP change
+// cannot keep stalling queries.
+func (s *Server) ResetUpstreams() {
+	if s == nil {
+		return
+	}
+	if r := s.getResolver(); r != nil {
+		r.resetTransport(true)
+	}
+	if r2 := s.getWAN2Resolver(); r2 != nil {
+		r2.resetTransport(true)
+	}
+}
 
 // resolve consults the cache, then the strategy chain, then stores a cacheable
 // answer.  It is only reachable from the :1054 listener.

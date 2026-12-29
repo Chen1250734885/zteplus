@@ -82,6 +82,10 @@ func (a *App) condition(code, message string, bad bool) {
 		} else {
 			a.queueTrigger("dns_recovered")
 		}
+	case "dns_upstream_failed":
+		if bad {
+			a.publishHealthAlertEvent(code, message)
+		}
 	case "cpu_high", "memory_low", "plugin_low_space":
 		if bad {
 			a.queueTrigger(code)
@@ -118,7 +122,16 @@ func (a *App) inspectHealth() {
 	if free, err := util.FreeSpace(c.Plugins.Dir); err == nil {
 		a.condition("plugin_low_space", "扩展存储区可用空间过低", free < c.Plugins.FlashFloorBytes)
 	}
-	a.checkLocalDNS(a.localDNSNeeded(c), a.safeMode.Load(), a.dns.Running())
+	needed := a.localDNSNeeded(c)
+	paused := a.safeMode.Load()
+	running := a.dns.Running()
+	a.checkLocalDNS(needed, paused, running)
+	samples, failed, _ := a.dns.RecentOutcomes()
+	state := dnsState(needed, paused, running, samples, failed)
+	// Expiring failures alone are not evidence of recovery.
+	if state == "failed" || samples > failed {
+		a.condition("dns_upstream_failed", "本地 DNS 上游解析持续失败，请检查 DNS 上游或外网连接", state == "failed")
+	}
 	for _, kind := range feedKinds {
 		f := a.feedByKind(kind)
 		f.statusMu.RLock()
@@ -163,6 +176,7 @@ func (a *App) checkLocalDNS(needed, paused, running bool) {
 	// With no remaining demand there is no recovery transition.
 	a.health.mu.Lock()
 	delete(a.health.active, "dns_down")
+	delete(a.health.active, "dns_upstream_failed")
 	a.health.mu.Unlock()
 	b := &a.automation
 	b.queueMu.Lock()

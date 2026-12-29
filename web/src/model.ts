@@ -155,6 +155,7 @@ export interface Adblock {
   smart_running?: boolean
   real_running?: boolean
   capture_active?: boolean
+  dns_state?: string
   enabled: boolean
   paused: boolean
   pause_remaining_seconds: number
@@ -769,6 +770,7 @@ export function resolveGuardQuickState(
   if (!adblock.enabled) return { label: '已关闭', tone: 'muted' }
   if (status.safe_mode || status.recovery?.safe_mode) return { label: '安全模式暂停', tone: 'amber' }
   if (adblock.last_error) return { label: '规则应用失败', tone: 'red' }
+  if (adblock.dns_state === 'failed') return { label: '解析异常', tone: 'red' }
   if (!adblock.blocklist_domains && !adblock.blacklist_domains) return { label: '待添加规则', tone: 'amber' }
   if (adblock.paused) return { label: '已暂停', tone: 'amber' }
   const dnsCaptured = isDNSCaptureActive(status)

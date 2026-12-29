@@ -32,7 +32,9 @@ const pauseReasons: Record<string, string> = {
   maintenance: '维护或全局停用', update: '版本待确认', safe_mode: '安全模式', edit: '规则已修改', expired: '插件已失效',
 }
 const advice: Record<string, string> = {
-  dns_down: '本机 DNS 异常，请运行网络体检', cpu_high: 'CPU 持续高负载，请检查插件用量',
+  dns_down: '本机 DNS 异常，请运行网络体检',
+  dns_upstream_failed: '本机 DNS 上游解析持续失败，请检查 DNS 上游配置或外网连接',
+  cpu_high: 'CPU 持续高负载，请检查插件用量',
   memory_low: '可用运行内存偏低，请停用非必要插件', plugin_low_space: '扩展空间不足，请清理旧备份或闲置插件',
   clock_unsynced: '系统时间异常，请同步时钟',
 }
