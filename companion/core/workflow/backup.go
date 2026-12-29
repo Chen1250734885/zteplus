@@ -104,7 +104,7 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 	if err := ztecfg.RoundTripVerify(blob, ztecfg.KeyPair{Key: container.Key, IV: container.IV}); err != nil {
 		return nil, fmt.Errorf("workflow: config.bin 往返校验失败: %w", err)
 	}
-	xmlHint, xmlHintMatched := profileHintFromXML(container.XML, container.Key)
+	xmlHint := inspectXMLProfileHint(container.XML, container.Key)
 	if autoProfile {
 		if profileMatchedByWeb {
 			if !profile.AcceptsKey(container.Key) {
@@ -113,12 +113,12 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 				}
 				return nil, fmt.Errorf("workflow: 原厂页面报告机型属于档案 %s，但 config.bin 密钥 %s 与该档案不匹配，存在身份冲突，已中止备份", profile.ID, container.Key)
 			}
-			if xmlHintMatched && !strings.EqualFold(xmlHint.ID, profile.ID) {
-				return nil, fmt.Errorf("workflow: 原厂页面报告机型属于档案 %s（%s），但 config.bin DevInfo 报告机型属于档案 %s，存在身份冲突，已中止备份", profile.ID, webProfileID, xmlHint.ID)
+			if xmlHint.matched && !strings.EqualFold(xmlHint.profile.ID, profile.ID) && !profile.AcceptsSharedDevInfo(xmlHint.rawValue) {
+				return nil, fmt.Errorf("workflow: 原厂页面报告机型属于档案 %s（%s），但 config.bin DevInfo 报告机型属于档案 %s，存在身份冲突，已中止备份", profile.ID, webProfileID, xmlHint.profile.ID)
 			}
 		} else {
-			if xmlHintMatched {
-				profile = xmlHint
+			if xmlHint.matched {
+				profile = xmlHint.profile
 			} else if matched, ok, _ := ResolveContainerProfile("", container); ok {
 				profile = matched
 			}
@@ -130,8 +130,8 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 			}
 			return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但 config.bin 密钥 %s 与该档案不匹配，已中止备份", profile.ID, container.Key)
 		}
-		if xmlHintMatched && !strings.EqualFold(xmlHint.ID, profile.ID) {
-			return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但 config.bin DevInfo 报告机型属于档案 %s，已中止备份", profile.ID, xmlHint.ID)
+		if xmlHint.matched && !strings.EqualFold(xmlHint.profile.ID, profile.ID) && !profile.AcceptsSharedDevInfo(xmlHint.rawValue) {
+			return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但 config.bin DevInfo 报告机型属于档案 %s，已中止备份", profile.ID, xmlHint.profile.ID)
 		}
 	}
 	Emit(emit, StepBackup, TotalSteps, "往返校验通过",
@@ -258,7 +258,8 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 			device["boardtype"] = boardType
 			if matched, ok := ztecfg.ProfileByBoardOrModel("", boardType); ok {
 				if autoProfile {
-					if (profileMatchedByWeb || xmlHintMatched) && !strings.EqualFold(matched.ID, profile.ID) {
+					if (profileMatchedByWeb || xmlHint.matched) && !strings.EqualFold(matched.ID, profile.ID) &&
+						!(xmlHint.matched && !profileMatchedByWeb && matched.AcceptsKey(container.Key) && matched.AcceptsSharedDevInfo(xmlHint.rawValue)) {
 						_ = os.RemoveAll(dir)
 						return nil, fmt.Errorf("workflow: 此前识别机型档案为 %s，但路由器 boardtype=%s 属于机型档案 %s，存在身份冲突，已中止备份", profile.ID, boardType, matched.ID)
 					}

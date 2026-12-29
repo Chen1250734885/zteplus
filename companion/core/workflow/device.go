@@ -182,27 +182,69 @@ func assertStockRowsUntouched(before, after []PluginInfoRow) error {
 	return nil
 }
 
-// profileHintFromXML inspects DevInfo.ModelName, DevInfo.ProductClass, and
-// DevInfo.HostName (in priority order, tolerant of XML attribute ordering)
-// inside a decoded stock XML document to distinguish sibling models that share
-// the same Type-4 encryption key (such as be5100 and sr7310). Any matched
-// profile must also accept containerKey.
-func profileHintFromXML(xmlDoc []byte, containerKey string) (ztecfg.DeviceProfile, bool) {
-	tbl := extractXMLTable(xmlDoc, "DevInfo")
-	if tbl == "" {
-		return ztecfg.DeviceProfile{}, false
+type xmlProfileHint struct {
+	profile   ztecfg.DeviceProfile
+	rawValue  string
+	matched   bool
+	ambiguous bool
+}
+
+func isSharedDevInfoHint(matched ztecfg.DeviceProfile, val, containerKey string) bool {
+	for _, other := range ztecfg.DefaultProfiles() {
+		if strings.EqualFold(other.ID, matched.ID) {
+			continue
+		}
+		if containerKey != "" && !other.AcceptsKey(containerKey) {
+			continue
+		}
+		if other.AcceptsSharedDevInfo(val) {
+			return true
+		}
 	}
-	fields := parseDMFields(tbl)
+	return false
+}
+
+func matchDevInfoFields(fields map[string]string, containerKey string) xmlProfileHint {
+	var fallback xmlProfileHint
 	for _, name := range []string{"ModelName", "ProductClass", "HostName"} {
 		val := strings.TrimSpace(fields[name])
 		if val == "" {
 			continue
 		}
-		if matched, ok := ztecfg.ProfileByBoardOrModel(val, ""); ok && matched.AcceptsKey(containerKey) {
-			return matched, true
+		matched, ok := ztecfg.ProfileByBoardOrModel(val, "")
+		if !ok {
+			continue
+		}
+		if containerKey != "" && !matched.AcceptsKey(containerKey) {
+			continue
+		}
+		if !isSharedDevInfoHint(matched, val, containerKey) {
+			return xmlProfileHint{profile: matched, rawValue: val, matched: true}
+		}
+		if !fallback.matched {
+			fallback = xmlProfileHint{profile: matched, rawValue: val, matched: true, ambiguous: true}
 		}
 	}
-	return ztecfg.DeviceProfile{}, false
+	return fallback
+}
+
+func inspectXMLProfileHint(xmlDoc []byte, containerKey string) xmlProfileHint {
+	tbl := extractXMLTable(xmlDoc, "DevInfo")
+	if tbl == "" {
+		return xmlProfileHint{}
+	}
+	return matchDevInfoFields(parseDMFields(tbl), containerKey)
+}
+
+// profileHintFromXML inspects DevInfo.ModelName, DevInfo.ProductClass, and
+// DevInfo.HostName (in priority order, tolerant of XML attribute ordering)
+// inside a decoded stock XML document to distinguish sibling models that share
+// the same Type-4 encryption key (such as be5100 and sr7310). Any matched
+// profile must also accept containerKey. Specific sibling hints take precedence
+// over shared firmware-base tokens such as SR7110.
+func profileHintFromXML(xmlDoc []byte, containerKey string) (ztecfg.DeviceProfile, bool) {
+	hint := inspectXMLProfileHint(xmlDoc, containerKey)
+	return hint.profile, hint.matched
 }
 
 // probeTransportProfile resolves a router's DeviceProfile over a live SSH/Telnet
@@ -227,31 +269,31 @@ func probeTransportProfile(ctx context.Context, tr Transport, liveBT string) (zt
 	if tbl == "" {
 		tbl = out
 	}
-	fields := parseDMFields(tbl)
-	for _, key := range []string{"ModelName", "ProductClass", "HostName"} {
-		val := strings.TrimSpace(fields[key])
-		if val == "" {
-			continue
-		}
-		if matched, ok := ztecfg.ProfileByBoardOrModel(val, ""); ok {
-			return matched, true
-		}
-	}
-	return ztecfg.DeviceProfile{}, false
+	hint := matchDevInfoFields(parseDMFields(tbl), "")
+	return hint.profile, hint.matched
 }
 
 // ResolveContainerProfile determines the owning DeviceProfile for a decoded
 // Type-4 config.bin container using a single unified precedence across
 // workflow and localui:
-//  1. Explicit DevInfo (ModelName / ProductClass / HostName) hint that accepts c.Key.
+//  1. Explicit DevInfo (ModelName / ProductClass / HostName) hint that accepts
+//     c.Key; when DevInfo only carries a shared firmware-base token (such as
+//     SR7110 on 4B8 siblings SR7310/SR7100), a verified non-"auto"
+//     manifestProfileID that accepts both c.Key and that shared token is kept.
 //  2. Non-"auto" manifestProfileID that accepts c.Key.
 //  3. Container key ownership via ztecfg.ProfileByKey(c.Key) (fromKeyOnly=true).
 func ResolveContainerProfile(manifestProfileID string, c *ztecfg.Container) (prof ztecfg.DeviceProfile, ok bool, fromKeyOnly bool) {
 	if c == nil {
 		return ztecfg.DeviceProfile{}, false, false
 	}
-	if matched, found := profileHintFromXML(c.XML, c.Key); found {
-		return matched, true, false
+	hint := inspectXMLProfileHint(c.XML, c.Key)
+	if hint.matched {
+		if hint.ambiguous && !isAutoProfileID(manifestProfileID) {
+			if mp, found := ztecfg.ProfileByID(manifestProfileID); found && mp.AcceptsKey(c.Key) && mp.AcceptsSharedDevInfo(hint.rawValue) {
+				return mp, true, false
+			}
+		}
+		return hint.profile, true, false
 	}
 	if !isAutoProfileID(manifestProfileID) {
 		if mp, found := ztecfg.ProfileByID(manifestProfileID); found && mp.AcceptsKey(c.Key) {

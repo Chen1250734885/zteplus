@@ -397,6 +397,66 @@ class SR7410ContainerRoundTripTests(unittest.TestCase):
         rep_7110_pro, _ = zte_cfg.roundtrip_report(zte_cfg.encode(xml_7110_pro, key_str, iv_str, 65536))
         self.assertEqual(rep_7110_pro["profile_id"], "sr7110")
 
+    def test_shared_4b8_sr7110_devinfo_allows_pinned_sr7310_and_preserves_conflicts(self):
+        sr7310 = zte_cfg.profile_by_id("sr7310")
+        be5100 = zte_cfg.profile_by_id("be5100")
+        sr7110 = zte_cfg.profile_by_id("sr7110")
+        key_str, iv_str = sr7310["keys"][0]
+
+        for val, want in [
+            ("SR7110", True),
+            ("ZXSLC SR7110", True),
+            ("ZXSLC SR7110-000000", True),
+            ("E3710P", False),
+            ("BE5100 Pro+", False),
+            ("BE5100 Pro+ / ZXSLC SR7110", False),
+            ("ZXSLC SR7110A", False),
+            ("ZXSLC SR7110 / SR7999", False),
+            ("ZXSLC SR7100", False),
+        ]:
+            self.assertEqual(zte_cfg.profile_accepts_shared_devinfo(sr7310, val), want, val)
+        self.assertTrue(zte_cfg.profile_accepts_shared_devinfo(be5100, "ZXSLC SR7110"))
+        self.assertFalse(zte_cfg.profile_accepts_shared_devinfo(sr7110, "ZXSLC SR7110"))
+
+        # Pinned sr7310 and be5100 accept shared-base SR7110 DevInfo in any field.
+        for field_xml in (
+            b'<DM name="ModelName" val="ZXSLC SR7110"/>',
+            b'<DM name="ProductClass" val="ZXSLC SR7110"/>',
+            b'<DM name="HostName" val="ZXSLC SR7110-000000"/>',
+        ):
+            xml = b'<DB><Tbl name="DevInfo" RowCount="1"><Row No="0">' + field_xml + b"</Row></Tbl></DB>\n"
+            blob = zte_cfg.encode(xml, key_str, iv_str, 65536)
+            for pid in ("sr7310", "be5100", "sr7110"):
+                rep, _ = zte_cfg.roundtrip_report(blob, profile_id=pid)
+                self.assertTrue(rep["byte_identical"])
+                self.assertEqual(rep["profile_id"], pid)
+            rep_auto, _ = zte_cfg.roundtrip_report(blob, profile_id="auto")
+            self.assertEqual(rep_auto["profile_id"], "sr7110")
+
+        # Specific SR7310 HostName overrides shared-base SR7110 ModelName even in auto mode.
+        xml_mixed = (
+            b'<DB><Tbl name="DevInfo" RowCount="1"><Row No="0">'
+            b'<DM name="ModelName" val="ZXSLC SR7110"/>'
+            b'<DM name="HostName" val="ZXSLC SR7310-000000"/>'
+            b"</Row></Tbl></DB>\n"
+        )
+        blob_mixed = zte_cfg.encode(xml_mixed, key_str, iv_str, 65536)
+        rep_mixed, _ = zte_cfg.roundtrip_report(blob_mixed, profile_id="auto")
+        self.assertEqual(rep_mixed["profile_id"], "sr7310")
+        with self.assertRaisesRegex(ValueError, "profile conflict"):
+            zte_cfg.roundtrip_report(blob_mixed, profile_id="sr7110")
+
+        # Unique SR7110 markers or BE5100 markers still fail closed for pinned sr7310.
+        for bad_val in ("E3710P", "BE5100 Pro+", "BE5100 Pro+ / ZXSLC SR7110", "ZXSLC SR7100"):
+            xml_bad = (
+                b'<DB><Tbl name="DevInfo" RowCount="1"><Row No="0">'
+                b'<DM name="ModelName" val="' + bad_val.encode("utf-8") + b'"/>'
+                b"</Row></Tbl></DB>\n"
+            )
+            blob_bad = zte_cfg.encode(xml_bad, key_str, iv_str, 65536)
+            with self.assertRaisesRegex(ValueError, "profile conflict"):
+                zte_cfg.roundtrip_report(blob_bad, profile_id="sr7310")
+
     def test_plain_size_multiple_of_16_adds_full_zero_block(self):
         import struct
         from aes_pure import cbc_decrypt

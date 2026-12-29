@@ -408,3 +408,338 @@ func TestSR7310StaleManifestRestoreStockTuningAndBackupXMLDetection(t *testing.T
 		t.Fatalf("BackupStock(pinned be5100 on SR7310 XML) err = %v, want sr7310 mismatch abort", err)
 	}
 }
+
+func TestSR7310SharedBaseSR7110DevInfoBackupInspectTuningRestore(t *testing.T) {
+	// Issue #52: BE6800 Pro+ (ZXSLC SR7310, V1.0.0.4B8.8000) shares the 4B8
+	// firmware base (FwDescription: ZXSLC SR7110, SR7110Key80718010). A stock
+	// config.bin whose DevInfo carries the shared base code SR7110 in
+	// ModelName, ProductClass, or HostName must succeed in auto and pinned
+	// sr7310 workflows while keeping cross-model protections intact.
+	cases := []struct {
+		name       string
+		devInfoXML string
+	}{
+		{
+			name:       "ModelName shared SR7110",
+			devInfoXML: `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7110"/></Row></Tbl>`,
+		},
+		{
+			name:       "ProductClass shared SR7110",
+			devInfoXML: `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ProductClass" val="ZXSLC SR7110"/></Row></Tbl>`,
+		},
+		{
+			name:       "HostName shared SR7110",
+			devInfoXML: `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="HostName" val="ZXSLC SR7110-000000"/></Row></Tbl>`,
+		},
+		{
+			name:       "ModelName shared SR7110 with SR7310 HostName",
+			devInfoXML: `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7110"/><DM name="HostName" val="ZXSLC SR7310-000000"/></Row></Tbl>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			blob := syntheticSharedKeyBlobWithDevInfo(t, tc.devInfoXML)
+			workDir := t.TempDir()
+			newDeps := func() (Deps, *fakeWeb) {
+				web := &fakeWeb{
+					password:   "test-pw",
+					configBlob: blob,
+					deviceInfo: WebDeviceInfo{
+						Model:    "ZXSLC SR7310",
+						Firmware: "V1.0.0.4B8.8000",
+						Hardware: "V1.0.0",
+						Serial:   "SR7310-UNIT-001",
+					},
+				}
+				sh := newFakeShell()
+				sh.commands["cat /proc/capability/boardtype 2>/dev/null"] = fakeResult{stdout: "type : SR7310\n", code: 0}
+				return Deps{
+					NewWeb:  func(Request) WebAPI { return web },
+					OpenSSH: func(context.Context, Request) (Transport, error) { return sh, nil },
+					Probe:   func(context.Context, string, int, time.Duration) bool { return false },
+				}, web
+			}
+
+			// 1. Auto-detect BackupStock resolves and saves as sr7310.
+			depsAuto, _ := newDeps()
+			resAuto, err := BackupStock(context.Background(), Request{
+				Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: workDir, ProfileID: "auto",
+			}, depsAuto, nil)
+			if err != nil {
+				t.Fatalf("BackupStock(auto): %v", err)
+			}
+			if resAuto.ProfileID != "sr7310" || !resAuto.CleanStock {
+				t.Fatalf("BackupStock(auto) = (%q, clean=%v), want (sr7310, true)", resAuto.ProfileID, resAuto.CleanStock)
+			}
+
+			// 2. Pinned sr7310 BackupStock also succeeds as sr7310.
+			depsPinned, _ := newDeps()
+			resPinned, err := BackupStock(context.Background(), Request{
+				Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: t.TempDir(), ProfileID: "sr7310",
+			}, depsPinned, nil)
+			if err != nil {
+				t.Fatalf("BackupStock(pinned sr7310): %v", err)
+			}
+			if resPinned.ProfileID != "sr7310" {
+				t.Fatalf("BackupStock(pinned sr7310) profile = %q, want sr7310", resPinned.ProfileID)
+			}
+
+			// 3. PopulateInspectFromConfigBin preserves sr7310 without regressing to sr7110.
+			inspectRes := &InspectResult{
+				Host:      "192.168.0.1",
+				ProfileID: "sr7310",
+				Model:     "ZXSLC SR7310",
+				Firmware:  "V1.0.0.4B8.8000",
+				WebOK:     true,
+			}
+			if !PopulateInspectFromConfigBin(inspectRes, resAuto.ConfigPath, "") {
+				t.Fatal("PopulateInspectFromConfigBin returned false")
+			}
+			if inspectRes.ProfileID != "sr7310" {
+				t.Fatalf("PopulateInspectFromConfigBin clobbered profile_id to %q, want sr7310", inspectRes.ProfileID)
+			}
+
+			// 4. Stock tuning backup discovery matches sr7310 and still isolates sr7110/be5100.
+			cand, err := findVerifiedBackupForStockTuning(workDir, "192.168.0.1", "sr7310", "V1.0.0.4B8.8000")
+			if err != nil || cand == nil || cand.ProfileID != "sr7310" {
+				t.Fatalf("findVerifiedBackupForStockTuning(sr7310) = (%+v, %v), want sr7310", cand, err)
+			}
+			for _, other := range []string{"sr7110", "be5100"} {
+				if got, err := findVerifiedBackupForStockTuning(workDir, "192.168.0.1", other, "V1.0.0.4B8.8000"); err != nil || got != nil {
+					t.Fatalf("findVerifiedBackupForStockTuning(%s) = (%+v, %v), want nil", other, got, err)
+				}
+			}
+
+			// 5. Restoring the device's own verified sr7310 backup succeeds.
+			depsRestore, webRestore := newDeps()
+			if _, err := RestoreStock(context.Background(), Request{
+				Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: workDir,
+			}, depsRestore, RestoreOptions{
+				Tier:             RestoreFull,
+				ConfirmFull:      true,
+				RestoreConfigBin: true,
+				ConfigBinPath:    resAuto.ConfigPath,
+			}, nil); err != nil {
+				t.Fatalf("RestoreStock(own sr7310 backup): %v", err)
+			}
+			if len(webRestore.uploaded) != 1 {
+				t.Fatalf("expected 1 uploaded config.bin, got %d", len(webRestore.uploaded))
+			}
+		})
+	}
+}
+
+func TestSR7310SharedBaseCrossModelProtectionsRemainStrict(t *testing.T) {
+	// 1. Unique SR7110 identifiers (E3710P / BE5100 Pro+) or another sibling
+	// (SR7100) must still abort BackupStock on SR7310 in both auto and pinned modes.
+	rejectDevInfos := []struct {
+		name string
+		xml  string
+	}{
+		{"unique E3710P", `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="E3710P"/></Row></Tbl>`},
+		{"unique BE5100 Pro+", `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="BE5100 Pro+"/></Row></Tbl>`},
+		{"combined BE5100 Pro+ and SR7110", `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="BE5100 Pro+ / ZXSLC SR7110"/></Row></Tbl>`},
+		{"shared SR7110 with BE5100 ProductClass", `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7110"/><DM name="ProductClass" val="ZXSLC SR7100"/></Row></Tbl>`},
+		{"explicit BE5100 ModelName", `<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7100"/></Row></Tbl>`},
+	}
+	for _, tc := range rejectDevInfos {
+		t.Run(tc.name, func(t *testing.T) {
+			blob := syntheticSharedKeyBlobWithDevInfo(t, tc.xml)
+			deps := Deps{
+				NewWeb: func(Request) WebAPI {
+					return &fakeWeb{
+						password:   "test-pw",
+						configBlob: blob,
+						deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7310", Firmware: "V1.0.0.4B8.8000"},
+					}
+				},
+				Probe: func(context.Context, string, int, time.Duration) bool { return false },
+			}
+			for _, pid := range []string{"auto", "sr7310"} {
+				if _, err := BackupStock(context.Background(), Request{
+					Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: t.TempDir(), ProfileID: pid,
+				}, deps, nil); err == nil {
+					t.Fatalf("BackupStock(profile=%s) on %s unexpectedly succeeded", pid, tc.name)
+				}
+			}
+		})
+	}
+
+	// 2. Restoring a genuine SR7110 backup (manifested as sr7110 or loose raw .bin
+	// without manifest) onto SR7310 must still be rejected before upload.
+	t.Run("rejects manifested and raw SR7110 backups on SR7310 restore", func(t *testing.T) {
+		sr7110Blob := syntheticSR7110ConfigBlob(t, "ZXSLC SR7110-000000")
+		sr7110WorkDir := t.TempDir()
+		sr7110Web := &fakeWeb{
+			password:   "test-pw",
+			configBlob: sr7110Blob,
+			deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7110", Firmware: "V1.0.0.4B8.8000", Serial: "SR7110-SN-001"},
+		}
+		sr7110Bk, err := BackupStock(context.Background(), Request{
+			Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: sr7110WorkDir,
+		}, Deps{
+			NewWeb: func(Request) WebAPI { return sr7110Web },
+			Probe:  func(context.Context, string, int, time.Duration) bool { return false },
+		}, nil)
+		if err != nil {
+			t.Fatalf("BackupStock(sr7110): %v", err)
+		}
+
+		rawPath := t.TempDir() + "/sr7110-raw.bin"
+		if err := os.WriteFile(rawPath, sr7110Blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for label, cfgPath := range map[string]string{
+			"manifested sr7110": sr7110Bk.ConfigPath,
+			"raw sr7110 .bin":   rawPath,
+		} {
+			sr73Web := &fakeWeb{
+				password:   "test-pw",
+				configBlob: sr7110Blob,
+				deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7310", Firmware: "V1.0.0.4B8.8000", Serial: "SR7310-SN-002"},
+			}
+			sh := newFakeShell()
+			sh.commands["cat /proc/capability/boardtype 2>/dev/null"] = fakeResult{stdout: "type : SR7310\n", code: 0}
+			_, err := RestoreStock(context.Background(), Request{
+				Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: t.TempDir(),
+			}, Deps{
+				NewWeb:  func(Request) WebAPI { return sr73Web },
+				OpenSSH: func(context.Context, Request) (Transport, error) { return sh, nil },
+				Probe:   func(context.Context, string, int, time.Duration) bool { return false },
+			}, RestoreOptions{
+				Tier: RestoreFull, ConfirmFull: true, RestoreConfigBin: true, ConfigBinPath: cfgPath,
+			}, nil)
+			if err == nil || !strings.Contains(err.Error(), "不一致") || len(sr73Web.uploaded) != 0 {
+				t.Fatalf("RestoreStock(%s onto SR7310) = (err=%v, uploads=%d), want mismatch rejection with 0 uploads",
+					label, err, len(sr73Web.uploaded))
+			}
+		}
+	})
+
+	// 3. Pinning sr7310 against a real SR7110 Web UI still fails closed.
+	t.Run("rejects pinned sr7310 on real SR7110 web", func(t *testing.T) {
+		sr7110Blob := syntheticSR7110ConfigBlob(t, "ZXSLC SR7110-000000")
+		deps := Deps{
+			NewWeb: func(Request) WebAPI {
+				return &fakeWeb{
+					password:   "test-pw",
+					configBlob: sr7110Blob,
+					deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7110", Firmware: "V1.0.0.4B8.8000"},
+				}
+			},
+			Probe: func(context.Context, string, int, time.Duration) bool { return false },
+		}
+		if _, err := BackupStock(context.Background(), Request{
+			Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: t.TempDir(), ProfileID: "sr7310",
+		}, deps, nil); err == nil || !strings.Contains(err.Error(), "sr7110") {
+			t.Fatalf("BackupStock(pinned sr7310 on real SR7110) err = %v, want sr7110 mismatch", err)
+		}
+	})
+
+	// 4. When Web omits Model but SSH boardtype confirms SR7310, auto backup
+	// promotes a shared-base SR7110 DevInfo backup to sr7310 cleanly.
+	t.Run("missing web model promotes shared SR7110 DevInfo via SSH boardtype SR7310", func(t *testing.T) {
+		blob := syntheticSharedKeyBlobWithDevInfo(t,
+			`<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="HostName" val="ZXSLC SR7110-000000"/></Row></Tbl>`)
+		sh := newFakeShell()
+		sh.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{stdout: "V1.0.0.4B8.8000\n", code: 0}
+		sh.commands["cat /proc/capability/boardtype 2>/dev/null"] = fakeResult{stdout: "type : SR7310\n", code: 0}
+		deps := Deps{
+			NewWeb: func(Request) WebAPI {
+				return &fakeWeb{
+					password:   "test-pw",
+					configBlob: blob,
+					deviceInfo: WebDeviceInfo{Model: "", Firmware: "V1.0.0.4B8.8000"},
+				}
+			},
+			OpenSSH: func(context.Context, Request) (Transport, error) { return sh, nil },
+			Probe:   func(context.Context, string, int, time.Duration) bool { return true },
+		}
+		bk, err := BackupStock(context.Background(), Request{
+			Host: "192.168.0.1", WebPassword: "test-pw", WorkDir: t.TempDir(), ProfileID: "auto",
+		}, deps, nil)
+		if err != nil {
+			t.Fatalf("BackupStock(auto, missing web model + SSH boardtype SR7310): %v", err)
+		}
+		if bk.ProfileID != "sr7310" {
+			t.Fatalf("BackupStock profile = %q, want sr7310", bk.ProfileID)
+		}
+	})
+
+	// 5. BE5100 (SR7100) also shares the 4B8 SR7110 base and keeps its own
+	// identity in BackupStock and PopulateInspectFromConfigBin.
+	t.Run("BE5100 with shared SR7110 DevInfo keeps be5100 identity", func(t *testing.T) {
+		blob := syntheticSharedKeyBlobWithDevInfo(t,
+			`<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ProductClass" val="ZXSLC SR7110"/></Row></Tbl>`)
+		deps := Deps{
+			NewWeb: func(Request) WebAPI {
+				return &fakeWeb{
+					password:   "test-pw",
+					configBlob: blob,
+					deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7100", Firmware: "V1.0.0.4B8.8000"},
+				}
+			},
+			Probe: func(context.Context, string, int, time.Duration) bool { return false },
+		}
+		bk, err := BackupStock(context.Background(), Request{
+			Host: "192.168.5.1", WebPassword: "test-pw", WorkDir: t.TempDir(), ProfileID: "auto",
+		}, deps, nil)
+		if err != nil {
+			t.Fatalf("BackupStock(BE5100 with shared SR7110 DevInfo): %v", err)
+		}
+		if bk.ProfileID != "be5100" {
+			t.Fatalf("BackupStock profile = %q, want be5100", bk.ProfileID)
+		}
+		ins := &InspectResult{
+			Host:      "192.168.5.1",
+			ProfileID: "be5100",
+			Model:     "ZXSLC SR7100",
+			Firmware:  "V1.0.0.4B8.8000",
+			WebOK:     true,
+		}
+		if !PopulateInspectFromConfigBin(ins, bk.ConfigPath, "") {
+			t.Fatal("PopulateInspectFromConfigBin returned false")
+		}
+		if ins.ProfileID != "be5100" {
+			t.Fatalf("PopulateInspectFromConfigBin clobbered be5100 to %q", ins.ProfileID)
+		}
+	})
+
+	// 6. ResolveContainerProfile precedence for shared-base vs specific tokens.
+	t.Run("ResolveContainerProfile shared-base precedence", func(t *testing.T) {
+		cShared, err := ztecfg.DecodeAuto(syntheticSharedKeyBlobWithDevInfo(t,
+			`<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="HostName" val="ZXSLC SR7110-000000"/></Row></Tbl>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prof, ok, fromKey := ResolveContainerProfile("sr7310", cShared); !ok || prof.ID != "sr7310" || fromKey {
+			t.Fatalf("ResolveContainerProfile(sr7310, shared SR7110) = (%q, %v, %v), want (sr7310, true, false)", prof.ID, ok, fromKey)
+		}
+		if prof, ok, fromKey := ResolveContainerProfile("sr7110", cShared); !ok || prof.ID != "sr7110" || fromKey {
+			t.Fatalf("ResolveContainerProfile(sr7110, shared SR7110) = (%q, %v, %v), want (sr7110, true, false)", prof.ID, ok, fromKey)
+		}
+		if prof, ok, fromKey := ResolveContainerProfile("", cShared); !ok || prof.ID != "sr7110" || fromKey {
+			t.Fatalf("ResolveContainerProfile('', shared SR7110) = (%q, %v, %v), want (sr7110, true, false)", prof.ID, ok, fromKey)
+		}
+
+		cUniqueProPlus, err := ztecfg.DecodeAuto(syntheticSharedKeyBlobWithDevInfo(t,
+			`<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="BE5100 Pro+"/></Row></Tbl>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prof, ok, fromKey := ResolveContainerProfile("sr7310", cUniqueProPlus); !ok || prof.ID != "sr7110" || fromKey {
+			t.Fatalf("ResolveContainerProfile(sr7310, BE5100 Pro+) = (%q, %v, %v), want (sr7110, true, false)", prof.ID, ok, fromKey)
+		}
+
+		cMixed, err := ztecfg.DecodeAuto(syntheticSharedKeyBlobWithDevInfo(t,
+			`<Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7110"/><DM name="HostName" val="ZXSLC SR7310-000000"/></Row></Tbl>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prof, ok, fromKey := ResolveContainerProfile("", cMixed); !ok || prof.ID != "sr7310" || fromKey {
+			t.Fatalf("ResolveContainerProfile('', mixed SR7110+SR7310) = (%q, %v, %v), want (sr7310, true, false)", prof.ID, ok, fromKey)
+		}
+	})
+}

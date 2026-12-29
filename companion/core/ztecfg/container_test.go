@@ -997,3 +997,57 @@ func TestProfileCapabilitiesAndValidation(t *testing.T) {
 		t.Fatal("RegisterProfile accepted NoPluginPlatform=false with LitePlatform=true")
 	}
 }
+
+func TestAcceptsSharedDevInfo(t *testing.T) {
+	sr7310, ok := ProfileByID("sr7310")
+	if !ok {
+		t.Fatal("sr7310 profile missing")
+	}
+	be5100, ok := ProfileByID("be5100")
+	if !ok {
+		t.Fatal("be5100 profile missing")
+	}
+	sr7110, ok := ProfileByID("sr7110")
+	if !ok {
+		t.Fatal("sr7110 profile missing")
+	}
+	sr7420, ok := ProfileByID("sr7420")
+	if !ok {
+		t.Fatal("sr7420 profile missing")
+	}
+
+	cases := []struct {
+		prof DeviceProfile
+		val  string
+		want bool
+	}{
+		// Shared 4B8 base tokens accepted by sr7310 and be5100.
+		{sr7310, "SR7110", true},
+		{sr7310, "ZXSLC SR7110", true},
+		{sr7310, "ZXSLC SR7110-000000", true},
+		{sr7310, "zxslc sr7110", true},
+		{be5100, "ZXSLC SR7110", true},
+		{be5100, "ZXSLC SR7110-000000", true},
+		// Unique sr7110 or other-sibling tokens must NOT be treated as shared base.
+		{sr7310, "E3710P", false},
+		{sr7310, "BE5100 Pro+", false},
+		{sr7310, "BE5100 Pro+ / ZXSLC SR7110", false},
+		{sr7310, "E3710P / SR7110", false},
+		{sr7310, "ZXSLC SR7110A", false},
+		{sr7310, "ZXSLC SR7110 / SR7999", false},
+		{sr7310, "ZXSLC SR7100", false},
+		{sr7310, "ZXSLC SR7410", false},
+		{be5100, "BE5100 Pro+", false},
+		{be5100, "BE5100 Pro+ / ZXSLC SR7110", false},
+		{be5100, "ZXSLC SR7310", false},
+		// Profiles without shared base declarations reject everything.
+		{sr7110, "ZXSLC SR7110", false},
+		{sr7110, "ZXSLC SR7310", false},
+		{sr7420, "ZXSLC SR7410", false},
+	}
+	for _, tc := range cases {
+		if got := tc.prof.AcceptsSharedDevInfo(tc.val); got != tc.want {
+			t.Errorf("%s.AcceptsSharedDevInfo(%q) = %v, want %v", tc.prof.ID, tc.val, got, tc.want)
+		}
+	}
+}
