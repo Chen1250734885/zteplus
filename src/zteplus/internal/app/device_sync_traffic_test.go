@@ -111,6 +111,14 @@ func TestAppSyncStockAliasesAndPushBack(t *testing.T) {
 		t.Fatalf("device 02 alias changed unexpectedly: %+v", d)
 	}
 
+	// 1b. Pushing device alias before saving stock :80 credential returns clear guidance
+	// noting that AI MCP does not need to be enabled.
+	if err := a.SetStockDeviceName(t.Context(), "02:11:22:33:44:01", "未验证测试"); err == nil ||
+		!strings.Contains(err.Error(), "尚未验证并保存原厂后台密码") ||
+		!strings.Contains(err.Error(), "无需开启 AI 接口") {
+		t.Fatalf("SetStockDeviceName without saved credential = %v, want unsaved credential guidance", err)
+	}
+
 	// 2. Verify stock :80 credential (without enabling AI MCP!) and push-back rename.
 	if _, err := sw.VerifyAndSave(t.Context(), "admin-pass", false); err != nil {
 		t.Fatalf("VerifyAndSave: %v", err)

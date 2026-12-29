@@ -231,7 +231,7 @@ function Login({
                   void action.run(() => submit(data))
                 }}
               >
-                <input type="hidden" name="username" value="admin" autoComplete="username" />
+                <input type="hidden" name="username" value="zteplus-admin" autoComplete="username" />
                 <Password
                   label={t.password}
                   name="password"
@@ -284,6 +284,7 @@ function Login({
                   {setup ? t.createButton : t.loginButton}
                   <ArrowRight />
                 </Button>
+                {!setup && <small class="login-help">{t.forgotPasswordHint}</small>}
               </form>
             </>
           ) : error ? (
@@ -341,7 +342,7 @@ function Account({ close, leave }: Close & { leave: () => void }) {
           }}
         >
           <fieldset>
-            <input type="hidden" name="username" value="admin" autoComplete="username" />
+            <input type="hidden" name="username" value="zteplus-admin" autoComplete="username" />
             <Password label={t.currentPassword} name="current" autoComplete="current-password" />
             <Password
               label={t.newPassword}
@@ -385,7 +386,7 @@ function Account({ close, leave }: Close & { leave: () => void }) {
             leave()
           }}
         >
-          将立即清除所有已登录手机、电脑的会话（包括勾选了长期保持的设备），所有终端都需要重新输入管理密码登录。
+          将立即清除所有已登录手机、电脑的会话（包括勾选了长期保持的设备），所有终端都需要重新输入 ZTEPlus 面板密码登录。
         </Confirm>
       )}
     </Modal>

@@ -13,7 +13,7 @@
 | **查看自己手里的路由器是否支持** | [`兼容性矩阵`](COMPATIBILITY.md) · [`真机硬件档案`](devices/README.md) |
 | **为其他中兴路由器提交适配 PR（支持 AI 辅助）** | [`新机型适配与 PR 规范`](DEVICE-ADAPTATION.md) → [`BE7200 Pro+ 实战案例`](devices/CASE-STUDY-SR7410.md) → [`AI 适配技能`](../skills/zteplus-device-adapt/SKILL.md) & [`AGENTS.md`](../AGENTS.md) |
 | **让 AI 助手通过 MCP 运维路由器** | [`AI 运维技能手册`](../skills/zteplus-router/SKILL.md) · [`原厂底层联合调优设计`](design/MCP-STOCK-TUNING-DESIGN.md) · [`API 与 MCP 契约`](design/API-CONTRACT.md) |
-| **参与前后端或工具箱开发** | [`总体架构设计`](design/ARCHITECTURE-DESIGN.md) · [`五端工具箱架构`](design/COMPANION-ARCHITECTURE.md) · [`Web 控制台开发`](../web/README.md) · [`贡献指南`](../CONTRIBUTING.md) |
+| **参与前后端或工具箱开发** | [`总体架构设计`](design/ARCHITECTURE-DESIGN.md) · [`五端工具箱架构`](design/COMPANION-ARCHITECTURE.md) · [`密码体系拓扑与引导规范`](design/PASSWORD-TOPOLOGY.md) · [`Web 控制台开发`](../web/README.md) · [`贡献指南`](../CONTRIBUTING.md) |
 | **查看架构原则、里程碑与中远期路线图** | [`演进路线图`](ROADMAP.md) · [`插件生态与长期兼容`](design/PLUGIN-ECOSYSTEM.md) · [`双端宿主与授权`](design/PLUGIN-DESIGN.md) · [`RPKG v1`](design/RPKG-V1.md) · [`通用面板、事件与 MCP`](design/CONSOLE-AND-TIMELINE.md) |
 | **安装和恢复插件** | [插件 Beta 操作手册](PLUGIN-BETA.md) · [权限预览、独立打开与面板内展示](design/PLUGIN-RISK-AND-UI.md) |
 | **复用固件差分、双核调度与压测记录** | [`固件、实机与性能回归`](design/DEVICE-VALIDATION.md) · [`历史实测档案`](devices/README.md) |
@@ -60,6 +60,7 @@ docs/
 │   ├── ARCHITECTURE-DESIGN.md         # 路由器端总体架构、DNS/过滤数据面与安全护栏
 │   ├── COMPANION-ARCHITECTURE.md      # ZTEPlus-Tool 五端统一架构设计
 │   ├── API-CONTRACT.md                # HTTP API v1 与 Streamable HTTP MCP 契约
+│   ├── PASSWORD-TOPOLOGY.md           # 密码体系拓扑、凭证边界与防混淆引导规范
 │   ├── MCP-STOCK-TUNING-DESIGN.md     # Level-3 原厂底层联合调优与双端回滚设计
 │   ├── DEVICE-VALIDATION.md           # 固件差异、六机型性能基线、离线回放与补验范围
 │   ├── PLUGIN-ECOSYSTEM.md            # 插件身份、能力演进、跨版本兼容与退役规则

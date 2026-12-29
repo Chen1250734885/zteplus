@@ -482,7 +482,9 @@ function DeviceEditor({ device, close, reload, stockWebReady, showLimits, limits
             <span>保存备注时同时同步到中兴原厂</span>
           </label>
         ) : (
-          <small class="muted">在「AI 与 MCP」验证原厂后台密码后，修改备注可同时同步回中兴原厂。</small>
+          <small class="muted">
+            前往 <a href="/ai">AI 与 MCP</a> 验证保存原厂后台密码后，修改备注可同时同步回中兴原厂（可选择仅保存密码，无需开启 AI 接口）。
+          </small>
         )}
         <div class="field-group">
           <span class="field-label">设备图标</span>

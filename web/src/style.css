@@ -219,6 +219,7 @@ h2 > svg.lucide { width: 21px; height: 21px; }
 p { color: var(--soft); line-height: 1.8; }
 small, .muted { color: var(--muted); }
 small { font-size: 12px; line-height: 1.6; display: block; }
+small a:not(.btn):not(.subtle-link) { color: var(--primary-text); text-decoration: underline; text-underline-offset: 2px; }
 small:empty, .notice:empty { display: none; }
 code { font: 12px/1.7 ui-monospace, Consolas, monospace; color: var(--soft); }
 summary { color: var(--soft); cursor: pointer; font-size: 13px; }
@@ -778,6 +779,7 @@ aside .theme-auto { display: inline; padding: 2px 7px; border-radius: 6px; backg
 .remember-tabs button[aria-pressed=true] { color: var(--primary-text); }
 .remember-tabs .selection { border-radius: 7px; }
 .remember-hint { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.login-help { display: block; margin-top: -4px; text-align: center; font-size: 12px; color: var(--muted); line-height: 1.5; }
 .login-card > .spin { margin: 14px auto; }
 .welcome-foot { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 8px 20px max(24px, env(safe-area-inset-bottom)); color: var(--muted); font-size: 11px; letter-spacing: .02em; }
 .welcome-foot span + span::before { content: "·"; padding-right: 10px; color: var(--border-strong); }

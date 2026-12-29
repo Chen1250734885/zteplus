@@ -286,6 +286,8 @@
       var keep = id === "btn-clear-log" || id === "btn-copy-log" || id === "btn-help" ||
         id === "btn-about" || id === "btn-diag" || id === "btn-copy-ssh-cmd" ||
         id === "btn-gate-copy-diag" || id === "btn-run-copy-diag" ||
+        id === "btn-install-success-close" ||
+        id === "btn-telnet-pw-toggle" || id === "btn-telnet-pw-copy" || id === "btn-telnet-pw-close" ||
         id === "tab-wizard" || id === "tab-advanced" ||
         id === "btn-mob-menu" || id === "mob-tab-home" || id === "mob-tab-progress" ||
         id === "mob-tab-files" || id === "btn-mob-progress-open" || id === "btn-mob-progress-close" ||
@@ -707,6 +709,7 @@
   function resetRun() {
     clearMobDockTimer();
     setInstallSuccessCard(null);
+    clearTempTelnetPassword();
     state.timeline = Object.create(null);
     state.lastRunActive = false;
     state.dockDismissed = false;
@@ -721,6 +724,93 @@
     }
     state.lastErrorCode = "";
     setPercent(0);
+  }
+
+  var tempTelnetPassword = "";
+  var tempTelnetPasswordVisible = false;
+
+  function maskTempTelnetPassword(pw) {
+    var s = String(pw || "");
+    if (!s) { return ""; }
+    var n = Math.min(s.length, 24);
+    var out = "";
+    for (var i = 0; i < n; i++) { out += "•"; }
+    return out;
+  }
+
+  function renderTempTelnetPassword() {
+    var card = $("telnet-pw-card");
+    var valEl = $("telnet-pw-value");
+    var toggleBtn = $("btn-telnet-pw-toggle");
+    var userEl = $("telnet-pw-user");
+    if (!tempTelnetPassword) {
+      if (valEl) { valEl.textContent = ""; }
+      if (toggleBtn) { toggleBtn.textContent = "显示明文"; }
+      if (card) { card.hidden = true; }
+      return;
+    }
+    if (userEl) { userEl.textContent = "root"; }
+    if (valEl) {
+      valEl.textContent = tempTelnetPasswordVisible
+        ? tempTelnetPassword
+        : maskTempTelnetPassword(tempTelnetPassword);
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = tempTelnetPasswordVisible ? "隐藏明文" : "显示明文";
+    }
+    if (card) { card.hidden = false; }
+  }
+
+  function setTempTelnetPassword(pw) {
+    tempTelnetPassword = pw ? String(pw) : "";
+    tempTelnetPasswordVisible = false;
+    renderTempTelnetPassword();
+  }
+
+  function clearTempTelnetPassword() {
+    tempTelnetPassword = "";
+    tempTelnetPasswordVisible = false;
+    renderTempTelnetPassword();
+  }
+
+  function toggleTempTelnetPassword() {
+    if (!tempTelnetPassword) { return; }
+    tempTelnetPasswordVisible = !tempTelnetPasswordVisible;
+    renderTempTelnetPassword();
+  }
+
+  function copyTempTelnetPassword() {
+    if (!tempTelnetPassword) { return; }
+    var secret = tempTelnetPassword;
+    var onCopied = function () {
+      showToast("临时 Telnet 密码已复制到剪贴板", "ok");
+    };
+    var fallbackExec = function () {
+      try {
+        if (typeof document !== "undefined" && typeof document.createElement === "function" && typeof document.execCommand === "function") {
+          var ta = document.createElement("textarea");
+          ta.value = secret;
+          ta.setAttribute("readonly", "true");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = document.execCommand("copy");
+          ta.value = "";
+          if (ta.parentNode) { ta.parentNode.removeChild(ta); }
+          else if (typeof document.body.removeChild === "function") { document.body.removeChild(ta); }
+          if (ok) { onCopied(); return; }
+        }
+      } catch (_e) { /* fall through */ }
+      tempTelnetPasswordVisible = true;
+      renderTempTelnetPassword();
+      showToast("剪贴板写入失败，已显示明文请手动复制", "warn");
+    };
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(secret).then(onCopied).catch(fallbackExec);
+    } else {
+      fallbackExec();
+    }
   }
 
   function connectEvents() {
@@ -1078,6 +1168,10 @@
         list.push("手机端请确认已连接路由器 Wi-Fi，并暂时关闭移动数据加速或 VPN 或网络加速工具后重试。");
       }
     }
+    var pwHint = "请确认输入的是路由器原厂后台密码（不是 Wi-Fi 密码，也不是 ZTEPlus 面板密码）。";
+    if (msg && (String(msg).indexOf("密码错误") !== -1 || String(msg).indexOf("密码验证失败") !== -1) && list.indexOf(pwHint) === -1) {
+      list.push(pwHint);
+    }
     if (msg && state.reconnect && state.reconnect.pending) {
       list.push("操作中断时，请先查看顶部「离线恢复与说明」，无需重复操作。");
     }
@@ -1340,11 +1434,20 @@
       pw.placeholder = "打开 192.168.5.1 登录后台的密码（改过填新密码，非 Wi-Fi 密码）";
       pw.required = true;
     }
+    var pwLabel = $("gate-pw-label");
+    if (pwLabel && pwLabel.classList && typeof pwLabel.classList.toggle === "function") {
+      pwLabel.classList.toggle("req-label", !hasSaved);
+    }
+    var savedPill = $("gate-pw-saved-pill");
+    if (savedPill) {
+      savedPill.hidden = !hasSaved;
+    }
   }
 
   function showGate(errorMsg, hints, code) {
     stopAutoRecheck();
     closeMobileMenu();
+    clearTempTelnetPassword();
     moveRescue("rescue-gate");
     if (!errorMsg) {
       state.stockUUConflict = false;
@@ -1497,7 +1600,7 @@
   }
 
   var TIER1_BLOCKED_REASON = "该机型不支持扩展空间与自启平台，仅支持基础模式（配置备份校验、开关 Telnet 与导入备份还原）";
-  var LITE_BETA_BLOCKED_REASON = "轻量版不含 AI 原厂调优，面板密码请在 :9099 控制台内管理";
+  var LITE_BETA_BLOCKED_REASON = "轻量版暂不支持工具箱免配置重置面板密码；已知密码请在 :9099 内修改，忘记密码可在工具箱勾选「重置为默认配置」修复重装";
 
   var ACTION_CAPABILITY = {
     "quick-full": "can_install",
@@ -2124,7 +2227,7 @@
       box.className = "guide ok";
       pill.textContent = "运行中";
       title.textContent = "ZTEPlus 控制台正在运行，SSH 已就绪";
-      text.textContent = "现在可以直接打开控制台管理网络；需要重置控制台密码、备份或恢复原厂时可随时操作。";
+      text.textContent = "现在可以直接打开控制台管理网络；需要重置 ZTEPlus 面板密码、备份或恢复原厂时可随时操作。";
       return;
     }
 
@@ -3000,8 +3103,8 @@
         if ($("btn-forget-saved")) { $("btn-forget-saved").hidden = true; }
         syncForgetTopButton();
         syncGatePasswordPlaceholder();
-        appendLog("已清除本机保存的路由器密码");
-        showToast("已清除本机保存的密码", "ok");
+        appendLog("已清除本机保存的路由器原厂密码");
+        showToast("已清除本机保存的原厂密码", "ok");
         if (!stayConnected) {
           showGate("");
         }
@@ -3231,6 +3334,7 @@
     var start = saveConfig(true);
     var shouldRefreshInspect = kind !== "backup" || !!state.reconnect;
     var refreshDelay = (kind === "restore-full" || kind === "telnet-off") ? 2200 : 500;
+    var installNeedsNewPanelPassword = false;
 
     function isZTEPresent() {
       var d = state.lastInspect;
@@ -3403,6 +3507,7 @@
           var ztePresent = isZTEPresent();
           var resetCfg = ztePresent && $("quickResetConfig") && $("quickResetConfig").checked;
           var cfgMode = resetCfg ? "reset" : (ztePresent ? "preserve" : "auto");
+          installNeedsNewPanelPassword = !ztePresent || !!resetCfg;
           var builtQuick = buildInstallPayload(cfgMode, false);
           if (builtQuick.error) { return Promise.resolve({ ok: false, _preflight: true, error: builtQuick.error }); }
           return installWithConfirm(
@@ -3415,6 +3520,7 @@
           );
         }
         case "upgrade-router": {
+          installNeedsNewPanelPassword = false;
           var builtUpgrade = buildInstallPayload("preserve", true);
           return installWithConfirm(
             kind,
@@ -3464,6 +3570,7 @@
           var advPresent = isZTEPresent();
           var advReset = advPresent && $("resetConfig") && $("resetConfig").checked;
           var advMode = advReset ? "reset" : (advPresent ? "preserve" : "auto");
+          installNeedsNewPanelPassword = !advPresent || !!advReset;
           var builtAdv = buildInstallPayload(advMode, false);
           if (builtAdv.error) { return Promise.resolve({ ok: false, _preflight: true, error: builtAdv.error }); }
           builtAdv.payload.auto_ssh = $("autoSsh").checked;
@@ -3620,6 +3727,19 @@
           if ($("restoreConfig")) { $("restoreConfig").value = ""; }
           if ($("restore-config-details")) { $("restore-config-details").open = false; }
         }
+        if (kind === "telnet-on") {
+          var telPw = (res.data && typeof res.data.telnet_password === "string") ? res.data.telnet_password : "";
+          if (telPw) {
+            setTempTelnetPassword(telPw);
+            appendLog("Telnet 已开启，已生成一次性临时密码（仅在上方提示条展示，不会写入日志）。");
+          } else {
+            clearTempTelnetPassword();
+            appendLog("Telnet 已通过 SSH 即时开启（沿用路由器原有 Telnet 密码，未生成新密码）。");
+          }
+        }
+        if (kind === "telnet-off") {
+          clearTempTelnetPassword();
+        }
         if (kind === "stock-tuning-rollback" && res.data && !res._noop) {
           var rb = res.data;
           var rbParts = [rb.summary || ("已撤销 " + (rb.restored_count || 0) + " 项 AI 做过的原厂修改")];
@@ -3664,9 +3784,12 @@
           appendLog("操作完成");
           if (kind === "quick-full" || kind === "install" || kind === "upgrade-router") {
             var doneConsole = (res.data && res.data.console_url) || consoleURL($("gateHost") ? $("gateHost").value.trim() : "");
+            var doneText = installNeedsNewPanelPassword
+              ? "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。"
+              : "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。";
             setInstallSuccessCard({
               title: kind === "upgrade-router" ? "路由器端升级完成" : "ZTEPlus 安装完成",
-              text: "现在可以打开控制台开始使用。项目完全开源免费，用得顺手欢迎给仓库点个 Star。",
+              text: doneText,
               consoleURL: doneConsole,
             });
           } else if (kind === "quick-ssh" || kind === "ssh") {
@@ -4411,6 +4534,7 @@
           setGateHostValue(p.host || "192.168.5.1");
         } else if ($("gateHost")) {
           state.lastGateHost = $("gateHost").value.trim();
+          syncGatePasswordPlaceholder();
         }
         if ($("gateProfile")) { $("gateProfile").value = p.profile_id || "auto"; }
         if (p.effective_work_dir) {
@@ -5692,6 +5816,15 @@
       $("btn-install-success-close").addEventListener("click", function () {
         setInstallSuccessCard(null);
       });
+    }
+    if ($("btn-telnet-pw-toggle")) {
+      $("btn-telnet-pw-toggle").addEventListener("click", toggleTempTelnetPassword);
+    }
+    if ($("btn-telnet-pw-copy")) {
+      $("btn-telnet-pw-copy").addEventListener("click", copyTempTelnetPassword);
+    }
+    if ($("btn-telnet-pw-close")) {
+      $("btn-telnet-pw-close").addEventListener("click", clearTempTelnetPassword);
     }
     $("btn-quick-panel-pw").addEventListener("click", openPanelPasswordDialog);
     $("panel-pw-form").addEventListener("submit", submitPanelPassword);

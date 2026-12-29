@@ -266,6 +266,24 @@ export function resolveStockTuningToggleIntent(
   return 'noop'
 }
 
+export function buildStockWebVerifyRequest(password: string, enable: boolean): {
+  path: '/ai/stock-web/verify'
+  method: 'POST'
+  body: { password: string; enable: boolean }
+  op: 'stock_web_verify' | 'stock_web_save_only'
+  toast: string
+} {
+  return {
+    path: '/ai/stock-web/verify',
+    method: 'POST',
+    body: { password, enable },
+    op: enable ? 'stock_web_verify' : 'stock_web_save_only',
+    toast: enable
+      ? '原厂密码验证通过并已开启原厂网页接口'
+      : '原厂后台密码已验证保存，未开启 AI 原厂网页接口',
+  }
+}
+
 export const AI_TOOL_CATEGORIES: readonly {
   id: AIToolCategory
   label: string
@@ -917,6 +935,7 @@ export function AICard() {
   >()
   const [stockWebPassword, setStockWebPassword] = useState('')
   const [stockWebErr, setStockWebErr] = useState<string>()
+  const [stockWebVerifyEnable, setStockWebVerifyEnable] = useState(true)
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [stockWarnings, setStockWarnings] = useState<string[]>([])
   const [liveRemaining, setLiveRemaining] = useState(0)
@@ -1116,6 +1135,7 @@ export function AICard() {
           } catch (err) {
             setStockWebPassword('')
             setStockWebErr(err instanceof Error ? err.message : String(err))
+            setStockWebVerifyEnable(true)
             setPendingConfirm('verify_stock_web')
             throw err
           } finally {
@@ -1127,6 +1147,7 @@ export function AICard() {
       e.currentTarget.checked = false
       setStockWebPassword('')
       setStockWebErr(undefined)
+      setStockWebVerifyEnable(true)
       setPendingConfirm('verify_stock_web')
       return
     }
@@ -1140,17 +1161,18 @@ export function AICard() {
     }
   }
 
-  function submitStockWebVerify() {
+  function submitStockWebVerify(enable = true) {
     const password = stockWebPassword
     if (!password.trim()) {
-      setStockWebErr('请输入路由器原厂管理后台密码')
+      setStockWebErr('请输入路由器原厂后台密码')
       return
     }
-    setBusyOp('stock_web_verify')
+    const req = buildStockWebVerifyRequest(password, enable)
+    setBusyOp(req.op)
     setStockWebErr(undefined)
     void action.run(async () => {
       try {
-        const next = await api<AIStatus>('/ai/stock-web/verify', 'POST', { password, enable: true })
+        const next = await api<AIStatus>(req.path, req.method, req.body)
         setLatest(next)
         setStockWebPassword('')
         setStockWebErr(undefined)
@@ -1163,7 +1185,7 @@ export function AICard() {
       } finally {
         setBusyOp('')
       }
-    }, '原厂密码验证通过并已开启原厂网页接口')
+    }, req.toast)
   }
 
   function confirmClearStockWebCred() {
@@ -1303,7 +1325,7 @@ export function AICard() {
               <small class="shrink">
                 {data.configured
                   ? 'AI / MCP 接入已暂停，当前客户端请求将返回 403；原有令牌与工具勾选已保留，点击右侧按钮可直接恢复。'
-                  : '首次启用时生成 MCP Bearer 令牌。原厂网页密码单独保存在 stock-web.cred，关闭 MCP 后仍需单独清除。'}
+                  : '首次启用时生成 MCP Bearer 令牌。路由器原厂后台密码单独隔离保存在本机，关闭 AI / MCP 后如需移除请单独清除。'}
               </small>
               <Button
                 kind="primary"
@@ -1616,7 +1638,7 @@ export function AICard() {
                 <small class="muted">
                   {allowStockWeb
                     ? '开启后长期有效；AI 可按需登录本机原厂后台查询/调整 NAT 类型、防火墙、定时重启、Mesh 漫游、DMZ、按 MAC 限速与 Samba 开关，用完即退（写操作需同时开启「允许 AI 修改配置」）。'
-                    : '默认关闭；开启时需现场验证原厂后台密码（仅存独立 0600 文件，不进面板备份/快照与整机归档，也不暴露给 AI，开启后不设自动重锁）。'}
+                    : '默认关闭。工具箱记住的原厂密码仅存在你的电脑或手机上，路由器本机不持有；验证保存后可用于同步设备备注回原厂，或在开启上方开关后供 AI 按需调用 :80 接口（隔离保存在本机，不进备份/快照，也不暴露给 AI）。'}
                 </small>
                 {stockWebStatus?.credential_saved && (stockWebStatus.model || stockWebStatus.verified_at) && (
                   <small class="muted">
@@ -1632,24 +1654,27 @@ export function AICard() {
                 )}
 
                 {pendingConfirm === 'verify_stock_web' && (
-                  <div class="ai-confirm" role="region" aria-label="验证原厂管理密码">
+                  <div class="ai-confirm" role="region" aria-label="验证原厂后台密码">
                     <div class="stack tight" style={{ flex: '1 1 240px' }}>
                       <small>
+                        工具箱记住的原厂密码仅存在你的电脑或手机上，路由器本机不持有；验证保存后可用于同步设备备注回原厂，或在开启上方开关后供 AI 按需调用 :80 接口。
+                      </small>
+                      <small class="muted">
                         {typeof window !== 'undefined' && window.location.protocol !== 'https:'
                           ? '当前为局域网 HTTP 访问，原厂密码将以明文提交至本机路由器，建议仅在可信局域网或加密隧道下操作。系统将现场登录本机 :80 验证有效并立即登出后再保存：'
-                          : '请输入原厂管理后台密码，系统将现场登录本机 `:80` 验证有效并立即登出后再保存：'}
+                          : '请输入原厂后台密码，系统将现场登录本机 :80 验证有效并立即登出后再保存：'}
                       </small>
                       <input
                         type="password"
                         value={stockWebPassword}
-                        placeholder="路由器原厂管理后台密码"
-                        autoComplete="current-password"
+                        placeholder="路由器原厂后台密码（不是 ZTEPlus 面板密码）"
+                        autoComplete="off"
                         disabled={busy}
                         onInput={(e) => setStockWebPassword(e.currentTarget.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault()
-                            submitStockWebVerify()
+                            submitStockWebVerify(stockWebVerifyEnable)
                           }
                         }}
                       />
@@ -1667,14 +1692,39 @@ export function AICard() {
                         {t.cancel}
                       </Button>
                       <Button
+                        busy={busyOp === 'stock_web_save_only'}
+                        disabled={busy || !stockWebPassword.trim()}
+                        onClick={() => submitStockWebVerify(false)}
+                      >
+                        仅保存密码（不开 AI 接口）
+                      </Button>
+                      <Button
                         kind="primary"
                         busy={busyOp === 'stock_web_verify'}
                         disabled={busy || !stockWebPassword.trim()}
-                        onClick={submitStockWebVerify}
+                        onClick={() => submitStockWebVerify(true)}
                       >
                         验证并开启
                       </Button>
                     </div>
+                  </div>
+                )}
+
+                {!stockWebStatus?.credential_saved && pendingConfirm !== 'verify_stock_web' && (
+                  <div class="row wrap ai-stock-actions">
+                    <Button
+                      kind="ghost"
+                      class="inline-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setStockWebPassword('')
+                        setStockWebErr(undefined)
+                        setStockWebVerifyEnable(false)
+                        setPendingConfirm('verify_stock_web')
+                      }}
+                    >
+                      仅验证保存原厂密码（供设备备注同步）
+                    </Button>
                   </div>
                 )}
 
@@ -1686,6 +1736,8 @@ export function AICard() {
                       disabled={busy}
                       onClick={() => {
                         setStockWebPassword('')
+                        setStockWebErr(undefined)
+                        setStockWebVerifyEnable(allowStockWeb)
                         setPendingConfirm('verify_stock_web')
                       }}
                     >
@@ -1697,7 +1749,7 @@ export function AICard() {
                       disabled={busy}
                       onClick={() => setPendingConfirm(pendingConfirm === 'clear_stock_web' ? undefined : 'clear_stock_web')}
                     >
-                      清除已存密码
+                      清除原厂后台密码
                     </Button>
                   </div>
                 )}

@@ -533,3 +533,269 @@ test('AI & MCP is promoted to a standalone nav entry under 管理 above 系统�
   assert.equal(mainSrc.includes("if (page === 'system' && queryTab === 'ai') return { page: 'ai' }"), true)
   assert.equal(systemSrc.includes("id: 'ai'"), false)
 })
+
+test('buildStockWebVerifyRequest supports enable=false save-only mode and enable=true mode with distinct toasts', async () => {
+  const { buildStockWebVerifyRequest } = await aiModPromise
+
+  assert.deepEqual(buildStockWebVerifyRequest('router-pass', false), {
+    path: '/ai/stock-web/verify',
+    method: 'POST',
+    body: { password: 'router-pass', enable: false },
+    op: 'stock_web_save_only',
+    toast: '原厂后台密码已验证保存，未开启 AI 原厂网页接口',
+  })
+
+  assert.deepEqual(buildStockWebVerifyRequest('router-pass', true), {
+    path: '/ai/stock-web/verify',
+    method: 'POST',
+    body: { password: 'router-pass', enable: true },
+    op: 'stock_web_verify',
+    toast: '原厂密码验证通过并已开启原厂网页接口',
+  })
+})
+
+test('AICard stock web verify prevents autofill, hides stock-web.cred, and supports save-only credential flow', async () => {
+  const aiSrc = readFileSync(new URL('../src/ai.tsx', import.meta.url), 'utf8')
+  assert.equal(aiSrc.includes('stock-web.cred'), false)
+  assert.equal(aiSrc.includes('清除已存密码'), false)
+  assert.equal(aiSrc.includes('autoComplete="current-password"'), false)
+
+  const entry = fileURLToPath(new URL('../src/ai.tsx', import.meta.url))
+  const stubPlugin = {
+    name: 'stub-ai-card-render',
+    setup(build) {
+      build.onResolve({ filter: /^(preact|preact\/.*|lucide-preact|\.\/api|\.\/ui)$/ }, (args) => ({
+        path: args.path,
+        namespace: 'stub',
+      }))
+      build.onLoad({ filter: /^preact\/hooks$/, namespace: 'stub' }, () => ({
+        contents: `
+          export const useState = (init) => {
+            const h = globalThis.__aiHarness
+            const i = h.idx++
+            if (!(i in h.states)) h.states[i] = typeof init === 'function' ? init() : init
+            return [h.states[i], (v) => { h.states[i] = typeof v === 'function' ? v(h.states[i]) : v }]
+          }
+          export const useEffect = () => {}
+          export const useRef = (v) => ({ current: v })
+        `,
+        loader: 'js',
+      }))
+      build.onLoad({ filter: /^preact\/jsx-runtime$/, namespace: 'stub' }, () => ({
+        contents: `
+          export const Fragment = Symbol.for('preact.fragment')
+          export const jsx = (type, props) => ({ type, props: props ?? {} })
+          export const jsxs = jsx
+        `,
+        loader: 'js',
+      }))
+      build.onLoad({ filter: /^lucide-preact$/, namespace: 'stub' }, () => ({
+        contents: `
+          const icon = (name) => () => ({ type: name, props: {} })
+          export const AlertTriangle = icon('AlertTriangle'), Bot = icon('Bot'), Check = icon('Check'),
+            ChevronDown = icon('ChevronDown'), ChevronRight = icon('ChevronRight'), Copy = icon('Copy'),
+            Download = icon('Download'), Eye = icon('Eye'), EyeOff = icon('EyeOff'),
+            RefreshCw = icon('RefreshCw'), Trash2 = icon('Trash2')
+        `,
+        loader: 'js',
+      }))
+      build.onLoad({ filter: /^\.\/api$/, namespace: 'stub' }, () => ({
+        contents: `
+          export const api = (...args) => globalThis.__aiApi.api(...args)
+          export const useRemote = (path) => globalThis.__aiApi.useRemote(path)
+        `,
+        loader: 'js',
+      }))
+      build.onLoad({ filter: /^\.\/ui$/, namespace: 'stub' }, () => ({
+        contents: `
+          const comp = (name) => (props) => ({ type: name, props })
+          export const Badge = comp('Badge'), Button = comp('Button'), Card = comp('Card'),
+            CopyButton = comp('CopyButton'), Failure = comp('Failure'), Loader = comp('Loader'),
+            Selection = comp('Selection'), Toggle = comp('Toggle')
+          export const copyText = async () => {}
+          export const count = (n) => String(n ?? 0)
+          export const time = (v) => v ? 'T(' + v + ')' : '—'
+          export const useAction = () => ({
+            busy: false,
+            error: '',
+            clear: () => {},
+            run: async (fn, msg) => {
+              await fn()
+              if (msg) globalThis.__aiApi.notify(msg)
+            },
+          })
+          export const useConsole = () => ({
+            notify: (msg) => globalThis.__aiApi.notify(msg),
+            reload: async () => {},
+            setStockPending: () => {},
+          })
+        `,
+        loader: 'js',
+      }))
+    },
+  }
+  const built = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    plugins: [stubPlugin],
+  })
+  const { AICard } = await import(
+    `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text, 'utf8').toString('base64')}`
+  )
+
+  const flattenText = (node) => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(flattenText).join('')
+    if (typeof node === 'object') {
+      if (typeof node.type === 'function') return flattenText(node.type(node.props ?? {}))
+      return flattenText(node.props?.children)
+    }
+    return ''
+  }
+  const collectNodes = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const child of node) collectNodes(child, pred, out)
+      return out
+    }
+    if (pred(node)) out.push(node)
+    if (typeof node.type === 'function') {
+      collectNodes(node.type(node.props ?? {}), pred, out)
+    } else if (node.props?.children !== undefined) {
+      collectNodes(node.props.children, pred, out)
+    }
+    return out
+  }
+
+  let aiData = {
+    enabled: false,
+    allow_write: false,
+    allow_stock_tuning: false,
+    allow_stock_web: false,
+    configured: false,
+    endpoint_path: '/api/v1/mcp',
+    tool_count: 32,
+    read_tools: 19,
+    write_tools: 13,
+    stock_tools: 6,
+    stock_web_tools: 2,
+    total_calls: 0,
+    write_calls: 0,
+    stock_web: { supported: true, enabled: false, credential_saved: false },
+  }
+  const apiCalls = []
+  const toasts = []
+
+  globalThis.__aiApi = {
+    api: async (...args) => {
+      apiCalls.push(args)
+      const [, , body] = args
+      return {
+        ...aiData,
+        allow_stock_web: !!body?.enable,
+        stock_web: { supported: true, enabled: !!body?.enable, credential_saved: true },
+      }
+    },
+    useRemote: (path) => {
+      if (path === '/system/info') return { data: { features: { stock_tuning: true } }, error: '', reload: async () => {} }
+      return { data: aiData, error: '', reload: async () => {} }
+    },
+    notify: (msg) => toasts.push(msg),
+  }
+
+  const prevLocation = globalThis.location
+  globalThis.location = { hostname: '192.168.5.1', origin: 'http://192.168.5.1:9099', protocol: 'http:' }
+
+  try {
+    // 1. Initial unconfigured state: no stock-web.cred, clear why-reenter copy, lightweight save-only entry button.
+    globalThis.__aiHarness = { idx: 0, states: [] }
+    const tree1 = AICard()
+    const text1 = flattenText(tree1)
+    assert.equal(text1.includes('stock-web.cred'), false)
+    assert.equal(
+      text1.includes('首次启用时生成 MCP Bearer 令牌。路由器原厂后台密码单独隔离保存在本机，关闭 AI / MCP 后如需移除请单独清除。'),
+      true,
+    )
+    assert.equal(
+      text1.includes('工具箱记住的原厂密码仅存在你的电脑或手机上，路由器本机不持有；验证保存后可用于同步设备备注回原厂，或在开启上方开关后供 AI 按需调用 :80 接口'),
+      true,
+    )
+
+    const openSaveOnlyBtn = collectNodes(
+      tree1,
+      (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '仅验证保存原厂密码（供设备备注同步）',
+    )[0]
+    assert.ok(openSaveOnlyBtn, 'expected lightweight save-only trigger button when credential is not saved')
+    openSaveOnlyBtn.props.onClick()
+
+    // 2. Verify box opens: password input uses autoComplete="off" and clarifies it is NOT ZTEPlus panel password.
+    globalThis.__aiHarness.idx = 0
+    const tree2 = AICard()
+    const text2 = flattenText(tree2)
+    assert.equal(
+      text2.includes('工具箱记住的原厂密码仅存在你的电脑或手机上，路由器本机不持有；验证保存后可用于同步设备备注回原厂，或在开启上方开关后供 AI 按需调用 :80 接口。'),
+      true,
+    )
+    const pwdInput = collectNodes(tree2, (n) => n.type === 'input' && n.props?.type === 'password')[0]
+    assert.ok(pwdInput, 'expected stock web password input')
+    assert.equal(pwdInput.props.autoComplete, 'off')
+    assert.equal(pwdInput.props.placeholder, '路由器原厂后台密码（不是 ZTEPlus 面板密码）')
+
+    // Fill password and click 「仅保存密码（不开 AI 接口）」 -> POST { password, enable: false }.
+    pwdInput.props.onInput({ currentTarget: { value: 'stock-only-secret' } })
+    globalThis.__aiHarness.idx = 0
+    const tree3 = AICard()
+    const saveOnlyBtn = collectNodes(
+      tree3,
+      (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '仅保存密码（不开 AI 接口）',
+    )[0]
+    assert.ok(saveOnlyBtn, 'expected 仅保存密码（不开 AI 接口） button')
+    saveOnlyBtn.props.onClick()
+    await new Promise((r) => setImmediate(r))
+
+    assert.deepEqual(apiCalls[0], ['/ai/stock-web/verify', 'POST', { password: 'stock-only-secret', enable: false }])
+    assert.equal(toasts[0], '原厂后台密码已验证保存，未开启 AI 原厂网页接口')
+
+    // 3. After saving credential: clear button is labeled 「清除原厂后台密码」, and verify-and-enable still works.
+    globalThis.__aiHarness.idx = 0
+    const tree4 = AICard()
+    const text4 = flattenText(tree4)
+    assert.equal(text4.includes('清除原厂后台密码'), true)
+    assert.equal(text4.includes('清除已存密码'), false)
+    assert.equal(text4.includes('仅验证保存原厂密码（供设备备注同步）'), false)
+
+    // Re-open via 更新原厂密码 and verify 「验证并开启」 sends enable: true.
+    const updateBtn = collectNodes(
+      tree4,
+      (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '更新原厂密码',
+    )[0]
+    assert.ok(updateBtn)
+    updateBtn.props.onClick()
+    globalThis.__aiHarness.idx = 0
+    const tree5 = AICard()
+    const pwdInput2 = collectNodes(tree5, (n) => n.type === 'input' && n.props?.type === 'password')[0]
+    pwdInput2.props.onInput({ currentTarget: { value: 'stock-enable-secret' } })
+    globalThis.__aiHarness.idx = 0
+    const tree6 = AICard()
+    const enableBtn = collectNodes(
+      tree6,
+      (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '验证并开启',
+    )[0]
+    assert.ok(enableBtn)
+    enableBtn.props.onClick()
+    await new Promise((r) => setImmediate(r))
+
+    assert.deepEqual(apiCalls[1], ['/ai/stock-web/verify', 'POST', { password: 'stock-enable-secret', enable: true }])
+    assert.equal(toasts[1], '原厂密码验证通过并已开启原厂网页接口')
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location
+    else globalThis.location = prevLocation
+    delete globalThis.__aiApi
+    delete globalThis.__aiHarness
+  }
+})
