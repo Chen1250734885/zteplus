@@ -1,10 +1,9 @@
-import type { ComponentChildren } from 'preact'
+import { ReleaseNotes, TransferProgress } from './update-ui'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import {
-  ArrowUpRight, Clock, Download, LoaderCircle, Package, RotateCw, Search, Star, Store, X,
+  ArrowUpRight, Clock, Download, Package, RotateCw, Search, Star, Store, X,
 } from 'lucide-preact'
 import { ApiError, isRequestAborted } from './api'
-import { parseReleaseNotesBlocks, type ReleaseNoteBlock } from './model'
 import {
   canInstallMarketPackage,
   classifyMarketRepo,
@@ -100,53 +99,6 @@ function safeHttpUrl(raw?: string): string | undefined {
 function BindDismiss({ target, fallback }: { target: { current: () => void }; fallback: () => void }) {
   target.current = useModalClose(fallback)
   return null
-}
-
-function MarketReleaseNotes({ notes }: { notes?: string }) {
-  const blocks = parseReleaseNotesBlocks(notes)
-  if (!blocks.length) return null
-  const children: ComponentChildren[] = []
-  let items: ReleaseNoteBlock[] = []
-  const flushItems = (keyBase: number) => {
-    if (!items.length) return
-    const batch = items
-    items = []
-    children.push(
-      <ul key={`ul-${keyBase}`}>
-        {batch.map((item, idx) => (
-          <li key={idx}>
-            {item.title ? (
-              <>
-                <strong>{item.title}</strong>
-                {item.text ? `：${item.text}` : ''}
-              </>
-            ) : (
-              item.text
-            )}
-          </li>
-        ))}
-      </ul>,
-    )
-  }
-  blocks.forEach((block, i) => {
-    if (block.kind === 'item') {
-      items.push(block)
-      return
-    }
-    flushItems(i)
-    if (block.kind === 'heading') {
-      children.push(<h4 key={`h-${i}`}>{block.text}</h4>)
-    } else {
-      children.push(<p key={`p-${i}`}>{block.text}</p>)
-    }
-  })
-  flushItems(blocks.length)
-  return (
-    <div class="stack tight">
-      <span class="field-label">更新说明</span>
-      <div class="rpkg-release-body update-notes">{children}</div>
-    </div>
-  )
 }
 
 const MAX_STALE_BG_POLLS = 15
@@ -847,7 +799,7 @@ export function ReleaseModal({
               </div>
             )}
 
-            {notes && <MarketReleaseNotes notes={notes} />}
+            {notes && <ReleaseNotes market notes={notes} />}
 
             {release.usb_bound && (
               <div class="field-group">
@@ -947,24 +899,7 @@ export function ReleaseModal({
             )}
 
             {progressView && (
-              <div class="inset rpkg-progress" role="status" aria-live="polite">
-                <div class="row between rpkg-gap-xs">
-                  <span class="rpkg-progress-label" title={progressView.label}>
-                    <LoaderCircle size={14} class="spin" />
-                    {progressView.label}
-                  </span>
-                  {!progressView.indeterminate && (
-                    <span class="rpkg-progress-pct">{Math.round(progressView.ratio * 100)}%</span>
-                  )}
-                </div>
-                <div class={`rpkg-progress-track ${progressView.indeterminate ? 'indeterminate' : ''}`}>
-                  <div
-                    class="rpkg-progress-fill"
-                    style={progressView.indeterminate ? undefined : { transform: `scaleX(${progressView.ratio})` }}
-                  />
-                </div>
-                {progressView.detail && <small class="rpkg-progress-meta">{progressView.detail}</small>}
-              </div>
+              <TransferProgress view={progressView} />
             )}
 
             <Failure

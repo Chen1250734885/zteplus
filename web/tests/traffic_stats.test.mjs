@@ -100,3 +100,15 @@ test('formatCoverageNote uses actual sample time and tolerates partial tail buck
   assert.equal(formatCoverageNote('live', 60), '')
   assert.equal(formatCoverageNote('6h', summarizeHistoryWindow(null).sampledSeconds), '')
 })
+
+test('non-finite history values fall back independently without poisoning totals', () => {
+  const time = '2026-12-29T00:00:00Z'
+  const summary = summarizeHistoryWindow([
+    { time, sampled_seconds: Infinity, rx_bytes: NaN, tx_bytes: 60 },
+    { time, sampled_seconds: NaN, rx_bytes: 120, tx_bytes: Infinity },
+  ], Infinity)
+  assert.equal(summary.sampledSeconds, 120)
+  assert.deepEqual(summary.totalBytes, { rx_bytes: 120, tx_bytes: 60 })
+  assert.deepEqual(summary.avg, { rx_bps: 8, tx_bps: 4 })
+  assert.deepEqual(summary.peak, { rx_bps: 16, tx_bps: 8 })
+})

@@ -1,17 +1,9 @@
-@font-face {
-  font-family: Geist;
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-  src: url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2');
-}
-
 /* theme.js resolves the system preference before first paint. */
 :root {
   color-scheme: light;
-  font-family: Geist, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   font-size: 14px;
-  font-weight: 450;
+  font-weight: 400;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -1596,7 +1588,7 @@ dd { text-align: right; min-width: 0; }
 .tooltip.flip { left: auto; right: 8px; }
 .axis { position: absolute; top: calc(100% + 8px); inset-inline: 0; display: flex; justify-content: space-between; }
 .axis small { font-size: 11px; }
-.summary { padding-top: 14px; margin-top: 10px; gap: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.summary { padding-top: 14px; margin-top: 10px; gap: 24px; flex-wrap: wrap; row-gap: 6px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .summary .subtle-link { color: var(--primary-text); }
 .summary b { margin-left: 4px; color: var(--soft); font-size: 13px; font-weight: 550; }
 .router { gap: 20px; }
@@ -2439,7 +2431,7 @@ details.card.adv-maint[open] {
   .quick .metric strong { font-size: 26px; }
   .quick > .row { gap: 6px; }
   .quick > .card-head h2 { font-size: 15px; gap: 6px; }
-  .summary { gap: 16px; }
+  .summary { column-gap: 16px; }
 }
 @media (min-width: 806px) and (max-width: 1150px) {
   .overview { grid-template-columns: minmax(0, 1fr) 292px; }
@@ -2710,7 +2702,7 @@ details.card.adv-maint[open] {
   .axis small, .grid-line small { font-size: 10px; }
   .axis small:nth-child(even) { display: none; }
   .grid-line small { right: calc(100% + 6px); }
-  .summary { gap: 8px; justify-content: space-between; margin-top: 6px; padding-top: 11px; font-size: 11px; }
+  .summary { column-gap: 8px; justify-content: space-between; margin-top: 6px; padding-top: 11px; font-size: 11px; }
   .summary b { font-size: 12px; margin-left: 0; }
   .tabs button { padding-inline: 9px; }
   .plot .card-head { gap: 8px; }

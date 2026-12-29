@@ -7,9 +7,9 @@ import { assetVersions, devices, icon, read, origin, source } from '../shared.ts
 const consoleDir = '../src/zteplus/web/dist'
 export async function buildDemo() {
   mkdirSync('dist/demo', { recursive: true })
-  // Vite's preload helper and the font stylesheet both use absolute /assets/ URLs.
+  // Vite's preload helper uses absolute /assets/ URLs.
   cpSync(consoleDir + '/assets', 'dist/assets', { recursive: true, force: false, errorOnExist: true })
-  for (const file of ['theme.js', 'licenses.txt', 'geist-license.txt'])
+  for (const file of ['theme.js', 'licenses.txt'])
     cpSync(consoleDir + '/' + file, 'dist/demo/' + file)
   const html = read(consoleDir + '/index.html')
     .replace('src="/theme.js"', 'src="/demo/theme.js"')

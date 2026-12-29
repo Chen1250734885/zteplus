@@ -213,17 +213,6 @@ export type PluginInventory = {
   quarantined: number
 }
 
-export type Placement = {
-  id: string
-  title: string
-  mount: string
-  web_ui_path: string
-  direct_ui_url?: string
-  icon_url?: string
-  running: boolean
-  kind: string
-}
-
 export type ActionResult = {
   ok: boolean
   exit_code: number
@@ -286,21 +275,6 @@ export function hasNetworkHook(m: RpkgManifest): boolean {
 
 export const OFFICIAL_RUNTIME_ID = 'zteplus-box'
 export const OFFICIAL_RUNTIME_REPO = 'MiohalationM/zteplus-plugin-box'
-
-export const CATEGORY_OWNED_PLUGINS: Readonly<Record<string, 'remote'>> = {
-  'ssh-tunnel': 'remote',
-  wireguard: 'remote',
-  tailscale: 'remote',
-}
-
-export function menuPlacements(list: Placement[]): Placement[] {
-  return (list ?? []).filter(
-    (p) =>
-      p.mount === 'menu' &&
-      (p.running || p.kind === 'page') &&
-      !Object.prototype.hasOwnProperty.call(CATEGORY_OWNED_PLUGINS, p.id),
-  )
-}
 
 export function canSwitchToLightVariant(item: PluginItem, hasBoxInstalled: boolean): boolean {
   if (!hasBoxInstalled || item.manifest.kind === 'runtime' || item.id === OFFICIAL_RUNTIME_ID) return false
@@ -485,11 +459,6 @@ export function devicePluginBadges(
     }
   }
   return matched
-}
-
-export function formatHookLabel(h: PluginHookBadge): string {
-  const kind = h.dns && h.redirect ? 'DNS + 转发' : h.redirect ? '流量转发' : 'DNS'
-  return `${kind} · ${h.name}`
 }
 
 export function formatCpuAffinity(val?: string): string | undefined {

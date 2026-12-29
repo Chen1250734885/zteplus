@@ -99,7 +99,6 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 `ZTEPlus` 的 Web 控制台由 Preact + Vite 构建，并以 `go:embed` 打进单一静态二进制。随包分发的第三方许可证全文保存在：
 
 * [`src/zteplus/web/dist/licenses.txt`](src/zteplus/web/dist/licenses.txt)
-* [`src/zteplus/web/dist/geist-license.txt`](src/zteplus/web/dist/geist-license.txt)
 
 | 组件 | 版本 | 许可证 | 产物内声明 |
 |---|---|---|---|
@@ -108,7 +107,6 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 | `preact-hooks` | 0.1.0 | MIT | `licenses.txt` |
 | `jsx-runtime` | 1.0.0 | MIT | `licenses.txt` |
 | `lucide-preact` | 0.562.0 | ISC（图标部分含 Feather MIT） | `licenses.txt` |
-| `@fontsource-variable/geist` | 5.2.5 | SIL OFL-1.1 | `geist-license.txt` |
 
 ### 2.7 独立官方插件与官方公共底座仓库
 
@@ -132,14 +130,13 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 | BSD-3-Clause | <https://opensource.org/license/bsd-3-clause> |
 | 0BSD | <https://opensource.org/license/0bsd> |
 | MPL-2.0 | <https://www.mozilla.org/en-US/MPL/2.0/> |
-| SIL OFL-1.1 | <https://openfontlicense.org/>（亦随前端保存在 `src/zteplus/web/dist/geist-license.txt`） |
 | GPL-2.0 | <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html> |
 | GPL-3.0 | <https://www.gnu.org/licenses/gpl-3.0.html> |
 
 发布物中通过 `ZTEPlus-LICENSES-<tag>.tar.gz` 同时附带全部随包分发组件的完整许可证与声明文本：
 
 1. 项目根 [`LICENSE`](LICENSE)（GPL-3.0 全文）、[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`SOURCE-OFFER.md`](SOURCE-OFFER.md)；
-2. 嵌入式前端第三方许可证 [`src/zteplus/web/dist/licenses.txt`](src/zteplus/web/dist/licenses.txt)（`web-licenses.txt`）与 [`src/zteplus/web/dist/geist-license.txt`](src/zteplus/web/dist/geist-license.txt)（`geist-license.txt`）；
+2. 嵌入式前端第三方许可证 [`src/zteplus/web/dist/licenses.txt`](src/zteplus/web/dist/licenses.txt)（`web-licenses.txt`）；
 3. 仓库归档的上游许可证与来源声明（[`docs/licenses/`](docs/licenses/)）：[`dropbear-LICENSE.txt`](docs/licenses/dropbear-LICENSE.txt)、[`LICENSE-musl-MIT.txt`](docs/licenses/LICENSE-musl-MIT.txt)、[`mozilla-ca-MPL-2.0.txt`](docs/licenses/mozilla-ca-MPL-2.0.txt) 与 [`golang-x-BSD-3-Clause.txt`](docs/licenses/golang-x-BSD-3-Clause.txt)。
 
 ---
@@ -165,7 +162,7 @@ License:  MIT (see docs/licenses/LICENSE-musl-MIT.txt)
 | 3 | `zteplus-lite-arm64.xz` | 无 `/Plugin` ARM64 机型（如 `ZXSLC SR6110` / `ZXSLC SR6211`）`ZTEPlus-Lite (Beta)` 静态 ARM64 轻量守护（CRC32 xz `dict=2MiB`，≤ `1.65 MiB`） | 正式 tag 发布强制内嵌 80 字节 `ZTEPSIG1` Ed25519 签名尾标，哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
 | 4 | `manifest.json` | 路由器在线自更新与工具箱在线安装/原地升级元数据清单（`files` 包含 `zteplus.xz`、`zteplus-lite-arm5.xz`、`zteplus-lite-arm64.xz` 与全部工具箱产物） | `ZTEPlus-Tool` 核验内联 `manifest_signature`（V1）与存在 V2 字段时的 `manifest_signature_v2`（V2）；哈希已纳入 `SHA256SUMS.txt` |
 | 5 | `manifest.json.sig` | `manifest.json` 规范载荷（`ZTEPLUS-MANIFEST-V1`）独立 Ed25519 Base64 签名文件（供外部独立核验；`ZTEPlus-Tool` 不读取该独立文件） | Ed25519 验签（与内联 `manifest_signature` 一致）；哈希已纳入 `SHA256SUMS.txt` |
-| 6 | `ZTEPlus-LICENSES-<tag>.tar.gz` | 全套许可证合规包（含 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`、`web-licenses.txt`、`geist-license.txt`、`dropbear-LICENSE.txt`、`LICENSE-musl-MIT.txt`、`mozilla-ca-MPL-2.0.txt`、`golang-x-BSD-3-Clause.txt`） | 哈希见 `SHA256SUMS.txt` |
+| 6 | `ZTEPlus-LICENSES-<tag>.tar.gz` | 全套许可证合规包（含 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`、`web-licenses.txt`、`dropbear-LICENSE.txt`、`LICENSE-musl-MIT.txt`、`mozilla-ca-MPL-2.0.txt`、`golang-x-BSD-3-Clause.txt`） | 哈希见 `SHA256SUMS.txt` |
 | 7 | `ZTEPlus-Tool-windows-amd64.exe` | Windows x86_64 工具箱（GUI + `--cli` + `ctl`/`mcp`，内嵌 Dropbear 2026.94 与 `musl libc` 静态资产） | 哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
 | 8 | `ZTEPlus-Tool-darwin-arm64.zip` | macOS Apple Silicon 工具箱启动包 | 哈希见 `SHA256SUMS.txt` 与 `manifest.json` |
 | 9 | `ZTEPlus-Tool-darwin-amd64.zip` | macOS Intel 工具箱启动包 | 哈希见 `SHA256SUMS.txt` 与 `manifest.json` |

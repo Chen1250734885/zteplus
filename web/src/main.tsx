@@ -1,4 +1,4 @@
-import { formatHookLabel, menuPlacements, type Placement } from './rpkg'
+import { formatHookLabel, menuPlacements, type Placement } from './rpkg-nav'
 import { render, type JSX } from 'preact'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { lazy, Suspense } from 'preact/compat'

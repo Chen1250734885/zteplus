@@ -1,3 +1,4 @@
+import { TransferProgress } from './update-ui'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   ArrowLeft, ArrowUpRight, FileUp, HardDrive, LoaderCircle, MoreHorizontal, Package, Play, RefreshCw, RotateCcw,
@@ -331,24 +332,7 @@ export function ImportModal({
         </div>
 
         {progressView && transferStage === 'inspect' && (
-          <div class="inset rpkg-progress" role="status" aria-live="polite">
-            <div class="row between rpkg-gap-xs">
-              <span class="rpkg-progress-label">
-                <LoaderCircle size={14} class="spin" />
-                {progressView.label}
-              </span>
-              {!progressView.indeterminate && (
-                <span class="rpkg-progress-pct">{Math.round(progressView.ratio * 100)}%</span>
-              )}
-            </div>
-            <div class={`rpkg-progress-track ${progressView.indeterminate ? 'indeterminate' : ''}`}>
-              <div
-                class="rpkg-progress-fill"
-                style={progressView.indeterminate ? undefined : { transform: `scaleX(${progressView.ratio})` }}
-              />
-            </div>
-            {progressView.detail && <small class="rpkg-progress-meta">{progressView.detail}</small>}
-          </div>
+          <TransferProgress view={progressView} />
         )}
 
         {report && !inspecting && (
@@ -399,24 +383,7 @@ export function ImportModal({
         )}
 
         {progressView && transferStage !== 'inspect' && (
-          <div class="inset rpkg-progress" role="status" aria-live="polite">
-            <div class="row between rpkg-gap-xs">
-              <span class="rpkg-progress-label">
-                <LoaderCircle size={14} class="spin" />
-                {progressView.label}
-              </span>
-              {!progressView.indeterminate && (
-                <span class="rpkg-progress-pct">{Math.round(progressView.ratio * 100)}%</span>
-              )}
-            </div>
-            <div class={`rpkg-progress-track ${progressView.indeterminate ? 'indeterminate' : ''}`}>
-              <div
-                class="rpkg-progress-fill"
-                style={progressView.indeterminate ? undefined : { transform: `scaleX(${progressView.ratio})` }}
-              />
-            </div>
-            {progressView.detail && <small class="rpkg-progress-meta">{progressView.detail}</small>}
-          </div>
+          <TransferProgress view={progressView} />
         )}
 
         <Failure error={inspectError || action.error}>

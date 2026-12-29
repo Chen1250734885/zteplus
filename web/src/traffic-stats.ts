@@ -27,6 +27,10 @@ const TARGET_WINDOW_SECONDS: Partial<Record<TrafficRange, number>> = {
   '24h': 86400,
 }
 
+function finiteBytes(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, value) : 0
+}
+
 // Projects history buckets into rate points and computes time-weighted averages
 // (totalBytes * 8 / totalSampledSeconds) so partial tail buckets (e.g. a 2 s
 // current-minute sample) cannot distort 1h / 6h / 24h average speed.
@@ -38,7 +42,7 @@ export function summarizeHistoryWindow(
   compareDir: TrafficDirection = 'rx_bps',
 ): HistoryWindowSummary {
   const pts = rawPoints ?? []
-  const fallbackSec = bucketSeconds > 0 ? bucketSeconds : 60
+  const fallbackSec = Number.isFinite(bucketSeconds) && bucketSeconds > 0 ? bucketSeconds : 60
   const multiWAN = wanIDs.length > 1
   const isCompare = multiWAN && wanView === 'compare'
   const byteKey = compareDir === 'rx_bps' ? 'rx_bytes' : 'tx_bytes'
@@ -52,14 +56,15 @@ export function summarizeHistoryWindow(
   let txPeak = 0
 
   for (const p of pts) {
-    const sec = p.sampled_seconds && p.sampled_seconds > 0 ? p.sampled_seconds : fallbackSec
+    const sampled = p.sampled_seconds ?? fallbackSec
+    const sec = Number.isFinite(sampled) && sampled > 0 ? sampled : fallbackSec
     // In compare mode the two series represent WAN1 and WAN2 in the same direction.
     const source = !multiWAN || wanView === 'all' ? p : p.wans?.[wanView]
     const a = isCompare ? p.wans?.[id0] : source
     const b = isCompare ? p.wans?.[id1] : source
     if (!a || !b) continue
-    const rxBytes = Math.max(0, a[isCompare ? byteKey : 'rx_bytes'])
-    const txBytes = Math.max(0, b[isCompare ? byteKey : 'tx_bytes'])
+    const rxBytes = finiteBytes(a[isCompare ? byteKey : 'rx_bytes'])
+    const txBytes = finiteBytes(b[isCompare ? byteKey : 'tx_bytes'])
 
     const rxBps = (rxBytes * 8) / sec
     const txBps = (txBytes * 8) / sec

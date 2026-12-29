@@ -4,14 +4,14 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
 import {
-  allSchemaFields, canInstallMarketPackage, canSwitchToLightVariant, CATEGORY_OWNED_PLUGINS,
+  allSchemaFields, canInstallMarketPackage, canSwitchToLightVariant,
   classifyMarketRepo, describeMarketProgress,
-  describeUploadProgress, devicePluginBadges, formatCpuAffinity, formatDynamicPorts, formatHookLabel,
+  describeUploadProgress, devicePluginBadges, formatCpuAffinity, formatDynamicPorts,
   formatPackageOptionLabel, formatTransferBytes, hasNetworkHook, hasPluginUpdate, isOfficialMarketRepo,
   isSpaceShortageError,
   MARKET_CATEGORIES, marketCategoryLabel, marketHardwareTags, marketHotScore,
   marketPackageHint, marketReleasePageUrl, marketVariantLabel, MAX_INTERNAL_PACKAGE_BYTES,
-  MAX_USB_PACKAGE_BYTES, menuPlacements,
+  MAX_USB_PACKAGE_BYTES,
   mergeMarketProgress, mergeReleaseStats, newMarketOpId, normalizePluginVersion,
   OFFICIAL_RUNTIME_ID, OFFICIAL_RUNTIME_REPO,
   parseMarketRepoInput, parseRuntimeOutdatedError, pickRecommendedPackage, recommendedStorageTarget,
@@ -19,6 +19,7 @@ import {
   sigLabel, sortMarketRepos,
   validateIconFile, validateUploadFile, visibleMarketTopics,
 } from '../src/rpkg.ts'
+import { CATEGORY_OWNED_PLUGINS, formatHookLabel, menuPlacements } from '../src/rpkg-nav.ts'
 
 test('signature labels and upload validation', () => {
   assert.equal(sigLabel('verified'), '已验证签名')
@@ -1464,7 +1465,7 @@ test('ReleaseModal renders structured release notes and Marketplace cards expose
 
     const notesNode = collectNodes(
       releaseRunner.getTree(),
-      (n) => typeof n.type === 'function' && n.type.name === 'MarketReleaseNotes',
+      (n) => typeof n.type === 'function' && n.type.name === 'ReleaseNotes',
     )[0]
     assert.ok(notesNode)
     const notesTree = notesNode.type(notesNode.props)

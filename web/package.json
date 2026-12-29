@@ -10,7 +10,6 @@
     "build": "npm run check && vite build"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.2.5",
     "lucide-preact": "^0.562.0",
     "preact": "^10.27.2"
   },

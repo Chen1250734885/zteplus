@@ -2,7 +2,8 @@ import { lazy, Suspense } from 'preact/compat'
 import { useState } from 'preact/hooks'
 import { ArrowRight, Download, Play, Puzzle } from 'lucide-preact'
 import { api, useRemote } from './api'
-import { CATEGORY_OWNED_PLUGINS, OFFICIAL_RUNTIME_ID, type PluginInventory, type PluginItem } from './rpkg'
+import { CATEGORY_OWNED_PLUGINS } from './rpkg-nav'
+import { OFFICIAL_RUNTIME_ID, type PluginInventory, type PluginItem } from './rpkg'
 import { Badge, Button, useConsole } from './ui'
 
 const ReleaseModal = lazy(() => import('./plugin-market').then((m) => ({ default: m.ReleaseModal })))

@@ -21,8 +21,8 @@
 | `companion/core/workflow/assets/dropbear-arm64.xz`（工具箱内嵌 Dropbear 2026.94 + 静态链接 `musl libc` AArch64 离线 SSH 引导二进制，如 `ZXSLC SR7011`） | <https://github.com/mkj/dropbear> · <https://musl.libc.org/>（随 Zig `0.17.1` 工具链静态链接） | Dropbear `2026.94`（raw ELF `350,424 B`，SHA-256 `a7cfc231779dc808c497500844fb98ec12757e4d41a039f8821d5c83e6de96df`；xz `153,616 B` / `150.0 KiB`，SHA-256 `eb18b4da9f55672bb9e20d4ed2fbaa9a8bd2de84c208d553ce30ab8ac0421716`） | MIT-style（Dropbear）+ MIT（`musl libc`，见 [`docs/licenses/LICENSE-musl-MIT.txt`](docs/licenses/LICENSE-musl-MIT.txt)） | 由 [`tools/build_dropbear_arm64.sh`](tools/build_dropbear_arm64.sh) 可复现构建（`aarch64-linux-musl -mcpu=generic`，纯 LZMA2 + CRC32，零 `PT_INTERP`），`go:embed` 打入 `ZTEPlus-Tool` |
 | `companion/core/workflow/assets/dropbear-arm5.xz`（工具箱内嵌 Dropbear 2026.94 + 静态链接 `musl libc` 软浮点离线 SSH 引导二进制，`ZTEPlus-Lite Beta`） | <https://github.com/mkj/dropbear> · <https://musl.libc.org/>（随 Zig `0.17.1` 工具链静态链接） | Dropbear `2026.94`（raw ELF `314,064 B`，SHA-256 `174c43b13e1ad85291ba97eab1dd38861aa0ae78731997c0bf8c5588687ca41e`；xz `135,392 B` / `132.2 KiB`，SHA-256 `9e3a83e352f828fafd0b01bfbb4f5ab6dedda38fb17ff83decffc48b25ca7559`） | MIT-style（Dropbear）+ MIT（`musl libc`，见 [`docs/licenses/LICENSE-musl-MIT.txt`](docs/licenses/LICENSE-musl-MIT.txt)） | 由 [`tools/build_dropbear_arm5.sh`](tools/build_dropbear_arm5.sh) 可复现构建（`arm-linux-musleabi -mcpu=generic+v6+soft_float`，零 VFP/NEON），`go:embed` 打入 `ZTEPlus-Tool` |
 | `companion/core/workflow/assets/ca-certificates.crt`（工具箱内嵌根证书包） | <https://curl.se/docs/caextract.html>（源自 Mozilla NSS CA Bundle） | 随本仓库锁定文件（`167,431 B`） | MPL-2.0 | `go:embed` 打入 `ZTEPlus-Tool`，用于补齐中兴原厂 ROM 缺失的 `/etc/ssl` |
-| 嵌入式前端（Preact 等） | 见 §3 | 见 §3 | MIT / ISC / OFL-1.1 | `web/` + Vite（见 §2.2） |
-| `ZTEPlus-LICENSES-<tag>.tar.gz`（完整许可证合规包） | 本仓库 + 上游锁定文本 | 随各 Release tag 同步打包 | GPL-3.0 / MIT / ISC / BSD-3-Clause / MPL-2.0 / OFL-1.1 | [`.github/workflows/release.yml`](.github/workflows/release.yml) 聚合根 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`、前端许可证与 [`docs/licenses/`](docs/licenses/)（含 `LICENSE-musl-MIT.txt`） |
+| 嵌入式前端（Preact 等） | 见 §3 | 见 §3 | MIT / ISC | `web/` + Vite（见 §2.2） |
+| `ZTEPlus-LICENSES-<tag>.tar.gz`（完整许可证合规包） | 本仓库 + 上游锁定文本 | 随各 Release tag 同步打包 | GPL-3.0 / MIT / ISC / BSD-3-Clause / MPL-2.0 | [`.github/workflows/release.yml`](.github/workflows/release.yml) 聚合根 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`、前端许可证与 [`docs/licenses/`](docs/licenses/)（含 `LICENSE-musl-MIT.txt`） |
 
 ---
 
@@ -84,7 +84,6 @@ npm run build        # tsc --noEmit && vite build
 产物输出至 `src/zteplus/web/dist/`（预算总 gzip `≤ 250 KiB`，最大单 JS chunk `≤ 100 KiB`），由 Go `embed` 打包。CI 强制执行 `git diff --exit-code -- src/zteplus/web/dist` 与未跟踪文件检查，保证构建产物与仓库提交完全同步。第三方许可证全文随产物保存在：
 
 * [`src/zteplus/web/dist/licenses.txt`](src/zteplus/web/dist/licenses.txt)
-* [`src/zteplus/web/dist/geist-license.txt`](src/zteplus/web/dist/geist-license.txt)
 
 ### 2.3 全平台工具箱 `ZTEPlus-Tool`（`companion/`）
 
@@ -139,7 +138,6 @@ bash companion/scripts/build-ios.sh dist/ZTEPlus-Tool-ios-arm64.ipa "${VERSION}"
 | Preact | 10.29.8 | MIT | `src/zteplus/web/dist/licenses.txt` |
 | `preact-compat` / `preact-hooks` / `jsx-runtime` | 见 licenses.txt | MIT | 同上 |
 | `lucide-preact` | 0.562.0 | ISC（图标部分含 Feather MIT） | 同上 |
-| `@fontsource-variable/geist` | 5.2.5 | SIL OFL-1.1 | `src/zteplus/web/dist/geist-license.txt` |
 
 ---
 

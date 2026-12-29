@@ -33,7 +33,8 @@ import { hasLimits, rateRule, type DevicePluginAction } from './deviceLimits'
 import { resolveDeviceName } from './device-traffic'
 import { accessResult, isDNSCaptureActive, type Device, type Role, type StockAliasSyncResult } from './model'
 import { deviceConnectionType, formatDeviceLinkLabel, formatMeshSpeed } from './mesh'
-import { devicePluginBadges, formatHookLabel } from './rpkg'
+import { formatHookLabel } from './rpkg-nav'
+import { devicePluginBadges } from './rpkg'
 import { t } from './i18n'
 import {
   Badge,

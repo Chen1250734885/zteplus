@@ -1,6 +1,6 @@
 # ZTEPlus Web 控制台
 
-`web/` 是 ZTEPlus 路由器端内嵌的离线 **Preact + Vite** 单页管理控制台（构建产物同步输出至 [`src/zteplus/web/dist/`](../src/zteplus/web/dist/) 并通过 `//go:embed` 编译进单二进制），零外链脚本与字体（字体使用本地打包的 `@fontsource-variable/geist`），统一承载登录、首次引导向导与全功能管理控制台。
+`web/` 是 ZTEPlus 路由器端内嵌的离线 **Preact + Vite** 单页管理控制台（构建产物同步输出至 [`src/zteplus/web/dist/`](../src/zteplus/web/dist/) 并通过 `//go:embed` 编译进单二进制），零外链脚本与字体（使用系统原生字体），统一承载登录、首次引导向导与全功能管理控制台。
 
 ## 导航与核心模块（7 个顶层页面）
 

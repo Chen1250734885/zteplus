@@ -1,4 +1,4 @@
-import type { ComponentChildren } from 'preact'
+import { ReleaseNotes, TransferProgress } from './update-ui'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   CheckCircle2,
@@ -6,7 +6,6 @@ import {
   Copy,
   Download,
   FileDown,
-  LoaderCircle,
   RefreshCw,
   Stethoscope,
   Trash2,
@@ -19,10 +18,8 @@ import { networkRows, type NetworkSummary } from './network-summary'
 import {
   describeSystemUpdateProgress,
   mergeUpdateProgress,
-  parseReleaseNotesBlocks,
   resolveUpdateCheckState,
   type HardwareProfile,
-  type ReleaseNoteBlock,
   type Status,
   type UpdateProgress,
 } from './model'
@@ -146,48 +143,6 @@ type DiagBundle = {
 
 function doctorTone(status: 'ok' | 'warn' | 'fail') {
   return status === 'ok' ? 'green' : status === 'warn' ? 'amber' : 'red'
-}
-
-function ReleaseNotes({ notes }: { notes?: string }) {
-  const blocks = parseReleaseNotesBlocks(notes)
-  if (!blocks.length) return null
-  const children: ComponentChildren[] = []
-  let items: ReleaseNoteBlock[] = []
-  const flushItems = (keyBase: number) => {
-    if (!items.length) return
-    const batch = items
-    items = []
-    children.push(
-      <ul key={`ul-${keyBase}`}>
-        {batch.map((item, idx) => (
-          <li key={idx}>
-            {item.title ? (
-              <>
-                <strong>{item.title}</strong>
-                {item.text ? `：${item.text}` : ''}
-              </>
-            ) : (
-              item.text
-            )}
-          </li>
-        ))}
-      </ul>,
-    )
-  }
-  blocks.forEach((block, i) => {
-    if (block.kind === 'item') {
-      items.push(block)
-      return
-    }
-    flushItems(i)
-    if (block.kind === 'heading') {
-      children.push(<h4 key={`h-${i}`}>{block.text}</h4>)
-    } else {
-      children.push(<p key={`p-${i}`}>{block.text}</p>)
-    }
-  })
-  flushItems(blocks.length)
-  return <div class="update-notes">{children}</div>
 }
 
 export const UPDATE_AUTO_CHECK_COOLDOWN_MS = 60_000
@@ -781,34 +736,16 @@ export function UpdateCard() {
           </div>
 
           {fetchProgressView && (
-            <div class="inset rpkg-progress" role="status" aria-live="polite">
-              <div class="row between rpkg-gap-xs">
-                <span class="rpkg-progress-label">
-                  <LoaderCircle size={14} class="spin" />
-                  {fetchProgressView.label}
-                </span>
-                {!fetchProgressView.indeterminate && (
-                  <span class="rpkg-progress-pct">{Math.round(fetchProgressView.ratio * 100)}%</span>
-                )}
-              </div>
-              <div class={`rpkg-progress-track ${fetchProgressView.indeterminate ? 'indeterminate' : ''}`}>
-                <div
-                  class="rpkg-progress-fill"
-                  style={fetchProgressView.indeterminate ? undefined : { transform: `scaleX(${fetchProgressView.ratio})` }}
-                />
-              </div>
-              <div class="update-progress-foot">
-                <small class="rpkg-progress-meta">{fetchProgressView.detail}</small>
-                <Button
-                  kind="ghost"
-                  class="inline-btn"
-                  disabled={fetchCanceling || fetchCancelLocked}
-                  onClick={() => void cancelFetch()}
-                >
-                  {fetchCanceling ? '取消中…' : '取消下载'}
-                </Button>
-              </div>
-            </div>
+            <TransferProgress view={fetchProgressView}>
+              <Button
+                kind="ghost"
+                class="inline-btn"
+                disabled={fetchCanceling || fetchCancelLocked}
+                onClick={() => void cancelFetch()}
+              >
+                {fetchCanceling ? '取消中…' : '取消下载'}
+              </Button>
+            </TransferProgress>
           )}
 
           <Failure error={action.error || fetchError} />
@@ -956,24 +893,7 @@ export function UpdateCard() {
                     />
                   </div>
                   {uploadProgressView && (
-                    <div class="inset rpkg-progress" role="status" aria-live="polite">
-                      <div class="row between rpkg-gap-xs">
-                        <span class="rpkg-progress-label">
-                          <LoaderCircle size={14} class="spin" />
-                          {uploadProgressView.label}
-                        </span>
-                        {!uploadProgressView.indeterminate && (
-                          <span class="rpkg-progress-pct">{Math.round(uploadProgressView.ratio * 100)}%</span>
-                        )}
-                      </div>
-                      <div class={`rpkg-progress-track ${uploadProgressView.indeterminate ? 'indeterminate' : ''}`}>
-                        <div
-                          class="rpkg-progress-fill"
-                          style={uploadProgressView.indeterminate ? undefined : { transform: `scaleX(${uploadProgressView.ratio})` }}
-                        />
-                      </div>
-                      {uploadProgressView.detail && <small class="rpkg-progress-meta">{uploadProgressView.detail}</small>}
-                    </div>
+                    <TransferProgress view={uploadProgressView} />
                   )}
                   <small>选定或拖入文件后将自动在运行内存中解压、核对完整性并校验数字签名，确认前不会改动存储区。</small>
                   <Failure error={modalAction.error} />
