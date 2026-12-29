@@ -69,6 +69,7 @@ struct ContentView: View {
             CompanionWebView(
                 url: url,
                 allowedPort: allowedPort,
+                resumeSequence: viewModel.resumeSequence,
                 onToast: { msg in viewModel.showToast(msg) }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

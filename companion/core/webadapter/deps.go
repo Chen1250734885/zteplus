@@ -105,14 +105,22 @@ func DefaultDepsWithOptions(opts DepsOptions) workflow.Deps {
 			}
 			return cli, nil
 		},
-		DownloadArtifact: DownloadHTTPSArtifact,
-		ProbeConsoleHTTP: ProbeConsoleHTTP,
+		DownloadArtifact:    DownloadHTTPSArtifact,
+		ProbeConsoleHTTP:    ProbeConsoleHTTP,
+		ProbeConsoleVersion: ProbeConsoleVersion,
 	}
 }
 
 // ProbeConsoleHTTP verifies that the ZTEPlus console on host:port responds to
 // GET /api/v1/auth/state with HTTP 200 and a JSON object.
 func ProbeConsoleHTTP(ctx context.Context, host string, port int, timeout time.Duration) error {
+	_, err := ProbeConsoleVersion(ctx, host, port, timeout)
+	return err
+}
+
+// ProbeConsoleVersion verifies GET /api/v1/auth/state on host:port and returns
+// the running daemon's reported version string when present.
+func ProbeConsoleVersion(ctx context.Context, host string, port int, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
@@ -121,7 +129,7 @@ func ProbeConsoleHTTP(ctx context.Context, host string, port int, timeout time.D
 	probeURL := fmt.Sprintf("http://%s/api/v1/auth/state", net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port)))
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, probeURL, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	client := &http.Client{
 		Timeout: timeout,
@@ -131,21 +139,24 @@ func ProbeConsoleHTTP(ctx context.Context, host string, port int, timeout time.D
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
-		return err
+		return "", err
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return fmt.Errorf("invalid JSON response: %w", err)
+		return "", fmt.Errorf("invalid JSON response: %w", err)
 	}
-	return nil
+	if v, ok := payload["version"].(string); ok {
+		return strings.TrimSpace(v), nil
+	}
+	return "", nil
 }
 
 // DefaultKeyPath prefers <workDir>/keys/zteplus_ed25519, then searches legacy

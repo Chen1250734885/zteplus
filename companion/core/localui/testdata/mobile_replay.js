@@ -43,7 +43,7 @@ const disconnected = {web_ok:false, ports:[80,22,23,9099].map(port=>({port,open:
   zteplus:{installed:true}, telnet:{enabled:true}};
 const download = "/api/backups/download?path=synthetic-stock";
 
-async function page(statuses) {
+async function page(statuses, platform = "android") {
   const all = [...html.matchAll(/<([a-z0-9]+)\b([^>]+)>/g)].map(m=>element(m[1],m[2]));
   const get = id => all.find(el=>el.id===id);
   const document = element("document");
@@ -67,11 +67,16 @@ async function page(statuses) {
     switch (path) {
     case "/api/status": response = statuses.shift(); break;
     case "/api/profile": response.data = {host:online.host, auto_check_update:false}; break;
-    case "/api/capabilities": response.platform = "android"; break;
+    case "/api/capabilities": response.platform = platform; break;
     case "/api/artifacts": response.data = []; break;
     case "/api/backups": response.data = [{clean_stock:true, download_url:download}]; break;
     case "/api/connect": response.data = online; break;
     case "/api/inspect": response = inspection; break;
+    case "/api/updates/check?after_inspect=1":
+    case "/api/updates/check":
+      response.data = {current_router_version:"2.3.9", latest_version:"2.3.9",
+        tool_update_available:count(path) === 1, router_update_available:false};
+      break;
     case "/api/reconnect/close": assert.equal(JSON.parse(opts.body).receipt,"demo"); break;
     case "/api/install": throw new Error("response dropped");
     case "/api/stock-tuning/rollback":
@@ -87,7 +92,7 @@ async function page(statuses) {
     fetch, setTimeout:(fn,delay)=>timers.push({fn,delay})}, {timeout:1000});
   document.fire("DOMContentLoaded");
   await tick();
-  return {get, window, count, calls, setInspection(value){inspection=value;},
+  return {get, window, document, count, calls, setInspection(value){inspection=value;},
     async timer(delay) {
       const i = timers.findIndex(t=>t.delay===delay);
       assert.ok(i>=0,"missing timer "+delay);
@@ -106,6 +111,34 @@ async function page(statuses) {
 }
 
 (async()=>{
+  // Swift and visibilitychange can both report a single return to the app.
+  const ios = await page([{ok:true,running:false}], "ios");
+  ios.get("gatePassword").value = "fixture";
+  ios.get("connect-form").fire("submit");
+  await tick();
+  ios.window.__zteplusOnAppActive();
+  await tick();
+  assert.equal(ios.count("/api/updates/check"), 0, "automatic checks disabled");
+  ios.get("aboutAutoCheckUpdate").checked = true;
+  ios.document.fire("visibilitychange");
+  ios.window.__zteplusOnAppActive();
+  await tick();
+  ios.window.__zteplusOnAppActive();
+  await tick();
+  assert.equal(ios.count("/api/updates/check"), 1);
+  assert.equal(ios.count("/api/inspect"), 0);
+  assert.match(ios.get("update-banner-detail").textContent, /路由器端.*2\.3\.9 已是最新.*新版 IPA/);
+  assert.equal(ios.get("btn-upgrade-router").hidden, true);
+  ios.get("btn-about-check-update").fire();
+  await tick();
+  assert.equal(ios.count("/api/updates/check"), 2);
+  assert.equal(ios.get("update-banner").hidden, true);
+  ios.setInspection({ok:true,data:online});
+  ios.get("btn-inspect").fire();
+  await tick();
+  assert.equal(ios.count("/api/updates/check?after_inspect=1"), 1);
+  assert.equal(ios.count("/api/updates/check"), 2);
+
   const gui = await page([{ok:true,running:false}]);
   const {get, count} = gui;
   gui.help(); // available on the login screen

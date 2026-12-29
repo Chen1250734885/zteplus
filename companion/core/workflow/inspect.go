@@ -106,7 +106,7 @@ type PluginFact struct {
 	ConsoleOpen bool `json:"console_open"`
 	// Installed is true when /Plugin/zteplus exists.
 	Installed bool `json:"installed"`
-	// Version is the installed ZTEPlus version read from install-record.json when available.
+	// Version is the running version, falling back to the installation record.
 	Version string `json:"version,omitempty"`
 	// PluginInfoRow is the row number (including valid row 0), or -1 when absent.
 	PluginInfoRow int `json:"plugininfo_row"`
@@ -114,6 +114,18 @@ type PluginFact struct {
 	PluginInfoKnown bool `json:"plugininfo_known,omitempty"`
 	// PluginInfoReadFailed is true when reading PluginInfo over SSH failed.
 	PluginInfoReadFailed bool `json:"plugininfo_read_failed,omitempty"`
+}
+
+// RouterVersion checks for Web OTA changes without repeating a Web or SSH login.
+// Older consoles and Lite can still use the version from the last inspection.
+func (res *InspectResult) RouterVersion(ctx context.Context, deps Deps) string {
+	if res.Host != "" && !res.SSH.HostKeyChanged && res.SupportTier != "lite_beta" && deps.ProbeConsoleVersion != nil {
+		v, err := deps.ProbeConsoleVersion(ctx, res.Host, ConsolePort, 800*time.Millisecond)
+		if _, ok := parseSemver(v); err == nil && ok {
+			return strings.TrimPrefix(strings.TrimSpace(v), "v")
+		}
+	}
+	return res.ZTEPlus.Version
 }
 
 // SwitchFact is one silent-upgrade switch.
@@ -332,6 +344,10 @@ func Inspect(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*I
 				collectStockTuningInspect(ctx, tr, req, host, res)
 			}
 		}
+	}
+
+	if res.ZTEPlus.ConsoleOpen {
+		res.ZTEPlus.Version = res.RouterVersion(ctx, deps)
 	}
 
 	// 4) Firmware gate.

@@ -6,6 +6,7 @@ import ZTEPlusToolCore
 struct CompanionWebView: UIViewRepresentable {
     let url: URL
     let allowedPort: Int
+    let resumeSequence: Int
     let onToast: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -38,6 +39,7 @@ struct CompanionWebView: UIViewRepresentable {
         context.coordinator.allowedPort = allowedPort
         context.coordinator.onToast = onToast
         context.coordinator.loadIfNeeded(url: url, allowedPort: allowedPort, into: webView)
+        context.coordinator.notifyResumeIfNeeded(resumeSequence, in: webView)
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -55,6 +57,7 @@ struct CompanionWebView: UIViewRepresentable {
 
         private var startup = BootstrapRetry()
         private var retryWorkItem: DispatchWorkItem?
+        private var lastResumeSequence: Int = 0
         private var activeDownloads: [ObjectIdentifier: (download: WKDownload, dirURL: URL?, fileURL: URL?)] = [:]
         private var pendingCleanupDirs: Set<URL> = []
 
@@ -73,6 +76,16 @@ struct CompanionWebView: UIViewRepresentable {
             retryWorkItem?.cancel()
             retryWorkItem = nil
             loadBootstrapURL(url, into: webView)
+        }
+
+        func notifyResumeIfNeeded(_ sequence: Int, in webView: WKWebView) {
+            guard sequence > lastResumeSequence else { return }
+            lastResumeSequence = sequence
+            guard let currentURL = webView.url,
+                  NavigationPolicy.isAllowedLoopbackURL(currentURL, allowedPort: allowedPort) else {
+                return
+            }
+            webView.evaluateJavaScript("window.__zteplusOnAppActive && window.__zteplusOnAppActive();", completionHandler: nil)
         }
 
         private func loadBootstrapURL(_ url: URL, into webView: WKWebView) {

@@ -13,6 +13,7 @@ final class CompanionViewModel: ObservableObject {
     @Published private(set) var state: State = .starting
     @Published private(set) var isBusy: Bool = false
     @Published private(set) var activitySummary: String = ""
+    @Published private(set) var resumeSequence: Int = 0
     @Published var toastMessage: String?
 
     private var startTask: Task<Void, Never>?
@@ -56,6 +57,9 @@ final class CompanionViewModel: ObservableObject {
                 handleActivity(busy: liveBusy, summary: liveBusy ? activitySummary : "")
             } else {
                 UIApplication.shared.isIdleTimerDisabled = liveBusy
+            }
+            if !liveBusy {
+                resumeSequence &+= 1
             }
         } else if isBusy {
             beginBackgroundGraceTask()
