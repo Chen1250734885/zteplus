@@ -410,12 +410,14 @@ class SR7410ContainerRoundTripTests(unittest.TestCase):
             ("E3710P", False),
             ("BE5100 Pro+", False),
             ("BE5100 Pro+ / ZXSLC SR7110", False),
+            ("BE5100Pro+ / ZXSLC SR7110", False),
             ("ZXSLC SR7110A", False),
             ("ZXSLC SR7110 / SR7999", False),
             ("ZXSLC SR7100", False),
         ]:
             self.assertEqual(zte_cfg.profile_accepts_shared_devinfo(sr7310, val), want, val)
         self.assertTrue(zte_cfg.profile_accepts_shared_devinfo(be5100, "ZXSLC SR7110"))
+        self.assertFalse(zte_cfg.profile_accepts_shared_devinfo(be5100, "BE5100Pro+ / ZXSLC SR7110"))
         self.assertFalse(zte_cfg.profile_accepts_shared_devinfo(sr7110, "ZXSLC SR7110"))
 
         # Pinned sr7310 and be5100 accept shared-base SR7110 DevInfo in any field.

@@ -443,6 +443,7 @@ func ProfileByID(id string) (DeviceProfile, bool) {
 }
 
 var explicitBoardCodeRE = regexp.MustCompile(`\b(?:SR|E)\d{4}(?:[A-Z0-9]|_[A-Z0-9])*\b`)
+var marketingModelCodeRE = regexp.MustCompile(`\b(?:AX|BE)\d{4}[A-Z0-9+_-]*`)
 
 func isTokenBoundaryChar(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
@@ -534,7 +535,7 @@ func (p DeviceProfile) AcceptsSharedDevInfo(devInfoValue string) bool {
 	if other, ok := ProfileByBoardOrModel(remainder, ""); ok {
 		return strings.EqualFold(other.ID, p.ID)
 	}
-	return !explicitBoardCodeRE.MatchString(remainder)
+	return !explicitBoardCodeRE.MatchString(remainder) && !marketingModelCodeRE.MatchString(remainder)
 }
 
 // ProfileByBoardOrModel matches a registered profile from /proc/capability/boardtype

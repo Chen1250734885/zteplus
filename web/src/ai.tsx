@@ -1168,6 +1168,7 @@ export function AICard() {
   }
 
   function submitStockWebVerify(enable = true) {
+    setStockWebVerifyEnable(enable)
     const password = stockWebPassword
     if (!password.trim()) {
       setStockWebErr('请输入路由器原厂后台密码')

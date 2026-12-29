@@ -69,9 +69,9 @@ func (a *App) VerifyStockWeb(ctx context.Context, password string, useSaved, ena
 	if _, err := a.stockWeb.VerifyAndSave(ctx, password, useSaved); err != nil {
 		return server.AIStatus{}, err
 	}
-	if enable {
+	if a.store.Get().AI.AllowStockWeb != enable {
 		if err := a.store.Update(func(c *config.Config) error {
-			c.AI.AllowStockWeb = true
+			c.AI.AllowStockWeb = enable
 			return nil
 		}); err != nil {
 			return server.AIStatus{}, err

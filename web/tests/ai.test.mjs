@@ -628,8 +628,10 @@ test('AICard stock web verify prevents autofill, hides stock-web.cred, and suppo
             error: '',
             clear: () => {},
             run: async (fn, msg) => {
-              await fn()
-              if (msg) globalThis.__aiApi.notify(msg)
+              try {
+                await fn()
+                if (msg) globalThis.__aiApi.notify(msg)
+              } catch {}
             },
           })
           export const useConsole = () => ({
@@ -739,7 +741,13 @@ test('AICard stock web verify prevents autofill, hides stock-web.cred, and suppo
       (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '仅验证保存原厂密码（供设备备注同步）',
     )[0]
     assert.ok(openSaveOnlyBtn, 'expected lightweight save-only trigger button when credential is not saved')
-    openSaveOnlyBtn.props.onClick()
+    // Open via the AI stock-web Toggle so stockWebVerifyEnable starts as true, then click save-only and retry via Enter.
+    const stockWebToggle = collectNodes(
+      tree1,
+      (n) => n.type === 'Toggle' && n.props?.['aria-label'] === '允许 AI 调用原厂网页接口',
+    )[0]
+    assert.ok(stockWebToggle, 'expected stock web toggle')
+    stockWebToggle.props.onChange({ currentTarget: { checked: true } })
 
     // 2. Verify box opens: password input uses autoComplete="off" and clarifies it is NOT ZTEPlus panel password.
     globalThis.__aiHarness.idx = 0
@@ -749,19 +757,41 @@ test('AICard stock web verify prevents autofill, hides stock-web.cred, and suppo
     assert.equal(pwdInput.props.autoComplete, 'off')
     assert.equal(pwdInput.props.placeholder, '路由器原厂后台密码（不是 ZTEPlus 面板密码）')
 
-    // Fill password and click 「仅保存密码（不开 AI 接口）」 -> POST { password, enable: false }.
-    pwdInput.props.onInput({ currentTarget: { value: 'stock-only-secret' } })
+    // Simulate opening from toggle (stockWebVerifyEnable=true), clicking save-only, failing once, then pressing Enter:
+    // Enter retry must stay enable:false instead of reverting to enable:true.
+    let failNextApi = true
+    const origApi = globalThis.__aiApi.api
+    globalThis.__aiApi.api = async (...args) => {
+      if (failNextApi) {
+        failNextApi = false
+        apiCalls.push(args)
+        throw new Error('原厂密码错误')
+      }
+      return origApi(...args)
+    }
+    pwdInput.props.onInput({ currentTarget: { value: 'wrong-pass' } })
     globalThis.__aiHarness.idx = 0
-    const tree3 = AICard()
-    const saveOnlyBtn = collectNodes(
-      tree3,
+    const tree2b = AICard()
+    const saveOnlyBtnFail = collectNodes(
+      tree2b,
       (n) => typeof n.type === 'function' && flattenText(n.props?.children) === '仅保存密码（不开 AI 接口）',
     )[0]
-    assert.ok(saveOnlyBtn, 'expected 仅保存密码（不开 AI 接口） button')
-    saveOnlyBtn.props.onClick()
+    assert.ok(saveOnlyBtnFail)
+    saveOnlyBtnFail.props.onClick()
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(apiCalls[0], ['/ai/stock-web/verify', 'POST', { password: 'wrong-pass', enable: false }])
+
+    globalThis.__aiHarness.idx = 0
+    const tree2c = AICard()
+    const pwdInputRetry = collectNodes(tree2c, (n) => n.type === 'input' && n.props?.type === 'password')[0]
+    pwdInputRetry.props.onInput({ currentTarget: { value: 'stock-only-secret' } })
+    globalThis.__aiHarness.idx = 0
+    const tree3 = AICard()
+    const pwdInputEnter = collectNodes(tree3, (n) => n.type === 'input' && n.props?.type === 'password')[0]
+    pwdInputEnter.props.onKeyDown({ key: 'Enter', preventDefault() {} })
     await new Promise((r) => setImmediate(r))
 
-    assert.deepEqual(apiCalls[0], ['/ai/stock-web/verify', 'POST', { password: 'stock-only-secret', enable: false }])
+    assert.deepEqual(apiCalls[1], ['/ai/stock-web/verify', 'POST', { password: 'stock-only-secret', enable: false }])
     assert.equal(toasts[0], '原厂后台密码已验证保存，未开启 AI 原厂网页接口')
 
     // 3. After saving credential: clear button is labeled 「清除原厂后台密码」, and verify-and-enable still works.
@@ -793,7 +823,7 @@ test('AICard stock web verify prevents autofill, hides stock-web.cred, and suppo
     enableBtn.props.onClick()
     await new Promise((r) => setImmediate(r))
 
-    assert.deepEqual(apiCalls[1], ['/ai/stock-web/verify', 'POST', { password: 'stock-enable-secret', enable: true }])
+    assert.deepEqual(apiCalls[2], ['/ai/stock-web/verify', 'POST', { password: 'stock-enable-secret', enable: true }])
     assert.equal(toasts[1], '原厂密码验证通过并已开启原厂网页接口')
 
     // 4. When allow_stock_web is already true, updating password hides 「仅保存密码（不开 AI 接口）」
@@ -824,7 +854,7 @@ test('AICard stock web verify prevents autofill, hides stock-web.cred, and suppo
     assert.ok(updateSaveBtn, 'expected 验证并更新 button when allow_stock_web is already true')
     updateSaveBtn.props.onClick()
     await new Promise((r) => setImmediate(r))
-    assert.deepEqual(apiCalls[2], ['/ai/stock-web/verify', 'POST', { password: 'stock-updated-secret', enable: true }])
+    assert.deepEqual(apiCalls[3], ['/ai/stock-web/verify', 'POST', { password: 'stock-updated-secret', enable: true }])
     assert.equal(toasts[2], '原厂后台密码已验证更新')
   } finally {
     if (prevLocation === undefined) delete globalThis.location

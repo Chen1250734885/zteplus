@@ -122,6 +122,7 @@ function makeEl(id, tag = "div") {
     removeEventListener(type, fn) { handlers[type] = (handlers[type] || []).filter(f => f !== fn); },
     closest() { return null; },
     focus() {},
+    select() {},
     scrollIntoView() {},
     showModal() { this.open = true; },
     close(v) { this.open = false; if (v !== undefined) this.returnValue = v; this.fire("close"); },
@@ -183,11 +184,16 @@ const navigator = {
   },
 };
 
+let execCommandThrows = false;
 const document = {
   hidden: false,
   body: makeEl("body", "body"),
   getElementById: id => byId.get(id) || null,
   createElement: tag => makeEl("", tag),
+  execCommand() {
+    if (execCommandThrows) throw new Error("execCommand failed");
+    return false;
+  },
   querySelectorAll(sel) {
     if (sel === "button") return [
       el("btn-quick-full"), el("btn-telnet-pw-toggle"), el("btn-telnet-pw-copy"), el("btn-telnet-pw-close"),
@@ -197,12 +203,20 @@ const document = {
   },
   addEventListener() {},
 };
-const window = { location: { search: "", protocol: "http:", pathname: "/" }, history: { replaceState() {} }, addEventListener() {} };
+let mobileViewport = false;
+const window = {
+  location: { search: "", protocol: "http:", pathname: "/" },
+  history: { replaceState() {} },
+  matchMedia: () => ({ matches: mobileViewport }),
+  scrollTo() {},
+  addEventListener() {},
+};
 
+let installResponder = async () => ({ ok: true, json: async () => ({ ok: true, data: { console_url: "http://192.168.5.1:9099/" } }) });
 let telnetResponder = async () => ({ ok: true, json: async () => ({ ok: true, data: { enabled: true, path: "config.bin", telnet_password: "OneTime24CharSecretValue" } }) });
 async function fetch(path, opts) {
   if (path === "/api/config") return { ok: true, json: async () => ({ ok: true }) };
-  if (path === "/api/install") return { ok: true, json: async () => ({ ok: true, data: { console_url: "http://192.168.5.1:9099/" } }) };
+  if (path === "/api/install") return installResponder(opts);
   if (path === "/api/telnet") return telnetResponder(opts);
   if (path === "/api/inspect") return { ok: true, json: async () => ({ ok: true, data: { web_ok: true, host: "192.168.5.1", ssh: { open: true, authenticated: true } } }) };
   return { ok: true, json: async () => ({ ok: true, data: [] }) };
@@ -213,13 +227,29 @@ const instrumented = js.replace(
   '  globalThis.__ui = { state, syncGatePasswordPlaceholder, showGate, showGateError, renderStatus, runAction, resetRun, toggleTempTelnetPassword, copyTempTelnetPassword, clearTempTelnetPassword, openPanelPasswordDialog, setBusy };\n  document.addEventListener("DOMContentLoaded", init);'
 );
 
+const pendingTimers = new Set();
 const ctx = {
   document, window, navigator, location: window.location, EventSource: class { close() {} }, fetch,
-  setTimeout(fn) { return { fn }; }, clearTimeout() {},
+  setTimeout(fn) {
+    const h = setImmediate(() => { pendingTimers.delete(h); fn(); });
+    pendingTimers.add(h);
+    return h;
+  },
+  clearTimeout(h) {
+    if (h) { clearImmediate(h); pendingTimers.delete(h); }
+  },
 };
 ctx.globalThis = ctx;
 vm.runInNewContext(instrumented, ctx, { timeout: 1000 });
 const ui = ctx.__ui;
+
+let finished = false;
+process.on("beforeExit", () => {
+  if (!finished) {
+    console.error("async test body did not finish before process exit");
+    process.exit(1);
+  }
+});
 
 (async () => {
   // 1) Connect gate saved-password pill and required star toggle.
@@ -278,6 +308,12 @@ const ui = ctx.__ui;
   assert.equal(el("install-success-card").hidden, false);
   assert.equal(el("install-success-text").textContent, firstInstallMsg);
 
+  // 4a2) Pre-inspect missed existing install, but backend auto-preserved config -> keep existing panel password message.
+  installResponder = async () => ({ ok: true, json: async () => ({ ok: true, data: { console_url: "http://192.168.5.1:9099/", config_preserved: true } }) });
+  await ui.runAction("quick-full");
+  assert.equal(el("install-success-text").textContent, keepPwMsg);
+  installResponder = async () => ({ ok: true, json: async () => ({ ok: true, data: { console_url: "http://192.168.5.1:9099/" } }) });
+
   // 4b) Preserve-config repair -> keep existing panel password message.
   ui.renderStatus({
     web_ok: true, host: "192.168.5.1", profile_id: "be5100", support_tier: "full",
@@ -305,12 +341,13 @@ const ui = ctx.__ui;
   //    and on mobile viewport switches straight to progress tab while keeping dock active.
   el("log").textContent = "";
   el("diag-preview").textContent = "";
-  window.innerWidth = 390;
+  mobileViewport = true;
   ui.state.mobTab = "home";
   await ui.runAction("telnet-on");
   assert.equal(el("telnet-pw-card").hidden, false);
   assert.equal(ui.state.mobTab, "progress", "mobile viewport must jump to progress tab so user sees one-time telnet password");
   assert.equal(ui.state.dockDismissed, false);
+  mobileViewport = false;
   assert.equal(el("telnet-pw-user").textContent, "root");
   assert.equal(el("telnet-pw-value").textContent, "•".repeat(24));
   assert.equal(el("btn-telnet-pw-toggle").textContent, "显示明文");
@@ -339,13 +376,17 @@ const ui = ctx.__ui;
   assert.ok(!el("log").textContent.includes("OneTime24CharSecretValue"));
   assert.equal(el("diag-preview").textContent, "");
 
-  // Clipboard failure reveals plaintext locally instead of dumping into diag-preview.
+  // Clipboard failure (including throwing execCommand) reveals plaintext locally and cleans up temporary textarea.
   clipboardShouldFail = true;
+  execCommandThrows = true;
+  document.body.children.length = 0;
   ui.copyTempTelnetPassword();
   await new Promise(r => setImmediate(r));
   clipboardShouldFail = false;
+  execCommandThrows = false;
   assert.equal(el("telnet-pw-value").textContent, "OneTime24CharSecretValue");
   assert.equal(el("diag-preview").textContent, "");
+  assert.equal(document.body.children.length, 0, "temporary textarea must be cleared and removed in finally");
 
   // Close clears DOM & memory.
   ui.clearTempTelnetPassword();
@@ -384,6 +425,7 @@ const ui = ctx.__ui;
   });
   ui.openPanelPasswordDialog();
   assert.match(el("log").textContent, /轻量版暂不支持工具箱免配置重置面板密码；已知密码请在 :9099 内修改，忘记密码可在工具箱勾选「重置为默认配置」修复重装/);
+  finished = true;
 })().catch(err => { console.error(err); process.exitCode = 1; });
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {

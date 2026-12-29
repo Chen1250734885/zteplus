@@ -229,6 +229,7 @@ DEVICE_PROFILES = [
 ]
 
 _EXPLICIT_BOARD_RE = re.compile(r"\b(?:SR|E)\d{4}(?:[A-Z0-9]|_[A-Z0-9])*\b", re.ASCII)
+_MARKETING_MODEL_RE = re.compile(r"\b(?:AX|BE)\d{4}[A-Z0-9+_-]*", re.ASCII)
 _FIRMWARE_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)\.(\d+)([A-Za-z]*)(\d*)\.(\d+)$", re.ASCII)
 _DEVINFO_TBL_RE = re.compile(r'<Tbl\b[^>]*\bname="DevInfo"[^>]*>.*?</Tbl>', re.DOTALL)
 _DM_TAG_RE = re.compile(r"""<DM\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
@@ -361,7 +362,7 @@ def profile_accepts_shared_devinfo(profile, devinfo_value):
     other = profile_by_board_or_model(remainder, "")
     if other is not None:
         return other["id"].lower() == profile["id"].lower()
-    return _EXPLICIT_BOARD_RE.search(remainder) is None
+    return _EXPLICIT_BOARD_RE.search(remainder) is None and _MARKETING_MODEL_RE.search(remainder) is None
 
 
 def _is_shared_devinfo_hint(matched, val, key_str=""):

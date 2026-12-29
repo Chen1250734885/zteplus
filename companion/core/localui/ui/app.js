@@ -795,22 +795,28 @@
       showToast("临时 Telnet 密码已复制到剪贴板", "ok");
     };
     var fallbackExec = function () {
+      var ta = null;
       try {
         if (typeof document !== "undefined" && typeof document.createElement === "function" && typeof document.execCommand === "function") {
-          var ta = document.createElement("textarea");
+          ta = document.createElement("textarea");
           ta.value = secret;
           ta.setAttribute("readonly", "true");
           ta.style.position = "fixed";
           ta.style.opacity = "0";
           document.body.appendChild(ta);
           ta.select();
-          var ok = document.execCommand("copy");
-          ta.value = "";
-          if (ta.parentNode) { ta.parentNode.removeChild(ta); }
-          else if (typeof document.body.removeChild === "function") { document.body.removeChild(ta); }
-          if (ok) { onCopied(); return; }
+          if (document.execCommand("copy")) { onCopied(); return; }
         }
       } catch (_e) { /* fall through */ }
+      finally {
+        if (ta) {
+          ta.value = "";
+          if (ta.parentNode) { ta.parentNode.removeChild(ta); }
+          else if (typeof document !== "undefined" && document.body && typeof document.body.removeChild === "function") {
+            document.body.removeChild(ta);
+          }
+        }
+      }
       tempTelnetPasswordVisible = true;
       renderTempTelnetPassword();
       showToast("剪贴板写入失败，已显示明文请手动复制", "warn");
@@ -3793,7 +3799,8 @@
           appendLog("操作完成");
           if (kind === "quick-full" || kind === "install" || kind === "upgrade-router") {
             var doneConsole = (res.data && res.data.console_url) || consoleURL($("gateHost") ? $("gateHost").value.trim() : "");
-            var doneText = installNeedsNewPanelPassword
+            var needsNewPanelPw = (res.data && res.data.config_preserved === true) ? false : installNeedsNewPanelPassword;
+            var doneText = needsNewPanelPw
               ? "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。项目完全开源免费，用得顺手欢迎给仓库点个 Star。"
               : "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。项目完全开源免费，用得顺手欢迎给仓库点个 Star。";
             setInstallSuccessCard({

@@ -119,9 +119,20 @@ func TestAppSyncStockAliasesAndPushBack(t *testing.T) {
 		t.Fatalf("SetStockDeviceName without saved credential = %v, want unsaved credential guidance", err)
 	}
 
-	// 2. Verify stock :80 credential (without enabling AI MCP!) and push-back rename.
-	if _, err := sw.VerifyAndSave(t.Context(), "admin-pass", false); err != nil {
-		t.Fatalf("VerifyAndSave: %v", err)
+	// 1c. VerifyStockWeb(enable=false) clears any stale AllowStockWeb=true left behind when
+	// stock-web.cred was absent so save-only never silently re-enables AI :80 access.
+	if err := a.store.Update(func(c *config.Config) error {
+		c.AI.AllowStockWeb = true
+		return nil
+	}); err != nil {
+		t.Fatalf("seed stale AllowStockWeb: %v", err)
+	}
+	aiStatus, err := a.VerifyStockWeb(t.Context(), "admin-pass", false, false)
+	if err != nil {
+		t.Fatalf("VerifyStockWeb(enable=false): %v", err)
+	}
+	if aiStatus.AllowStockWeb || aiStatus.StockWeb.Enabled || !aiStatus.StockWeb.CredentialSaved {
+		t.Fatalf("VerifyStockWeb(enable=false) = %+v, want saved=true and allow_stock_web/enabled=false", aiStatus)
 	}
 	if !a.StockWebCredentialSaved() {
 		t.Fatal("expected StockWebCredentialSaved=true")

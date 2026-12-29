@@ -1032,6 +1032,7 @@ func TestAcceptsSharedDevInfo(t *testing.T) {
 		{sr7310, "E3710P", false},
 		{sr7310, "BE5100 Pro+", false},
 		{sr7310, "BE5100 Pro+ / ZXSLC SR7110", false},
+		{sr7310, "BE5100Pro+ / ZXSLC SR7110", false},
 		{sr7310, "E3710P / SR7110", false},
 		{sr7310, "ZXSLC SR7110A", false},
 		{sr7310, "ZXSLC SR7110 / SR7999", false},
@@ -1039,6 +1040,8 @@ func TestAcceptsSharedDevInfo(t *testing.T) {
 		{sr7310, "ZXSLC SR7410", false},
 		{be5100, "BE5100 Pro+", false},
 		{be5100, "BE5100 Pro+ / ZXSLC SR7110", false},
+		{be5100, "BE5100Pro+ / ZXSLC SR7110", false},
+		{be5100, "BE5100 / ZXSLC SR7110", true},
 		{be5100, "ZXSLC SR7310", false},
 		// Profiles without shared base declarations reject everything.
 		{sr7110, "ZXSLC SR7110", false},
