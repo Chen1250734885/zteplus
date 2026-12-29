@@ -427,6 +427,24 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 				return profile, false, liveFW, err
 			}
 		}
+		if !isAutoProfileID(req.ProfileID) && liveBT != "" {
+			if matched, ok := ztecfg.ProfileByBoardOrModel("", liveBT); ok {
+				if !profile.AcceptsBoardType(liveBT) {
+					return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止还原（未改动路由器）", profile.ID, liveBT, matched.ID)
+				}
+				if isSharedBoardType(liveBT) {
+					probed, ok2 := probeTransportProfile(ctx, liveTr, liveBT)
+					if !ok2 || !strings.EqualFold(probed.ID, profile.ID) {
+						return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器实测型号为 %s（共享底板 %s），已中止还原（未改动路由器）", profile.ID, probed.ID, liveBT)
+					}
+				}
+			} else {
+				probed, ok2 := probeTransportProfile(ctx, liveTr, liveBT)
+				if !ok2 || !strings.EqualFold(probed.ID, profile.ID) {
+					return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 无法确认匹配该档案，已中止还原（未改动路由器）", profile.ID, liveBT)
+				}
+			}
+		}
 		if isAutoProfileID(req.ProfileID) {
 			if matched, ok := probeTransportProfile(ctx, liveTr, liveBT); ok {
 				return matched, true, liveFW, nil
@@ -471,7 +489,7 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 			}
 			return restoreStockLiteWithConfig(ctx, sshTr, req, deps, opts, profile, webClient, configBlob, preflightWarnings, telnetBootstrapped, emit)
 		}
-		return restoreStockLite(ctx, req, deps, opts, profile, emit)
+		return restoreStockLite(ctx, req, deps, opts, profile, verifyLiveTransportIdentity, emit)
 	}
 
 	if !profile.SupportsPluginPlatform() {
@@ -552,7 +570,7 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 				if matched, ok := probeWebProfile(ctx, req, deps); ok {
 					profile = matched
 					if matched.SupportsLitePlatform() {
-						return restoreStockLite(ctx, req, deps, opts, matched, emit)
+						return restoreStockLite(ctx, req, deps, opts, matched, verifyLiveTransportIdentity, emit)
 					}
 					if !matched.SupportsPluginPlatform() {
 						return nil, fmt.Errorf("%w：如需还原原厂配置，请勾选并选择纯净原厂 config.bin 备份后执行彻底还原（或直接关闭局域网 Telnet）",

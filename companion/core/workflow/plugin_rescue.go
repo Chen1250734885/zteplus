@@ -164,15 +164,26 @@ func RescueSelection(ctx context.Context, req Request, deps Deps, action PluginA
 	}
 	defer tr.Close()
 	board, _, rc, probeErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null")
-	detected, known := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(board))
+	bt := strings.TrimSpace(board)
+	detected, known := ztecfg.ProfileByBoardOrModel("", bt)
 	if probeErr != nil || rc != 0 || !known {
 		if isAutoProfileID(req.ProfileID) {
 			return nil, errors.New("无法识别主板，已中止插件救援")
 		}
+		if probeErr == nil && rc == 0 && bt != "" {
+			if probed, ok := probeTransportProfile(ctx, tr, bt); !ok || !strings.EqualFold(probed.ID, profile.ID) {
+				return nil, fmt.Errorf("主板 %s 无法确认为指定档案 %s，已中止插件救援", bt, profile.ID)
+			}
+		}
 	} else if isAutoProfileID(req.ProfileID) {
 		profile = detected
-	} else if !profile.AcceptsBoardType(strings.TrimSpace(board)) {
+	} else if !profile.AcceptsBoardType(bt) {
 		return nil, fmt.Errorf("主板档案 %s 与指定档案 %s 不一致，已中止插件救援", detected.ID, profile.ID)
+	} else if profile.AcceptsSharedBoardType(bt) {
+		probed, ok := probeTransportProfile(ctx, tr, bt)
+		if !ok || !strings.EqualFold(probed.ID, profile.ID) {
+			return nil, fmt.Errorf("路由器实测型号 %s 与指定档案 %s 不一致，已中止插件救援", probed.ID, profile.ID)
+		}
 	}
 	lite = profile.SupportsLitePlatform()
 	if !lite && profile.SupportTier() != "full" {

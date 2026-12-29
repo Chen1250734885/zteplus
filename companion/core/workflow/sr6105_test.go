@@ -110,12 +110,18 @@ func TestLiteSSHRebindScriptPortable(t *testing.T) {
 		t.Fatalf("dropbear-lite-ip = %q (err=%v), want 10.10.1.50", strings.TrimSpace(string(ipBytes)), err)
 	}
 
-	// Verify stop.sh clears watcher/waiter/ip state files and releases the lock.
+	// Verify stop.sh terminates the watcher, clears state files, and releases the lock.
 	stopCmd := exec.Command(sh, filepath.Join(dir, "ssh/stop.sh"))
 	stopCmd.Dir = dir
 	stopCmd.Env = []string{"PATH=" + filepath.Join(dir, "bin")}
 	if out, err := stopCmd.CombinedOutput(); err != nil {
 		t.Fatalf("lite stop.sh failed: %v %s", err, out)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if matches, _ := filepath.Glob(filepath.Join(dir, "watcher.*.alive")); len(matches) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 	for _, rel := range []string{"dropbear-lite-watch", "dropbear-lite-wait", "dropbear-lite-ip", "dropbear-lite.pid", "dropbear-lite.lock"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
@@ -194,5 +200,178 @@ func TestSR6105SharedE1630BoardDisambiguationAndRestoreGuards(t *testing.T) {
 	}
 	if err := verifyRestoreBackupIdentity("be5100", sharedBT, "be5100", "SR7110Key80718010", false, "V1.0.0.4B8.8000", "V1.0.0.4B8.8000"); err == nil {
 		t.Fatal("expected BE5100 restore rejected on E1630 boardtype")
+	}
+}
+
+func TestLiteSSHStopCancelsWaitingStartWithoutResurrection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script test runs on Unix")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	for _, sub := range []string{"ssh", "run", "dev/pts", "bin"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"cat", "chmod", "cp", "date", "grep", "ln", "mkdir", "mv", "rm", "rmdir", "sed", "tr", "wc"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("missing %s", name)
+		}
+		if err := os.Symlink(p, filepath.Join(dir, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := strings.NewReplacer(
+		"export PATH=/sbin:/bin:/usr/sbin:/usr/bin", "export PATH="+dir+"/bin",
+		"/status/zteplus-lite/ssh", dir+"/ssh",
+		"/tmp/zteplus-lite/bin", dir+"/run",
+		"/var/log", dir,
+		"/var/run", dir,
+		"/proc/mounts", dir+"/mounts",
+		"/dev/null", "/dev/null",
+		"/dev", dir+"/dev",
+	)
+	writeFile := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("ssh/start.sh", rep.Replace(liteSSHStartScript))
+	writeFile("ssh/stop.sh", rep.Replace(liteSSHStopScript))
+	writeFile("mounts", "")
+	writeFile("ssh/host_ed25519", "fixture")
+	writeFile("ssh/authorized_keys", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@example\n")
+	writeFile("ssh/dropbear.xz", "fixture-xz")
+	writeFile("run/.dropbear.md5", "deadbeef\n")
+	writeFile("run/dropbear", "#!/bin/sh\necho \"launch $*\" >> "+dir+"/launches\n")
+	writeFile("addresses", "")
+	writeFile("bin/md5sum", "#!/bin/sh\necho \"deadbeef  $1\"\n")
+	writeFile("bin/ifconfig", "#!/bin/sh\n[ \"$1\" = br0 ] && cat "+dir+"/addresses\n")
+	writeFile("bin/pgrep", "#!/bin/sh\nexit 1\n")
+	writeFile("bin/setsid", "#!/bin/sh\nexec \"$@\"\n")
+	// Slow 1s wait ticks slightly so stop.sh runs mid-wait before IP arrives.
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("missing sleep")
+	}
+	writeFile("bin/sleep", "#!/bin/sh\nexec "+realSleep+" 0.08\n")
+
+	startCmd := exec.Command(sh, filepath.Join(dir, "ssh/start.sh"))
+	startCmd.Dir = dir
+	startCmd.Env = []string{"PATH=" + filepath.Join(dir, "bin")}
+	if err := startCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until start.sh has entered the br0 wait loop (waitfile exists, lock released).
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(filepath.Join(dir, "dropbear-lite-wait")); err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	stopCmd := exec.Command(sh, filepath.Join(dir, "ssh/stop.sh"))
+	stopCmd.Dir = dir
+	stopCmd.Env = []string{"PATH=" + filepath.Join(dir, "bin")}
+	if out, err := stopCmd.CombinedOutput(); err != nil {
+		t.Fatalf("stop.sh failed: %v %s", err, out)
+	}
+	// Now br0 receives an IP after stop.sh succeeded; cancelled start.sh must NOT launch Dropbear.
+	writeFile("addresses", " inet addr:10.10.1.50\n")
+	if err := startCmd.Wait(); err != nil {
+		t.Fatalf("start.sh exited with error after stop cancellation: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "launches")); err == nil && len(b) > 0 {
+		t.Fatalf("dropbear resurrected after stop.sh: %s", b)
+	}
+}
+
+func TestSR6105PinnedRestoreAndRescueBlockMismatchedE2631AndUnknownBoard(t *testing.T) {
+	// 1. Pinned sr6105 RestoreStock (RestoreConfigBin=false) on a real E2631
+	//    (boardtype=E1630, DevInfo=ZXHN E2631) must abort BEFORE removing files.
+	for _, tier := range []RestoreTier{RestoreStandard, RestoreFull} {
+		sh := newLiteFakeShell(4096)
+		sh.files[LiteConfigPath] = []byte(`{"sentinel":"keep"}`)
+		wrapped := &sr6211DevInfoShell{
+			liteFakeShell: sh,
+			devInfoXML:    `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXHN E2631"/></Row></Tbl>`,
+		}
+		deps := Deps{
+			OpenSSH: func(context.Context, Request) (Transport, error) { return wrapped, nil },
+			Probe:   func(context.Context, string, int, time.Duration) bool { return false },
+		}
+		_, err := RestoreStock(context.Background(), Request{
+			Host:      "192.168.5.1",
+			ProfileID: "sr6105",
+			WorkDir:   t.TempDir(),
+		}, deps, RestoreOptions{
+			Tier:        tier,
+			ConfirmFull: tier == RestoreFull,
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "e2631") {
+			t.Fatalf("RestoreStock(pinned sr6105 on E2631, tier=%s) err=%v, want e2631 mismatch rejection", tier, err)
+		}
+		if len(sh.files[LiteConfigPath]) == 0 {
+			t.Fatalf("RestoreStock(tier=%s) deleted LiteConfigPath despite mismatch", tier)
+		}
+	}
+
+	// 2. Pinned sr6105 RescuePlugins on E2631 or unrecognized E1630A must fail closed.
+	for _, tc := range []struct {
+		name      string
+		boardtype string
+		devInfo   string
+	}{
+		{"real_e2631_on_shared_e1630", "type : E1630\n", `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXHN E2631"/></Row></Tbl>`},
+		{"unknown_board_e1630a", "type : E1630A\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := false
+			tr := scriptedRescue{run: func(cmd string) (string, int) {
+				switch {
+				case strings.Contains(cmd, "boardtype"):
+					return tc.boardtype, 0
+				case strings.Contains(cmd, "sendcmd 1 DB p DevInfo"):
+					return tc.devInfo, 0
+				default:
+					mutated = true
+					return "", 1
+				}
+			}}
+			_, err := RescuePlugins(context.Background(), Request{
+				Host:      "router.test",
+				ProfileID: "sr6105",
+			}, Deps{
+				OpenSSH: func(context.Context, Request) (Transport, error) { return tr, nil },
+			}, PluginDisableAll, nil)
+			if err == nil {
+				t.Fatalf("RescuePlugins(%s) unexpectedly succeeded", tc.name)
+			}
+			if mutated {
+				t.Fatalf("RescuePlugins(%s) executed mutation commands despite mismatch", tc.name)
+			}
+		})
+	}
+}
+
+func TestLiteSSHFastPathUpgradesLegacyStartScriptMissingWatchLAN(t *testing.T) {
+	sh := newLiteFakeShell(4567)
+	sh.files[liteDropbearXZPath] = []byte("old-dropbear")
+	sh.files[liteSSHStartPath] = []byte("#!/bin/sh\nsync_dev_nodes() { :; }\n# legacy v2.4.0 script without watch-lan\n")
+	sh.files[LiteHookDir+"/start.sh"] = []byte(liteHookStartScript)
+	probeCmd := "test -s '/status/zteplus-lite/ssh/dropbear.xz' && test -x '/status/zteplus-lite/ssh/start.sh' && grep 'sync_dev_nodes' '/status/zteplus-lite/ssh/start.sh' >/dev/null 2>&1 && grep -- '--watch-lan' '/status/zteplus-lite/ssh/start.sh' >/dev/null 2>&1 && test -x '/owdptsplugin/bin/owdpts/start.sh' && echo ready || echo missing"
+	out, _, code, err := sh.Run(context.Background(), probeCmd)
+	if err != nil || code != 0 || strings.TrimSpace(out) != "missing" {
+		t.Fatalf("legacy sync_dev_nodes-only script probe = (%q, rc=%d, err=%v), want missing", strings.TrimSpace(out), code, err)
+	}
+	sh.files[liteSSHStartPath] = []byte(liteSSHStartScript)
+	out, _, code, err = sh.Run(context.Background(), probeCmd)
+	if err != nil || code != 0 || strings.TrimSpace(out) != "ready" {
+		t.Fatalf("current liteSSHStartScript probe = (%q, rc=%d, err=%v), want ready", strings.TrimSpace(out), code, err)
 	}
 }

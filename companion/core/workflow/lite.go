@@ -216,15 +216,11 @@ spw(){ echo "$$">"$WF" 2>/dev/null||return 0;setsid /bin/sh "$BASE/start.sh" --w
 if [ "$1" = "--watch-lan" ]; then
  TK="$2"; BD="$3"; I=0
  while [ "$I" -lt 72 ]; do
-  sleep 5; chk "$TK"||exit 0; CUR=$(detect_lan_ip)
-  if [ -n "$CUR" ]&&[ "$CUR" != "$BD" ]&&lk; then
-   chk "$TK"&&{ CUR=$(detect_lan_ip);[ -n "$CUR" ]&&[ "$CUR" != "$BD" ]&&{ echo "[$(date)] dropbear: rebind $BD->$CUR">>"$LOG" 2>&1;stpl;start_dropbear "$CUR">>"$LOG" 2>&1;BD="$CUR"; }; }
-   ulk
-  fi
+  sleep 5; chk "$TK"||exit 0; C=$(detect_lan_ip)
+  [ -n "$C" ]&&{ [ "$C" != "$BD" ]||! running; }&&lk&&{ chk "$TK"&&{ C=$(detect_lan_ip);[ -n "$C" ]&&{ [ "$C" != "$BD" ]||! running; }&&{ echo "[$(date)] rebind $BD->$C">>"$LOG" 2>&1;stpl;start_dropbear "$C">>"$LOG" 2>&1;BD="$C"; }; };ulk; }
   I=$((I+1))
  done
- [ "$(cat "$WF" 2>/dev/null)" = "$TK" ]&&rm -f "$WF"
- exit 0
+ [ "$(cat "$WF" 2>/dev/null)" = "$TK" ]&&rm -f "$WF"; exit 0
 fi
 if [ "$1" = "--wait-lan" ]; then
  TK="$2"
@@ -232,12 +228,10 @@ if [ "$1" = "--wait-lan" ]; then
    while [ "$W" -lt 90 ]; do
     [ -n "$TK" ]&&[ "$(cat "$WTF" 2>/dev/null)" != "$TK" ]&&exit 0
     [ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]||exit 0
-    running&&exit 0; LANIP=$(detect_lan_ip); [ -n "$LANIP" ]&&break
-    W=$((W+1)); sleep 2
+    running&&exit 0; LANIP=$(detect_lan_ip); [ -n "$LANIP" ]&&break; W=$((W+1)); sleep 2
    done
-   lk&&{ [ -z "$TK" ]||[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]&&{ [ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]&&! running&&{ [ -n "$LANIP" ]||{ LANIP=192.168.5.1;echo "dropbear: fallback $LANIP"; };start_dropbear "$LANIP";spw "$LANIP"; };[ -n "$TK" ]&&[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]&&rm -f "$WTF"; };ulk; }
- } >>"$LOG" 2>&1
- exit 0
+   lk&&{ { [ -z "$TK" ]||[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]; }&&{ [ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]&&! running&&{ [ -n "$LANIP" ]||{ LANIP=192.168.5.1;echo "dropbear: fallback $LANIP"; };start_dropbear "$LANIP";spw "$LANIP"; };[ -n "$TK" ]&&[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]&&rm -f "$WTF"; };ulk; }
+ } >>"$LOG" 2>&1; exit 0
 fi
 [ -d /var/log ]||mkdir -p /var/log; mkdir -p "$RUN"; rot "$LOG"
 sync_dev_nodes() (
@@ -272,16 +266,19 @@ sync_dev_nodes() (
  if lk; then
   rm -f "$WTF"
   if running; then
-   CUR=$(detect_lan_ip); OLD=$(cat "$IPF" 2>/dev/null)
-   if [ -n "$CUR" ]&&[ -n "$OLD" ]&&[ "$OLD" != "$CUR" ]; then echo "dropbear: rebind $OLD->$CUR"; stpl; start_dropbear "$CUR"; spw "$CUR"
-   else echo "dropbear: already running"; fi
+   C=$(detect_lan_ip); O=$(cat "$IPF" 2>/dev/null)
+   [ -n "$C" ]&&[ -n "$O" ]&&[ "$O" != "$C" ]&&{ echo "rebind $O->$C";stpl;start_dropbear "$C";spw "$C"; }||echo "already running"
+   ulk
   else
-   W=0; LANIP=""; while [ "$W" -lt 60 ]; do LANIP=$(detect_lan_ip); [ -n "$LANIP" ]&&break; W=$((W+1)); sleep 1; done
-   if [ -n "$LANIP" ]; then start_dropbear "$LANIP"; spw "$LANIP"
-   else echo "$$">"$WTF" 2>/dev/null; echo "dropbear: defer wait-lan"; setsid /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 & fi
+   L=$(detect_lan_ip)
+   if [ -n "$L" ]; then start_dropbear "$L"; spw "$L"; ulk
+   else
+    echo "$$">"$WTF" 2>/dev/null; ulk; W=0
+    while [ "$W" -lt 60 ]; do [ "$(cat "$WTF" 2>/dev/null)" = "$$" ]||exit 0; L=$(detect_lan_ip); [ -n "$L" ]&&break; W=$((W+1)); sleep 1; done
+    lk&&{ [ "$(cat "$WTF" 2>/dev/null)" = "$$" ]&&! running&&{ [ -n "$L" ]&&{ rm -f "$WTF";start_dropbear "$L";spw "$L"; }||{ echo "defer wait-lan";setsid /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 & }; };ulk; }
+   fi
   fi
-  ulk
- else echo "dropbear: lock busy"; fi
+ else echo "lock busy"; fi
 } >>"$LOG" 2>&1
 exit 0
 `
@@ -1480,11 +1477,7 @@ func sshParseAuthorizedKey(line string) (string, error) {
 // self-matches via the [/] trick, excludes $$ and $PPID, and never calls
 // broad `killall dropbear`.
 func stopLiteDropbearBody() string {
-	return `rm -f ` + liteDropbearWatchFile + ` ` + liteDropbearWaitFile + ` ` + liteDropbearIPFile + `; ` +
-		`k() { for p in /proc/[0-9]*; do pid=${p#/proc/}; [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue; ` +
-		`[ -r "$p/cmdline" ] || continue; arg0=$(tr "\000" "\n" < "$p/cmdline" 2>/dev/null | sed -n 1p); ` +
-		`case "$arg0" in [/]tmp/zteplus-lite/bin/dropbear) kill "$1" "$pid" 2>/dev/null || true ;; esac; done; }; ` +
-		`k -TERM; sleep 1; k -KILL; rm -f ` + liteDropbearPIDFile
+	return `R=/var/run/dropbear-lite; LK=$R.lock; n=0; while ! mkdir "$LK" 2>/dev/null; do lp=$(cat "$LK/pid" 2>/dev/null); case "$lp" in ""|*[!0-9]*) ;; *) [ -d /proc ]&&[ ! -d "/proc/$lp" ]&&rm -rf "$LK" 2>/dev/null;; esac; n=$((n+1)); [ "$n" -ge 10 ]&&break; sleep 1; done; echo "$$">"$LK/pid" 2>/dev/null; rm -f $R-watch $R-wait $R-ip; k(){ for p in /proc/[0-9]*; do i=${p#/proc/}; [ "$i" = "$$" ]||[ "$i" = "$PPID" ]&&continue; [ -r "$p/cmdline" ]||continue; case "$(tr "\000" "\n" < "$p/cmdline" 2>/dev/null|sed -n 1p)" in [/]tmp/zteplus-lite/bin/dropbear) kill "$1" "$i" 2>/dev/null||:;; esac; done; }; k -TERM; sleep 1; k -KILL; rm -f $R.pid; rm -rf "$LK" 2>/dev/null`
 }
 
 func stopLiteDropbearCmd(detached bool) string {
@@ -1783,8 +1776,8 @@ func setupSSHLiteCore(
 	if res.PreExistingDir && hookExists &&
 		opts.DropbearPath == "" && opts.DropbearURL == "" &&
 		!opts.ReplaceAllKeys && !opts.ForceReinstall {
-		probeCmd := fmt.Sprintf("test -s %s && test -x %s && grep 'sync_dev_nodes' %s >/dev/null 2>&1 && test -x %s && echo ready || echo missing",
-			shellQuote(liteDropbearXZPath), shellQuote(liteSSHStartPath), shellQuote(liteSSHStartPath), shellQuote(LiteHookDir+"/start.sh"))
+		probeCmd := fmt.Sprintf("test -s %s && test -x %s && grep 'sync_dev_nodes' %s >/dev/null 2>&1 && grep -- '--watch-lan' %s >/dev/null 2>&1 && test -x %s && echo ready || echo missing",
+			shellQuote(liteDropbearXZPath), shellQuote(liteSSHStartPath), shellQuote(liteSSHStartPath), shellQuote(liteSSHStartPath), shellQuote(LiteHookDir+"/start.sh"))
 		if probeOut, _, probeCode, probeErr := write.Run(ctx, probeCmd); probeErr == nil && probeCode == 0 && strings.TrimSpace(probeOut) == "ready" {
 			fastPathReady = true
 		}
@@ -2993,6 +2986,7 @@ func restoreStockLite(
 	deps Deps,
 	opts RestoreOptions,
 	profile ztecfg.DeviceProfile,
+	verifyIdentity func(Transport) (ztecfg.DeviceProfile, bool, string, error),
 	emit ProgressFunc,
 ) (*RestoreResult, error) {
 	var (
@@ -3017,6 +3011,13 @@ func restoreStockLite(
 		}
 	}
 	defer func() { _ = tr.Close() }()
+	if verifyIdentity != nil {
+		if matched, matchedOK, _, idErr := verifyIdentity(tr); idErr != nil {
+			return nil, idErr
+		} else if matchedOK {
+			profile = matched
+		}
+	}
 
 	return finishLiteRestore(ctx, tr, req, deps, opts, profile, telnetBootstrapped, emit)
 }
