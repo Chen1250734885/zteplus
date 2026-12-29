@@ -38,6 +38,11 @@ type Deps struct {
 	// HTTP 200 JSON). When nil (such as in TCP-only fake tests), InstallZTEPlus
 	// falls back to TCP Probe alone.
 	ProbeConsoleHTTP func(ctx context.Context, host string, port int, timeout time.Duration) error
+	// ProbeConsoleVersion optionally reads the live running ZTEPlus version
+	// from the unauthenticated GET /api/v1/auth/state endpoint so Inspect
+	// detects router-side Web OTA upgrades even before install-record.json is
+	// refreshed or when SSH is not configured.
+	ProbeConsoleVersion func(ctx context.Context, host string, port int, timeout time.Duration) (string, error)
 }
 
 func (d Deps) now() time.Time {

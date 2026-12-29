@@ -477,11 +477,28 @@ func (s *server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	cfg := s.config()
-	last := s.getLastInspect()
+	s.mu.Lock()
+	cfg, last := s.cfg, s.lastInspect
+	s.mu.Unlock()
+	if last != nil && last.Host != "" && !strings.EqualFold(last.Host, cfg.Host) {
+		last = nil
+	}
 	routerVer := ""
-	if last != nil && last.ZTEPlus.Installed {
+	if last != nil && (last.ZTEPlus.Installed || last.ZTEPlus.ConsoleOpen) {
 		routerVer = last.ZTEPlus.Version
+		if r.URL.Query().Get("after_inspect") != "1" {
+			routerVer = last.RouterVersion(r.Context(), s.deps)
+		}
+		if routerVer != last.ZTEPlus.Version {
+			// Publish a new snapshot only if this probe still belongs to it.
+			s.mu.Lock()
+			if s.lastInspect == last && strings.EqualFold(s.cfg.Host, last.Host) {
+				updated := *last
+				updated.ZTEPlus.Version = routerVer
+				s.lastInspect = &updated
+			}
+			s.mu.Unlock()
+		}
 	}
 	targetOS, targetArch := s.resolveToolTarget()
 	mirrorMode := firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("mirror_mode")), cfg.MirrorMode, "auto")

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"zteplus-companion/core/workflow"
 	"zteplus-companion/core/ztecfg"
@@ -257,7 +258,7 @@ func TestUpdatesCheckPassesRouterProductForLiteAndFull(t *testing.T) {
 		return raw
 	}
 
-	check := func(manifest []byte, last *workflow.InspectResult, cfgProf string, pinned bool) workflow.UpdateCheckResult {
+	setup := func(manifest []byte, last *workflow.InspectResult, cfgProf string, pinned bool) *server {
 		t.Helper()
 		srv := newServer("tok-upd-product")
 		srv.version = "1.1.0"
@@ -265,11 +266,21 @@ func TestUpdatesCheckPassesRouterProductForLiteAndFull(t *testing.T) {
 		srv.setConfig(serverConfig{Host: "192.168.5.1", ProfileID: cfgProf, ProfilePinned: pinned, MirrorMode: "direct"})
 		srv.setLastInspect(last)
 		srv.deps = workflow.Deps{
+			ProbeConsoleVersion: func(_ context.Context, host string, port int, _ time.Duration) (string, error) {
+				if host != "192.168.5.1" || port != workflow.ConsolePort {
+					t.Fatalf("unexpected console target %s:%d", host, port)
+				}
+				return "v1.3.0", nil
+			},
 			DownloadArtifact: func(_ context.Context, _ string, _ string) ([]byte, error) {
 				return manifest, nil
 			},
 		}
-		rec := do(t, srv.routes(), http.MethodGet, "/api/updates/check?mirror_mode=direct", nil, map[string]string{"X-ZTEPlus-Token": "tok-upd-product"})
+		return srv
+	}
+	request := func(srv *server, query string) workflow.UpdateCheckResult {
+		t.Helper()
+		rec := do(t, srv.routes(), http.MethodGet, "/api/updates/check"+query, nil, map[string]string{"X-ZTEPlus-Token": srv.token})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/updates/check = %d: %s", rec.Code, rec.Body.String())
 		}
@@ -281,6 +292,10 @@ func TestUpdatesCheckPassesRouterProductForLiteAndFull(t *testing.T) {
 			t.Fatalf("parse /api/updates/check: err=%v body=%s", err, rec.Body.String())
 		}
 		return env.Data
+	}
+	check := func(manifest []byte, last *workflow.InspectResult, cfgProf string, pinned bool) workflow.UpdateCheckResult {
+		t.Helper()
+		return request(setup(manifest, last, cfgProf, pinned), "")
 	}
 
 	noLiteManifest := signManifest(false, "", "")
@@ -363,6 +378,43 @@ func TestUpdatesCheckPassesRouterProductForLiteAndFull(t *testing.T) {
 	}, "be5100", true)
 	if !res.RouterUpdateAvailable || res.LatestRouterVersion != "1.3.0" {
 		t.Fatalf("full profile with ARM64 manifest = %+v, want router=true latest_router=1.3.0", res)
+	}
+
+	// The browser updated the router after the last inspection. A manual
+	// check without SSH must refresh only the router's version, not the IPA.
+	last := &workflow.InspectResult{
+		Host:    "192.168.5.1",
+		ZTEPlus: workflow.PluginFact{ConsoleOpen: true, Version: "1.1.0"},
+	}
+	srv := setup(noLiteManifest, last, "", false)
+	if got := request(srv, "?after_inspect=1"); got.CurrentRouterVersion != "1.1.0" {
+		t.Fatalf("post-inspection check repeated the version probe: %+v", got)
+	}
+	res = request(srv, "")
+	if res.CurrentRouterVersion != "1.3.0" || res.RouterUpdateAvailable || !res.ToolUpdateAvailable {
+		t.Fatalf("after web OTA, expected only a tool update: %+v", res)
+	}
+	offline := func(context.Context, string, int, time.Duration) (string, error) {
+		return "", context.DeadlineExceeded
+	}
+	srv.deps.ProbeConsoleVersion = offline
+	if got := request(srv, ""); got.CurrentRouterVersion != "1.3.0" || got.RouterUpdateAvailable {
+		t.Fatalf("lost the latest observed version during console timeout: %+v", got)
+	}
+	// A newer inspection of the same host can finish before this probe.
+	srv.deps.ProbeConsoleVersion = func(context.Context, string, int, time.Duration) (string, error) {
+		srv.setLastInspect(last)
+		return "1.2.0", nil
+	}
+	request(srv, "")
+	srv.deps.ProbeConsoleVersion = offline
+	if got := request(srv, ""); got.CurrentRouterVersion != "1.1.0" {
+		t.Fatalf("late probe overwrote a newer inspection: %+v", got)
+	}
+	last.Host = "previous.invalid"
+	res = check(noLiteManifest, last, "", false)
+	if res.CurrentRouterVersion != "" || res.RouterUpdateAvailable {
+		t.Fatalf("used another router's inspection: %+v", res)
 	}
 }
 

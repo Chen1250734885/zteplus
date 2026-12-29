@@ -74,9 +74,12 @@ func TestProbeConsoleHTTP(t *testing.T) {
 	if DefaultDeps().ProbeConsoleHTTP == nil {
 		t.Fatal("DefaultDeps().ProbeConsoleHTTP is nil")
 	}
+	if DefaultDeps().ProbeConsoleVersion == nil {
+		t.Fatal("DefaultDeps().ProbeConsoleVersion is nil")
+	}
 
 	status := http.StatusOK
-	body := `{"setup_required":true,"authenticated":false}`
+	body := `{"setup_required":true,"authenticated":false,"version":"2.3.9"}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/auth/state" {
 			http.NotFound(w, r)
@@ -98,6 +101,10 @@ func TestProbeConsoleHTTP(t *testing.T) {
 
 	if err := ProbeConsoleHTTP(context.Background(), host, port, 2*time.Second); err != nil {
 		t.Fatalf("ProbeConsoleHTTP(200 JSON) = %v, want nil", err)
+	}
+	ver, err := ProbeConsoleVersion(context.Background(), host, port, 2*time.Second)
+	if err != nil || ver != "2.3.9" {
+		t.Fatalf("ProbeConsoleVersion(200 JSON) = (%q, %v), want (2.3.9, nil)", ver, err)
 	}
 
 	status = http.StatusServiceUnavailable

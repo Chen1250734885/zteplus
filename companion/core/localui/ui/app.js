@@ -144,6 +144,7 @@
     updateInfo: null,
     updateStatus: "unchecked", // "unchecked" | "source_unreachable" | "up_to_date" | "update_available"
     lastUpdateCheckAt: "",
+    lastUpdateAttemptAt: 0,
     checkingUpdates: false,
     diagMarkdown: "",
     capabilities: {
@@ -2227,6 +2228,7 @@
           if (okLogin) {
             stopAutoRecheck();
             renderStatus(res.data, res.reconnect);
+            checkForUpdatesQuiet("inspect");
             setPercent(100);
             if (state.reconnect) {
               setRunBadge("请核对检测结果", "warn");
@@ -2249,10 +2251,26 @@
     if (typeof syncMobileProgress === "function") { syncMobileProgress(); }
   }
 
+  function handleAppForegroundResume() {
+    if (!state.connected) { return; }
+    if (state.reconnect && state.reconnect.pending && (state.reconnect.autoRecheck || !lastInspectLoggedIn())) {
+      scheduleAutoRecheck(AUTO_RECHECK_INTERVAL_MS, !!state.reconnect.autoRecheck);
+      return;
+    }
+    // Both WKWebView and the native shell can report the same resume.
+    // Refresh the public version only, without replaying a device login.
+    if (state.busy || state.connecting || Date.now() - state.lastUpdateAttemptAt < 15000) { return; }
+    checkForUpdatesQuiet();
+  }
+
+  if (typeof window !== "undefined") {
+    window.__zteplusOnAppActive = handleAppForegroundResume;
+  }
+
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden && state.connected && state.reconnect && state.reconnect.pending && (state.reconnect.autoRecheck || !lastInspectLoggedIn())) {
-        scheduleAutoRecheck(AUTO_RECHECK_INTERVAL_MS, !!state.reconnect.autoRecheck);
+      if (!document.hidden) {
+        handleAppForegroundResume();
       }
     });
   }
@@ -2951,9 +2969,7 @@
         } else if (res.existing_backup) {
           appendLog("本机已有已校验配置备份：" + res.existing_backup);
         }
-        if (!$("aboutAutoCheckUpdate") || $("aboutAutoCheckUpdate").checked) {
-          checkForUpdatesQuiet(false);
-        }
+        checkForUpdatesQuiet("inspect");
         return Promise.all([refreshFiles(), refreshBackups(), discoverLocal(false)]);
       })
       .catch(function (err) {
@@ -3007,6 +3023,7 @@
       .then(function (res) {
         if (!res.ok) { throw new Error(res.error || "检测失败"); }
         renderStatus(res.data, res.reconnect);
+        checkForUpdatesQuiet("inspect");
         setPercent(100);
         if (state.reconnect) {
           setRunBadge("设备提醒", "warn");
@@ -3038,6 +3055,7 @@
     }).then(function (res) {
       if (res && res.ok && res.data) {
         renderStatus(res.data, res.reconnect);
+        if (!o.preserveFailure) { checkForUpdatesQuiet("inspect"); }
         if (o.preserveFailure) {
           var d = res.data;
           var telOpen = !!(d.telnet && d.telnet.enabled);
@@ -3678,11 +3696,6 @@
               }
             }
           });
-          if (kind === "upgrade-router") {
-            inspectPromise = inspectPromise.then(function () {
-              checkForUpdatesQuiet(false);
-            });
-          }
           after.push(inspectPromise);
         }
         return Promise.all(after);
@@ -4718,12 +4731,16 @@
       var parts = [];
       if (info.router_update_available) {
         parts.push("路由器端 " + routerName + " 可平滑升级至 " + latestRouter + "（保留密码、规则与配置）");
+      } else if (info.current_router_version) {
+        parts.push("路由器端 " + routerName + " v" + info.current_router_version.replace(/^v/i, "") + " 已是最新");
       }
       if (info.tool_update_available) {
         if (canSelfUpdate) {
           parts.push(isAndroid
             ? ("工具箱已有新版 " + latest + "（支持 App 内验签下载并唤起系统覆盖安装，保留全部冷备与密钥）")
             : ("工具箱已有新版 " + latest + "（支持通过官方数字签名校验后原地更新并重启）"));
+        } else if (isIOS) {
+          parts.push("工具箱客户端已有新版 " + latest + "（请前往发行版页面下载新版 IPA 覆盖安装）");
         } else {
           parts.push("工具箱客户端已有新版 " + latest);
         }
@@ -4818,15 +4835,18 @@
     });
   }
 
-  function checkForUpdatesQuiet(manual) {
+  function checkForUpdatesQuiet(source) {
+    var manual = source === "manual";
+    if (!manual && $("aboutAutoCheckUpdate") && !$("aboutAutoCheckUpdate").checked) { return Promise.resolve(); }
     if (state.checkingUpdates) { return Promise.resolve(); }
     state.checkingUpdates = true;
+    state.lastUpdateAttemptAt = Date.now();
     var chkBtn = $("btn-about-check-update");
     if (chkBtn) {
       chkBtn.disabled = true;
       chkBtn.textContent = "检查中…";
     }
-    return apiFetch("/api/updates/check")
+    return apiFetch("/api/updates/check" + (source === "inspect" ? "?after_inspect=1" : ""))
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
         if (res && res.ok && res.data) {
@@ -5210,7 +5230,7 @@
         }
         showGate("");
         if (!p || p.auto_check_update !== false) {
-          checkForUpdatesQuiet(false);
+          checkForUpdatesQuiet();
         }
       });
 
@@ -5485,7 +5505,7 @@
     }
     if ($("btn-about-check-update")) {
       $("btn-about-check-update").addEventListener("click", function () {
-        checkForUpdatesQuiet(true);
+        checkForUpdatesQuiet("manual");
       });
     }
     if ($("btn-about-self-update")) {

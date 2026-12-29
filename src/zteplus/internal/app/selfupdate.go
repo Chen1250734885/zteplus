@@ -152,6 +152,56 @@ func (a *App) hasUpdateBackupPair() bool {
 	return regularFileExists(a.updateBackupPath()) && regularFileExists(a.updateBackupSHAFile())
 }
 func (a *App) updateStatePath() string { return filepath.Join(a.binDir, "update-state.json") }
+func (a *App) installRecordPath() string {
+	return filepath.Join(filepath.Dir(a.binDir), "install-record.json")
+}
+
+// syncInstallRecordVersion keeps companion's install-record.json version in
+// sync after router-side OTA confirmation or rollback so desktop/mobile
+// toolboxes do not keep reporting stale router versions. Best-effort and
+// strictly preserves every other field (original_switches, SSH ownership, etc.).
+func (a *App) syncInstallRecordVersion(version string) {
+	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if ver == "" || ver == "未知版本" {
+		return
+	}
+	recPath := a.installRecordPath()
+	st, ok := regularFile(recPath)
+	if !ok || st.Size() <= 0 || st.Size() > 64<<10 {
+		return
+	}
+	raw, err := os.ReadFile(recPath)
+	if err != nil {
+		return
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return
+	}
+	var cur string
+	if json.Unmarshal(doc["version"], &cur) == nil && strings.TrimPrefix(strings.TrimSpace(cur), "v") == ver {
+		return
+	}
+	doc["version"], _ = json.Marshal(ver)
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return
+	}
+	encoded = append(encoded, '\n')
+	free, err := a.flashFree(filepath.Dir(recPath))
+	floor := max(config.DefaultFlashFloorBytes, a.store.Get().Plugins.FlashFloorBytes)
+	// Allow for filesystem metadata while the atomic replacement is staged.
+	if err != nil || free < floor+int64(len(encoded))+updateStateReserveBytes {
+		return
+	}
+	mode := st.Mode().Perm()
+	if mode == 0 {
+		mode = 0o600
+	}
+	if err := util.AtomicWriteFile(recPath, encoded, mode); err != nil && a.log != nil {
+		a.log.Printf("update: sync install-record.json version failed: %v", err)
+	}
+}
 
 func md5FileHex(path string) (string, error) {
 	f, err := os.Open(path)
@@ -3444,6 +3494,7 @@ func (a *App) applyUpdateInPlaceLocked(
 		return server.UpdateResult{}, err
 	}
 	a.updatePendingFlag.Store(false)
+	a.syncInstallRecordVersion(nextState.TargetVersion)
 
 	// Step 6: Clean up staging files and trigger restart.
 	_ = os.Remove(p.pkgPath)
@@ -3656,6 +3707,7 @@ func (a *App) ConfirmUpdate(ctx context.Context) (outcomeValue server.UpdateResu
 	}
 	a.updatePendingFlag.Store(false)
 	if confirming {
+		a.syncInstallRecordVersion(currentReleaseVersion())
 		a.pluginTrialConfirmed()
 	}
 	var freed int64
@@ -3861,6 +3913,7 @@ func (a *App) rollbackUpdate(ctx context.Context, reason string, expected *updat
 		return server.UpdateResult{}, err
 	}
 	rollbackCommitted = true
+	a.syncInstallRecordVersion(state.PreviousVersion)
 	a.pluginHost.restarting.Store(true)
 	a.updatePendingFlag.Store(false)
 	a.removeLegacyPreUpdateConfig()
@@ -4008,6 +4061,7 @@ func (a *App) rollbackUpdateDirectELF(cfg config.Config, reason string) (server.
 		return server.UpdateResult{}, err
 	}
 	_ = os.Remove(filepath.Join(cfg.RuntimeDir, "bin", "zteplus.next"))
+	a.syncInstallRecordVersion(state.PreviousVersion)
 	a.pluginHost.restarting.Store(true)
 	a.updatePendingFlag.Store(false)
 	a.removeLegacyPreUpdateConfig()
@@ -4254,6 +4308,11 @@ func (a *App) maybeStartUpdateConfirm(ctx context.Context) {
 	if err != nil || !exists || !state.Pending {
 		if err == nil {
 			a.updatePendingFlag.Store(false)
+			if exists && !state.Pending && strings.TrimSpace(state.TargetVersion) != "" {
+				if vErr := a.verifyRunningUpdateBinary(state); vErr == nil {
+					a.syncInstallRecordVersion(currentReleaseVersion())
+				}
+			}
 		}
 		a.updateMu.Unlock()
 		return
@@ -4472,6 +4531,7 @@ func (a *App) autoConfirmUpdate(ctx context.Context, delay time.Duration) {
 		return
 	}
 	a.updatePendingFlag.Store(false)
+	a.syncInstallRecordVersion(currentReleaseVersion())
 	a.pluginTrialConfirmed()
 	if freed := a.reclaimUpdateBackupLocked(); freed > 0 && a.log != nil {
 		a.log.Printf("update: auto-confirmed; reclaimed %d bytes of previous backup", freed)
