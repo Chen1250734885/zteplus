@@ -126,15 +126,27 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "router_status",
 		Title:       "Router Status",
 		Description: "Get live ZTEPlus router status (WAN traffic, EasyMesh sub-router nodes when paired, DNS/adblock, devices summary, storage, alerts, clock, update_pending), optionally including security, UU/Wanchen vendor coexistence status, v2.1 plugin diagnostics (health_state, sanitized runtime_summary, storage_location, dependencies, schedule, active dynamic ports), USB external storage (Beta) status, and pending backup plugin recipe count.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"include_security": map[string]any{"type": "boolean", "description": "Include SecGuard and silent-upgrade lock status"},
-				"include_vendors":  map[string]any{"type": "boolean", "description": "Include UU Accelerator and Wanchen coexistence status"},
-				"include_plugins":  map[string]any{"type": "boolean", "description": "Show signed plugin identities, health_state, sanitized runtime_summary, storage_location, dependencies, schedule, active dynamic ports, usb_storage (Beta), and pending_plugin_recipes_count. Read only. No configuration, raw recipes, grant tokens, or approval actions."},
-				"include_usb":      map[string]any{"type": "boolean", "description": "Include read-only USB external storage (Beta) volume status and pending_plugin_recipes_count (integer count only)."},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "include_plugins": {
+      "description": "Show signed plugin identities, health_state, sanitized runtime_summary, storage_location, dependencies, schedule, active dynamic ports, usb_storage (Beta), and pending_plugin_recipes_count. Read only. No configuration, raw recipes, grant tokens, or approval actions.",
+      "type": "boolean"
+    },
+    "include_security": {
+      "description": "Include SecGuard and silent-upgrade lock status",
+      "type": "boolean"
+    },
+    "include_usb": {
+      "description": "Include read-only USB external storage (Beta) volume status and pending_plugin_recipes_count (integer count only).",
+      "type": "boolean"
+    },
+    "include_vendors": {
+      "description": "Include UU Accelerator and Wanchen coexistence status",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -181,9 +193,12 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "router_doctor",
 		Title:       "Router Health Doctor",
 		Description: "Run the 4-part router health check (clock, WAN, DNS, adblock/flash storage) and return actionable findings, local health metrics and recent automation outcomes when available.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		ReadOnly:    true,
-		Idempotent:  true,
+		InputSchema: `{
+  "properties": {},
+  "type": "object"
+}`,
+		ReadOnly:   true,
+		Idempotent: true,
 		Handler: func(ctx context.Context, _ json.RawMessage) (mcp.ToolResult, error) {
 			rep, err := s.be.Doctor(ctx)
 			if err != nil {
@@ -208,17 +223,54 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "router_logs",
 		Title:       "Router Logs",
 		Description: "Read secret-scrubbed logs from tmpfs, kernel (dmesg), boot logs, active alerts, recent AI audit events or a compact combined view ('all'). Request 'timeline' separately for recent host operations and outcomes in newest-first order.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"source":        map[string]any{"type": "string", "enum": []string{"all", "init", "daemon", "alerts", "ai", "timeline", "kernel", "boot"}, "description": "Log source (default 'all'). Timeline scans up to 50 entries per page and filters by kind or result."},
-				"cursor":        map[string]any{"type": "string", "maxLength": 128, "description": "Timeline only. Pass next_cursor to read older operations. Discard earlier pages on a gap."},
-				"lines":         map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Maximum lines/entries to return (default 100)"},
-				"contains":      map[string]any{"type": "string", "description": "Case-insensitive substring filter"},
-				"level":         map[string]any{"type": "string", "enum": []string{"all", "warn_error"}, "description": "Optional severity filter ('all' or 'warn_error')"},
-				"since_minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 10080, "description": "Optional lookback window in minutes (1..10080)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "contains": {
+      "description": "Case-insensitive substring filter",
+      "type": "string"
+    },
+    "cursor": {
+      "description": "Timeline only. Pass next_cursor to read older operations. Discard earlier pages on a gap.",
+      "maxLength": 128,
+      "type": "string"
+    },
+    "level": {
+      "description": "Optional severity filter ('all' or 'warn_error')",
+      "enum": [
+        "all",
+        "warn_error"
+      ],
+      "type": "string"
+    },
+    "lines": {
+      "description": "Maximum lines/entries to return (default 100)",
+      "maximum": 300,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "since_minutes": {
+      "description": "Optional lookback window in minutes (1..10080)",
+      "maximum": 10080,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "source": {
+      "description": "Log source (default 'all'). Timeline scans up to 50 entries per page and filters by kind or result.",
+      "enum": [
+        "all",
+        "init",
+        "daemon",
+        "alerts",
+        "ai",
+        "timeline",
+        "kernel",
+        "boot"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -375,20 +427,65 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "router_iptables_stats",
 		Title:       "iptables & Conntrack Stats",
 		Description: "Inspect packet/byte counters of ZTEPLUS_* iptables/ip6tables chains, optionally query filtered Linux nf_conntrack 5-tuple entries, or request a compact device-enriched conntrack summary.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"include_ipv6":      map[string]any{"type": "boolean", "description": "Include ip6tables chains (default true)"},
-				"tables":            map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"nat", "mangle", "filter"}}},
-				"include_conntrack": map[string]any{"type": "boolean", "description": "Also read /proc/net/nf_conntrack snapshot"},
-				"client_ip":         map[string]any{"type": "string", "description": "Filter conntrack entries by client IP"},
-				"port":              map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "Filter conntrack entries by port"},
-				"proto":             map[string]any{"type": "string", "enum": []string{"tcp", "udp", "icmp"}, "description": "Filter conntrack entries by protocol"},
-				"conntrack_limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Max conntrack entries (default 100)"},
-				"conntrack_summary": map[string]any{"type": "boolean", "description": "Return compact protocol/state/client/port aggregation enriched with device MAC and alias"},
-				"conntrack_top_n":   map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Top clients/ports count for conntrack_summary (default 10)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "client_ip": {
+      "description": "Filter conntrack entries by client IP",
+      "type": "string"
+    },
+    "conntrack_limit": {
+      "description": "Max conntrack entries (default 100)",
+      "maximum": 300,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "conntrack_summary": {
+      "description": "Return compact protocol/state/client/port aggregation enriched with device MAC and alias",
+      "type": "boolean"
+    },
+    "conntrack_top_n": {
+      "description": "Top clients/ports count for conntrack_summary (default 10)",
+      "maximum": 20,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_conntrack": {
+      "description": "Also read /proc/net/nf_conntrack snapshot",
+      "type": "boolean"
+    },
+    "include_ipv6": {
+      "description": "Include ip6tables chains (default true)",
+      "type": "boolean"
+    },
+    "port": {
+      "description": "Filter conntrack entries by port",
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "proto": {
+      "description": "Filter conntrack entries by protocol",
+      "enum": [
+        "tcp",
+        "udp",
+        "icmp"
+      ],
+      "type": "string"
+    },
+    "tables": {
+      "items": {
+        "enum": [
+          "nat",
+          "mangle",
+          "filter"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -456,17 +553,41 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "dns_logs",
 		Title:       "DNS Query Logs",
 		Description: "Query the in-memory DNS query ring (:1054 local resolver) with filters for domain, client IP, action, listener, and errors_only.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Max entries to return (default 100)"},
-				"domain":      map[string]any{"type": "string", "description": "Case-insensitive domain substring filter"},
-				"client":      map[string]any{"type": "string", "description": "Client IP filter"},
-				"action":      map[string]any{"type": "string", "description": "Action filter (e.g. blocked, allowed, whitelisted, blacklisted, error)"},
-				"listener":    map[string]any{"type": "string", "enum": []string{"real", "smart"}, "description": "Optional listener filter (default all; full hosts serve :1054 as 'real')"},
-				"errors_only": map[string]any{"type": "boolean", "description": "Only include DNS resolution errors (non-zero RCode or error action, excluding normal adblock blocked/blacklisted NXDOMAIN entries)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "description": "Action filter (e.g. blocked, allowed, whitelisted, blacklisted, error)",
+      "type": "string"
+    },
+    "client": {
+      "description": "Client IP filter",
+      "type": "string"
+    },
+    "domain": {
+      "description": "Case-insensitive domain substring filter",
+      "type": "string"
+    },
+    "errors_only": {
+      "description": "Only include DNS resolution errors (non-zero RCode or error action, excluding normal adblock blocked/blacklisted NXDOMAIN entries)",
+      "type": "boolean"
+    },
+    "limit": {
+      "description": "Max entries to return (default 100)",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "listener": {
+      "description": "Optional listener filter (default all; full hosts serve :1054 as 'real')",
+      "enum": [
+        "real",
+        "smart"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -520,13 +641,18 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "adblock_lookup",
 		Title:       "Adblock & LAN Host Lookup",
 		Description: "Check whether a domain is blocked, whitelisted, blacklisted, or overridden by LAN custom dns.hosts.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"domain"},
-			"properties": map[string]any{
-				"domain": map[string]any{"type": "string", "description": "Domain name to look up"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "domain": {
+      "description": "Domain name to look up",
+      "type": "string"
+    }
+  },
+  "required": [
+    "domain"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -575,19 +701,57 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "net_capture",
 		Title:       "Bounded Live Packet Capture",
 		Description: "Run a single-flight bounded AF_PACKET capture on a router interface (br0, wan, tun0, sidestore, lo, any), decoding IPv4/IPv6/TCP/UDP/ICMP/DNS/TLS-SNI and flagging anomalies (SYN no-reply, RST, ICMP unreachable, DNS errors, rogue DNS, DoT, QUIC).",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"iface":           map[string]any{"type": "string", "description": "Interface: br0 (default), wan, tun0, sidestore, lo, any, or concrete name"},
-				"duration_sec":    map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "description": "Capture duration in seconds (default 5, max 30)"},
-				"max_packets":     map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Max timeline packets (default 200, max 500)"},
-				"client_ip":       map[string]any{"type": "string", "description": "Filter by source or destination IP"},
-				"port":            map[string]any{"type": "integer", "minimum": 0, "maximum": 65535, "description": "Filter by TCP/UDP port (0 = any)"},
-				"proto":           map[string]any{"type": "string", "enum": []string{"all", "tcp", "udp", "icmp", "dns", "tls"}, "description": "Protocol filter"},
-				"domain_contains": map[string]any{"type": "string", "description": "Case-insensitive substring match on DNS QName or TLS SNI"},
-				"include_packets": map[string]any{"type": "boolean", "description": "Include per-packet timeline alongside flow summaries (default true)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "client_ip": {
+      "description": "Filter by source or destination IP",
+      "type": "string"
+    },
+    "domain_contains": {
+      "description": "Case-insensitive substring match on DNS QName or TLS SNI",
+      "type": "string"
+    },
+    "duration_sec": {
+      "description": "Capture duration in seconds (default 5, max 30)",
+      "maximum": 30,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "iface": {
+      "description": "Interface: br0 (default), wan, tun0, sidestore, lo, any, or concrete name",
+      "type": "string"
+    },
+    "include_packets": {
+      "description": "Include per-packet timeline alongside flow summaries (default true)",
+      "type": "boolean"
+    },
+    "max_packets": {
+      "description": "Max timeline packets (default 200, max 500)",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "port": {
+      "description": "Filter by TCP/UDP port (0 = any)",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "proto": {
+      "description": "Protocol filter",
+      "enum": [
+        "all",
+        "tcp",
+        "udp",
+        "icmp",
+        "dns",
+        "tls"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -643,20 +807,57 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "net_probe",
 		Title:       "Active DNS & Direct Reachability Probe",
 		Description: "Actively test a domain/host:port/URL from the router: compares local DNS resolvers (:1054 real, :53 stock, or custom) and checks direct TCP, TLS handshake/cert, and optional HTTP HEAD.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"target"},
-			"properties": map[string]any{
-				"target":     map[string]any{"type": "string", "description": "Domain, host:port, or http(s):// URL"},
-				"port":       map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"qtype":      map[string]any{"type": "string", "enum": []string{"A", "AAAA", "HTTPS"}},
-				"mode":       map[string]any{"type": "string", "enum": []string{"direct", "dns"}, "description": "Use direct for DNS and direct reachability (default), or dns for DNS only."},
-				"dns_server": map[string]any{"type": "string", "description": "Optional additional DNS server (ip:port, https://..., tls://...)"},
-				"http_head":  map[string]any{"type": "boolean", "description": "Send HTTP HEAD after TCP/TLS"},
-				"http_path":  map[string]any{"type": "string", "description": "HTTP HEAD path (default '/')"},
-				"timeout_ms": map[string]any{"type": "integer", "minimum": 500, "maximum": 15000, "description": "Per-stage timeout in ms (default 5000)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "dns_server": {
+      "description": "Optional additional DNS server (ip:port, https://..., tls://...)",
+      "type": "string"
+    },
+    "http_head": {
+      "description": "Send HTTP HEAD after TCP/TLS",
+      "type": "boolean"
+    },
+    "http_path": {
+      "description": "HTTP HEAD path (default '/')",
+      "type": "string"
+    },
+    "mode": {
+      "description": "Use direct for DNS and direct reachability (default), or dns for DNS only.",
+      "enum": [
+        "direct",
+        "dns"
+      ],
+      "type": "string"
+    },
+    "port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "qtype": {
+      "enum": [
+        "A",
+        "AAAA",
+        "HTTPS"
+      ],
+      "type": "string"
+    },
+    "target": {
+      "description": "Domain, host:port, or http(s):// URL",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "description": "Per-stage timeout in ms (default 5000)",
+      "maximum": 15000,
+      "minimum": 500,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -711,14 +912,25 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "dns_status",
 		Title:       "DNS Optimiser Status",
 		Description: "Read DNS optimiser configuration, upstream health/latency stats, LRU cache stats, LAN hosts, active DNS scope, and optional bounded DNS analytics.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"include_presets":   map[string]any{"type": "boolean", "description": "Include the built-in 25-upstream preset catalog (default false)"},
-				"include_analytics": map[string]any{"type": "boolean", "description": "Include bounded top blocked/failing/queried domains, top devices, and upstream P50/P95 latencies (default false)"},
-				"analytics_limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 25, "description": "Max top entries per analytics category (default 10)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "analytics_limit": {
+      "description": "Max top entries per analytics category (default 10)",
+      "maximum": 25,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_analytics": {
+      "description": "Include bounded top blocked/failing/queried domains, top devices, and upstream P50/P95 latencies (default false)",
+      "type": "boolean"
+    },
+    "include_presets": {
+      "description": "Include the built-in 25-upstream preset catalog (default false)",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -754,24 +966,38 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "dns_probe",
 		Title:       "Benchmark DNS Upstreams",
 		Description: "Probe configured and preset DNS upstreams (or a custom candidate list) for latency and recommendations.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"domain": map[string]any{"type": "string", "description": "Optional probe domain"},
-				"upstreams": map[string]any{
-					"type": "array",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"id":      map[string]any{"type": "string"},
-							"name":    map[string]any{"type": "string"},
-							"address": map[string]any{"type": "string"},
-							"role":    map[string]any{"type": "string", "enum": []string{"domestic"}},
-						},
-					},
-				},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "domain": {
+      "description": "Optional probe domain",
+      "type": "string"
+    },
+    "upstreams": {
+      "items": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "domestic"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -792,14 +1018,23 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "devices_list",
 		Title:       "LAN Devices & Utilities",
 		Description: "List discovered/configured LAN devices (filterable by online_only and search query), optionally including WOL devices, IPv6 suffix allow rules, and SideStore status.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"online_only":       map[string]any{"type": "boolean", "description": "Only return online devices"},
-				"query":             map[string]any{"type": "string", "description": "Case-insensitive filter matching MAC, IP, hostname, alias, vendor, or role"},
-				"include_utilities": map[string]any{"type": "boolean", "description": "Include WOL devices, IPv6 rules, and SideStore status"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "include_utilities": {
+      "description": "Include WOL devices, IPv6 rules, and SideStore status",
+      "type": "boolean"
+    },
+    "online_only": {
+      "description": "Only return online devices",
+      "type": "boolean"
+    },
+    "query": {
+      "description": "Case-insensitive filter matching MAC, IP, hostname, alias, vendor, or role",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -841,9 +1076,12 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "config_export",
 		Title:       "Export Secret-Free Config",
 		Description: "Export a secret-free declarative JSON snapshot of DNS/hosts, Adblock, Devices, WOL, IPv6 rules, and SideStore (excludes all passwords, tokens, and API secrets).",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		ReadOnly:    true,
-		Idempotent:  true,
+		InputSchema: `{
+  "properties": {},
+  "type": "object"
+}`,
+		ReadOnly:   true,
+		Idempotent: true,
 		Handler: func(ctx context.Context, _ json.RawMessage) (mcp.ToolResult, error) {
 			doc := s.buildSecretFreeConfig(ctx)
 			return mcp.JSONResult(doc, "exported secret-free router config"), nil
@@ -854,21 +1092,65 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "traffic_stats",
 		Title:       "WAN Traffic & Resource Trends",
 		Description: "Read live WAN throughput/CPU/RAM/conntrack samples, 24h minute history buckets, WAN PCDN upload/download ratio, and optional per-device traffic, 15m telemetry buckets, and incident snapshots.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"live_samples":      map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Number of recent live 2s telemetry samples (default 30)"},
-				"include_history":   map[string]any{"type": "boolean", "description": "Include minute-level traffic history buckets (default true)"},
-				"history_limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "Maximum trailing history buckets to return (default 60)"},
-				"include_devices":   map[string]any{"type": "boolean", "description": "Include per-MAC traffic ledger report with WAN local-transfer cross-check"},
-				"device_days":       map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "description": "Rolling day window for include_devices (default 7)"},
-				"include_daily":     map[string]any{"type": "boolean", "description": "Include per-day breakdown rows when include_devices=true"},
-				"include_telemetry": map[string]any{"type": "boolean", "description": "Include in-memory 15m aggregated telemetry summary and buckets"},
-				"telemetry_window":  map[string]any{"type": "string", "enum": []string{"24h", "72h", "7d", "30d"}, "description": "Telemetry window (default '24h')"},
-				"include_incidents": map[string]any{"type": "boolean", "description": "Include recent anomaly incident snapshots"},
-				"incident_limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 64, "description": "Max incident snapshots to return (default 20)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "device_days": {
+      "description": "Rolling day window for include_devices (default 7)",
+      "maximum": 30,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "history_limit": {
+      "description": "Maximum trailing history buckets to return (default 60)",
+      "maximum": 1440,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "incident_limit": {
+      "description": "Max incident snapshots to return (default 20)",
+      "maximum": 64,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "include_daily": {
+      "description": "Include per-day breakdown rows when include_devices=true",
+      "type": "boolean"
+    },
+    "include_devices": {
+      "description": "Include per-MAC traffic ledger report with WAN local-transfer cross-check",
+      "type": "boolean"
+    },
+    "include_history": {
+      "description": "Include minute-level traffic history buckets (default true)",
+      "type": "boolean"
+    },
+    "include_incidents": {
+      "description": "Include recent anomaly incident snapshots",
+      "type": "boolean"
+    },
+    "include_telemetry": {
+      "description": "Include in-memory 15m aggregated telemetry summary and buckets",
+      "type": "boolean"
+    },
+    "live_samples": {
+      "description": "Number of recent live 2s telemetry samples (default 30)",
+      "maximum": 300,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "telemetry_window": {
+      "description": "Telemetry window (default '24h')",
+      "enum": [
+        "24h",
+        "72h",
+        "7d",
+        "30d"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -1013,13 +1295,19 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "adblock_status",
 		Title:       "Adblock Lists, Budgets & Presets",
 		Description: "Inspect adblock runtime state, all configured rule list slots (adblock..adblock16), merged rule & flash budgets, whitelist/blacklist rules, and optionally the built-in 17 presets and 3 curated bundles.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"include_presets": map[string]any{"type": "boolean", "description": "Include all 17 built-in adblock presets and 3 bundles (default false)"},
-				"include_manual":  map[string]any{"type": "boolean", "description": "Include manual whitelist & blacklist domains (default true)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "include_manual": {
+      "description": "Include manual whitelist \u0026 blacklist domains (default true)",
+      "type": "boolean"
+    },
+    "include_presets": {
+      "description": "Include all 17 built-in adblock presets and 3 bundles (default false)",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -1075,9 +1363,12 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "config_backups_list",
 		Title:       "List Router Config Snapshots",
 		Description: "List built-in router configuration snapshots stored on flash, including pin status, baseline flag (has_baseline), and adaptive hardware-tier storage budget.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		ReadOnly:    true,
-		Idempotent:  true,
+		InputSchema: `{
+  "properties": {},
+  "type": "object"
+}`,
+		ReadOnly:   true,
+		Idempotent: true,
 		Handler: func(ctx context.Context, _ json.RawMessage) (mcp.ToolResult, error) {
 			be, ok := s.be.(snapshotBackend)
 			if !ok {
@@ -1099,8 +1390,16 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "stock_wifi_status",
 		Title:       "Stock Wi-Fi Radio & Station Telemetry",
 		Description: "Read-only stock Wi-Fi radio and associated client telemetry (2.4G/5G channel, width, txpower, legal channel list, MLO flag, per-client RSSI/SNR/MCS/TX-RX rate/retries). Prefer summary_only=true for triage without client identifiers. Never exposes Wi-Fi passwords or PMK hashes.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"summary_only": map[string]any{"type": "boolean", "description": "Only return per-band quality samples without client identifiers or radio details."}}},
-		ReadOnly:    true, Idempotent: true,
+		InputSchema: `{
+  "properties": {
+    "summary_only": {
+      "description": "Only return per-band quality samples without client identifiers or radio details.",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
+		ReadOnly: true, Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			var args struct {
 				Option bool `json:"summary_only"`
@@ -1125,11 +1424,23 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "stock_hardware_perf",
 		Title:       "Stock Hardware Acceleration & Thermal Telemetry",
 		Description: "Read-only hardware snapshot including Ethernet carrier, driver-reported speed/duplex, cumulative error/drop counters, IPv4 main-table default route presence, conntrack usage, memory/slab, FFE hardware offload flow counts/overflow/slowpath, per-CPU NET_RX softirq distribution, top IRQs, RPS masks, SoC & Wi-Fi chip temperatures, and NAND/MTD bad block count. Use include_network=true for local DHCP/IPv6/clock evidence, or include_processes/include_routes for safe proc/iproute2 inspection.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-			"include_network":   map[string]any{"type": "boolean", "description": "Include IPv6, station carrier, DHCP range observations and ZTEPlus clock state. No active probes."},
-			"include_processes": map[string]any{"type": "boolean", "description": "Include top processes by RSS and CPU ticks (reads /proc/<pid>/{stat,status} only; never cmdline/environ)."},
-			"include_routes":    map[string]any{"type": "boolean", "description": "Include bounded IPv4/IPv6 routes, IPv4 policy rules, table 90, and non-link-local IPv6 neighbors."},
-		}},
+		InputSchema: `{
+  "properties": {
+    "include_network": {
+      "description": "Include IPv6, station carrier, DHCP range observations and ZTEPlus clock state. No active probes.",
+      "type": "boolean"
+    },
+    "include_processes": {
+      "description": "Include top processes by RSS and CPU ticks (reads /proc/\u003cpid\u003e/{stat,status} only; never cmdline/environ).",
+      "type": "boolean"
+    },
+    "include_routes": {
+      "description": "Include bounded IPv4/IPv6 routes, IPv4 policy rules, table 90, and non-link-local IPv6 neighbors.",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly: true, Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			var args struct {
@@ -1236,16 +1547,27 @@ func (s *Server) registerReadTools(srv *mcp.Server) {
 		Name:        "stock_web_status",
 		Title:       "Stock Web Admin Settings (Read-Only)",
 		Description: "Read whitelisted ZTE stock :80 web settings on demand (logs in and immediately logs out): NAT mode (fullcone/port_restricted), firewall level & anti-DoS, scheduled smart reboot, EasyMesh roaming RSSI thresholds, DMZ host, per-MAC stock bandwidth limits, and USB Samba sharing status. Never reads or returns passwords.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"sections": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string", "enum": []string{"nat_mode", "firewall", "smart_reboot", "mesh_roam", "dmz", "mac_rate_limits", "samba"}},
-					"description": "Optional subset of sections to read (default: all 7 sections).",
-				},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "sections": {
+      "description": "Optional subset of sections to read (default: all 7 sections).",
+      "items": {
+        "enum": [
+          "nat_mode",
+          "firewall",
+          "smart_reboot",
+          "mesh_roam",
+          "dmz",
+          "mac_rate_limits",
+          "samba"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		StockWeb:   true,
 		Idempotent: true,
@@ -1277,27 +1599,103 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "dns_update",
 		Title:       "Update DNS Configuration",
 		Description: "Update DNS optimiser settings, upstreams, LAN custom hosts (replace or safely merge via add_hosts/remove_hosts), anti-DoT/QUIC reject flags, auto-probe schedule, and optionally clear DNS cache.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"strategy":         map[string]any{"type": "string", "enum": []string{"fastest", "race", "failover"}},
-				"upstreams":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"hosts":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Full replacement list for dns.hosts (mutually exclusive with add_hosts/remove_hosts)"},
-				"add_hosts":        map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"domain", "ip"}, "properties": map[string]any{"domain": map[string]any{"type": "string"}, "ip": map[string]any{"type": "string"}, "enabled": map[string]any{"type": "boolean"}, "note": map[string]any{"type": "string"}}}},
-				"remove_hosts":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"stock_fallback":   map[string]any{"type": "boolean"},
-				"cache_enabled":    map[string]any{"type": "boolean"},
-				"cache_size":       map[string]any{"type": "integer", "minimum": config.DNSCacheFloor, "maximum": config.DNSCacheCeiling},
-				"min_ttl":          map[string]any{"type": "integer", "minimum": 0, "maximum": 300},
-				"max_ttl":          map[string]any{"type": "integer", "minimum": 30, "maximum": 86400},
-				"anti_pollution":   map[string]any{"type": "boolean"},
-				"anti_dot":         map[string]any{"type": "boolean"},
-				"quic_reject":      map[string]any{"type": "boolean"},
-				"auto_probe_hours": map[string]any{"type": "integer", "minimum": 0, "maximum": 168},
-				"auto_apply":       map[string]any{"type": "boolean"},
-				"clear_cache":      map[string]any{"type": "boolean"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "add_hosts": {
+      "items": {
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "ip"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "anti_dot": {
+      "type": "boolean"
+    },
+    "anti_pollution": {
+      "type": "boolean"
+    },
+    "auto_apply": {
+      "type": "boolean"
+    },
+    "auto_probe_hours": {
+      "maximum": 168,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cache_enabled": {
+      "type": "boolean"
+    },
+    "cache_size": {
+      "maximum": 32768,
+      "minimum": 256,
+      "type": "integer"
+    },
+    "clear_cache": {
+      "type": "boolean"
+    },
+    "hosts": {
+      "description": "Full replacement list for dns.hosts (mutually exclusive with add_hosts/remove_hosts)",
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "max_ttl": {
+      "maximum": 86400,
+      "minimum": 30,
+      "type": "integer"
+    },
+    "min_ttl": {
+      "maximum": 300,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "quic_reject": {
+      "type": "boolean"
+    },
+    "remove_hosts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "stock_fallback": {
+      "type": "boolean"
+    },
+    "strategy": {
+      "enum": [
+        "fastest",
+        "race",
+        "failover"
+      ],
+      "type": "string"
+    },
+    "upstreams": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   false,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -1415,32 +1813,88 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "adblock_control",
 		Title:       "Control DNS Adblock",
 		Description: "Enable/disable/pause/resume adblock, edit whitelist/blacklist domains, apply curated bundles, install/enable/disable/remove individual preset or custom HTTPS adblock lists (adblock..adblock16), undo last list change, refresh online lists, set refresh schedule, or clear logs.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"action": map[string]any{
-					"type": "string",
-					"enum": []string{
-						"enable", "disable", "pause", "resume",
-						"whitelist_add", "whitelist_remove", "blacklist_add", "blacklist_remove",
-						"apply_bundle", "install_preset", "install_presets", "install_url",
-						"enable_slot", "disable_slot", "remove_slot", "undo",
-						"refresh_all", "set_schedule", "clear_logs",
-					},
-				},
-				"slot":          map[string]any{"type": "string", "description": "Adblock list slot (adblock, adblock2..adblock16); optional for install_preset/install_url (auto-picks free slot)"},
-				"preset":        map[string]any{"type": "string", "description": "Single built-in preset ID for install_preset (discover via adblock_status include_presets=true)"},
-				"presets":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Built-in preset IDs for install_presets"},
-				"url":           map[string]any{"type": "string", "description": "Public HTTPS rule list URL for install_url"},
-				"domain":        map[string]any{"type": "string"},
-				"domains":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"minutes":       map[string]any{"type": "integer", "minimum": 1, "maximum": 1440},
-				"bundle":        map[string]any{"type": "string", "enum": []string{"ultralight", "minimal", "balanced", "strong"}},
-				"auto_refresh":  map[string]any{"type": "boolean"},
-				"refresh_hours": map[string]any{"type": "integer", "minimum": 1, "maximum": 168},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "enum": [
+        "enable",
+        "disable",
+        "pause",
+        "resume",
+        "whitelist_add",
+        "whitelist_remove",
+        "blacklist_add",
+        "blacklist_remove",
+        "apply_bundle",
+        "install_preset",
+        "install_presets",
+        "install_url",
+        "enable_slot",
+        "disable_slot",
+        "remove_slot",
+        "undo",
+        "refresh_all",
+        "set_schedule",
+        "clear_logs"
+      ],
+      "type": "string"
+    },
+    "auto_refresh": {
+      "type": "boolean"
+    },
+    "bundle": {
+      "enum": [
+        "ultralight",
+        "minimal",
+        "balanced",
+        "strong"
+      ],
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "domains": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "minutes": {
+      "maximum": 1440,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "preset": {
+      "description": "Single built-in preset ID for install_preset (discover via adblock_status include_presets=true)",
+      "type": "string"
+    },
+    "presets": {
+      "description": "Built-in preset IDs for install_presets",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "refresh_hours": {
+      "maximum": 168,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "slot": {
+      "description": "Adblock list slot (adblock, adblock2..adblock16); optional for install_preset/install_url (auto-picks free slot)",
+      "type": "string"
+    },
+    "url": {
+      "description": "Public HTTPS rule list URL for install_url",
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly: false,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			args, err := mcp.DecodeArgs[struct {
@@ -1629,22 +2083,52 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "device_update",
 		Title:       "Update LAN Device Policy",
 		Description: "Update one LAN device's alias, role (adblock_only/direct_clean), adblock_bypass, uu_coexist, smart_home, known flag, or internet_paused state (accepts mac or ip; prevents pausing caller IP).",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"mac":             map[string]any{"type": "string"},
-				"ip":              map[string]any{"type": "string", "description": "Alternative to mac; resolved against current LAN devices"},
-				"alias":           map[string]any{"type": "string"},
-				"icon":            map[string]any{"type": "string", "description": "Optional icon key (empty for auto, or phone/laptop/tablet/tv/gamepad/nas/speaker/watch/camera/light/printer/smarthome/iot/router/wired/wifi)"},
-				"role":            map[string]any{"type": "string", "enum": []string{"adblock_only", "direct_clean"}},
-				"adblock_bypass":  map[string]any{"type": "boolean"},
-				"uu_coexist":      map[string]any{"type": "boolean"},
-				"smart_home":      map[string]any{"type": "boolean"},
-				"known":           map[string]any{"type": "boolean"},
-				"internet_paused": map[string]any{"type": "boolean"},
-				"pause_minutes":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1440},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "adblock_bypass": {
+      "type": "boolean"
+    },
+    "alias": {
+      "type": "string"
+    },
+    "icon": {
+      "description": "Optional icon key (empty for auto, or phone/laptop/tablet/tv/gamepad/nas/speaker/watch/camera/light/printer/smarthome/iot/router/wired/wifi)",
+      "type": "string"
+    },
+    "internet_paused": {
+      "type": "boolean"
+    },
+    "ip": {
+      "description": "Alternative to mac; resolved against current LAN devices",
+      "type": "string"
+    },
+    "known": {
+      "type": "boolean"
+    },
+    "mac": {
+      "type": "string"
+    },
+    "pause_minutes": {
+      "maximum": 1440,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "role": {
+      "enum": [
+        "adblock_only",
+        "direct_clean"
+      ],
+      "type": "string"
+    },
+    "smart_home": {
+      "type": "boolean"
+    },
+    "uu_coexist": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   false,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
@@ -1678,22 +2162,64 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "utilities_manage",
 		Title:       "Manage SideStore, WOL, IPv6 & Clock",
 		Description: "Toggle SideStore LAN reflector, add/delete/wake WOL targets, add/update/delete IPv6 suffix allow rules, or trigger forward-only clock sync.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"action":    map[string]any{"type": "string", "enum": []string{"sidestore_set", "wol_add", "wol_delete", "wol_wake", "ipv6_add", "ipv6_update", "ipv6_delete", "clock_sync"}},
-				"enabled":   map[string]any{"type": "boolean"},
-				"id":        map[string]any{"type": "string"},
-				"name":      map[string]any{"type": "string"},
-				"mac":       map[string]any{"type": "string"},
-				"broadcast": map[string]any{"type": "string"},
-				"port":      map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"suffix":    map[string]any{"type": "string"},
-				"ports":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
-				"proto":     map[string]any{"type": "string", "enum": []string{"tcp", "udp", "both"}},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "enum": [
+        "sidestore_set",
+        "wol_add",
+        "wol_delete",
+        "wol_wake",
+        "ipv6_add",
+        "ipv6_update",
+        "ipv6_delete",
+        "clock_sync"
+      ],
+      "type": "string"
+    },
+    "broadcast": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "mac": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ports": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "proto": {
+      "enum": [
+        "tcp",
+        "udp",
+        "both"
+      ],
+      "type": "string"
+    },
+    "suffix": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly: false,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			args, err := mcp.DecodeArgs[struct {
@@ -1792,20 +2318,55 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "config_push",
 		Title:       "Declarative Config Preview & Push",
 		Description: "Validate and preview (dry_run=true by default!) or apply declarative multi-section configuration updates across dns, adblock, devices, ipv6_rules, wol_devices, and sidestore. Automatically creates a rolling 'auto-before-push' protection snapshot before applying changes when dry_run=false (auto_backup=true by default). Never touches admin auth, AI/HA tokens, or self-update.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"dry_run":     map[string]any{"type": "boolean", "description": "Preview diff & validation without writing (DEFAULT true)"},
-				"merge":       map[string]any{"type": "boolean", "description": "Merge collections instead of replacing (default true)"},
-				"auto_backup": map[string]any{"type": "boolean", "description": "Create rolling 'auto-before-push' snapshot before applying changes when dry_run=false (DEFAULT true)"},
-				"dns":         map[string]any{"type": "object"},
-				"adblock":     map[string]any{"type": "object"},
-				"devices":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"ipv6_rules":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"wol_devices": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"sidestore":   map[string]any{"type": "object", "properties": map[string]any{"enabled": map[string]any{"type": "boolean"}}},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "adblock": {
+      "type": "object"
+    },
+    "auto_backup": {
+      "description": "Create rolling 'auto-before-push' snapshot before applying changes when dry_run=false (DEFAULT true)",
+      "type": "boolean"
+    },
+    "devices": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dns": {
+      "type": "object"
+    },
+    "dry_run": {
+      "description": "Preview diff \u0026 validation without writing (DEFAULT true)",
+      "type": "boolean"
+    },
+    "ipv6_rules": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "merge": {
+      "description": "Merge collections instead of replacing (default true)",
+      "type": "boolean"
+    },
+    "sidestore": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "wol_devices": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly: false,
 		Handler:  s.handleConfigPushTool,
 	})
@@ -1815,19 +2376,49 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "config_backup",
 		Title:       "Manage & Restore Router Config Snapshots",
 		Description: "Create, preview diff, hot-restore (in-process without dropping MCP), pin/unpin (lock against eviction), or delete built-in router configuration snapshots (bounded by hardware-tier flash budget).",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"action": map[string]any{"type": "string", "enum": []string{"create", "preview", "restore", "pin", "delete"}, "description": "Snapshot operation"},
-				"id":     map[string]any{"type": "string", "description": "Snapshot ID (required for preview, restore, pin, delete)"},
-				"name":   map[string]any{"type": "string", "description": "Snapshot name for create (e.g. 'baseline')"},
-				"note":   map[string]any{"type": "string", "description": "Optional note for create"},
-				"pin":    map[string]any{"type": "boolean", "description": "Lock/pin snapshot (alias for pinned)"},
-				"pinned": map[string]any{"type": "boolean", "description": "Lock/pin snapshot to protect from auto-eviction and accidental deletion"},
-				"force":  map[string]any{"type": "boolean", "description": "Force deleting a pinned snapshot (default false)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "description": "Snapshot operation",
+      "enum": [
+        "create",
+        "preview",
+        "restore",
+        "pin",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "force": {
+      "description": "Force deleting a pinned snapshot (default false)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Snapshot ID (required for preview, restore, pin, delete)",
+      "type": "string"
+    },
+    "name": {
+      "description": "Snapshot name for create (e.g. 'baseline')",
+      "type": "string"
+    },
+    "note": {
+      "description": "Optional note for create",
+      "type": "string"
+    },
+    "pin": {
+      "description": "Lock/pin snapshot (alias for pinned)",
+      "type": "boolean"
+    },
+    "pinned": {
+      "description": "Lock/pin snapshot to protect from auto-eviction and accidental deletion",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly: false,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			be, ok := s.be.(snapshotBackend)
@@ -1931,17 +2522,42 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_runtime_tune",
 		Title:       "Tune Stock Kernel Network Runtime",
 		Description: "Level-3 stock tuning: adjust in-memory kernel network parameters (nf_conntrack_max, tcp_timeout_established, udp_timeout, per-interface rps_cpus) with automatic rollback protection. Reboot always restores defaults. dry_run defaults to true; pass dry_run=false to apply, then confirm via stock_tuning_control.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"dry_run":                 map[string]any{"type": "boolean", "description": "Preview diff only (default true)"},
-				"reset":                   map[string]any{"type": "boolean", "description": "Reset runtime parameters to previously recorded baseline"},
-				"nf_conntrack_max":        map[string]any{"type": "integer", "minimum": 16384, "maximum": 120000, "description": "Conntrack table limit (safe ceiling is 40000 standard / 90000 pro / 120000 ultra)"},
-				"tcp_timeout_established": map[string]any{"type": "integer", "minimum": 600, "maximum": 86400},
-				"udp_timeout":             map[string]any{"type": "integer", "minimum": 30, "maximum": 180},
-				"rps_cpus":                map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Map of interface name (e.g. br0, eth0, wlan0) to hex CPU bitmask (e.g. '3' for dual-core). On dual-core routers, avoid pairing RPS+RFS with single-core CPU1-pinned workloads; prefer pure RPS (rps_cpus='3', rps_flow_cnt=0) with dual-core 0-1 affinity."},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "dry_run": {
+      "description": "Preview diff only (default true)",
+      "type": "boolean"
+    },
+    "nf_conntrack_max": {
+      "description": "Conntrack table limit (safe ceiling is 40000 standard / 90000 pro / 120000 ultra)",
+      "maximum": 120000,
+      "minimum": 16384,
+      "type": "integer"
+    },
+    "reset": {
+      "description": "Reset runtime parameters to previously recorded baseline",
+      "type": "boolean"
+    },
+    "rps_cpus": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Map of interface name (e.g. br0, eth0, wlan0) to hex CPU bitmask (e.g. '3' for dual-core). On dual-core routers, avoid pairing RPS+RFS with single-core CPU1-pinned workloads; prefer pure RPS (rps_cpus='3', rps_flow_cnt=0) with dual-core 0-1 affinity.",
+      "type": "object"
+    },
+    "tcp_timeout_established": {
+      "maximum": 86400,
+      "minimum": 600,
+      "type": "integer"
+    },
+    "udp_timeout": {
+      "maximum": 180,
+      "minimum": 30,
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -1982,17 +2598,47 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_wifi_tune",
 		Title:       "Tune Stock Wi-Fi Radio Parameters",
 		Description: "Level-3 stock tuning: adjust 2.4G or 5G legal channel, bandwidth, or TX power mode (high/standard/eco) with two-stage readiness-aware auto-rollback (waits for radio/DFS UP before starting confirmation countdown; never persists to flash before confirm). Never modifies SSID/PSK or disables radios. dry_run defaults to true.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"band"},
-			"properties": map[string]any{
-				"dry_run":       map[string]any{"type": "boolean", "description": "Preview diff only (default true)"},
-				"band":          map[string]any{"type": "string", "enum": []string{"2.4g", "5g"}},
-				"channel":       map[string]any{"type": "integer", "description": "0 for Auto, or a legal channel from stock_wifi_status"},
-				"bandwidth":     map[string]any{"type": "string", "enum": []string{"auto", "20MHz", "40MHz", "80MHz", "160MHz"}},
-				"tx_power_mode": map[string]any{"type": "string", "enum": []string{"high", "standard", "eco"}},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "band": {
+      "enum": [
+        "2.4g",
+        "5g"
+      ],
+      "type": "string"
+    },
+    "bandwidth": {
+      "enum": [
+        "auto",
+        "20MHz",
+        "40MHz",
+        "80MHz",
+        "160MHz"
+      ],
+      "type": "string"
+    },
+    "channel": {
+      "description": "0 for Auto, or a legal channel from stock_wifi_status",
+      "type": "integer"
+    },
+    "dry_run": {
+      "description": "Preview diff only (default true)",
+      "type": "boolean"
+    },
+    "tx_power_mode": {
+      "enum": [
+        "high",
+        "standard",
+        "eco"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "band"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -2031,17 +2677,38 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_dhcp_leases",
 		Title:       "Manage Stock Static DHCP Leases",
 		Description: "Level-3 stock tuning: list, upsert, or delete LAN MAC-to-IP static DHCP reservations in DHCP4sStaticAddr (validates LAN subnet, forbids router gateway IP and conflicts, applies with auto-rollback). For upsert/delete, dry_run defaults to true.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"dry_run": map[string]any{"type": "boolean", "description": "Preview diff only for upsert/delete (default true)"},
-				"action":  map[string]any{"type": "string", "enum": []string{"list", "upsert", "delete"}},
-				"name":    map[string]any{"type": "string", "description": "Optional device alias"},
-				"mac":     map[string]any{"type": "string", "description": "Client MAC address"},
-				"ip":      map[string]any{"type": "string", "description": "Static LAN IPv4 address (required for upsert)"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "enum": [
+        "list",
+        "upsert",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "dry_run": {
+      "description": "Preview diff only for upsert/delete (default true)",
+      "type": "boolean"
+    },
+    "ip": {
+      "description": "Static LAN IPv4 address (required for upsert)",
+      "type": "string"
+    },
+    "mac": {
+      "description": "Client MAC address",
+      "type": "string"
+    },
+    "name": {
+      "description": "Optional device alias",
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -2082,23 +2749,67 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_port_forward",
 		Title:       "Manage Stock Port Forwarding & UPnP",
 		Description: "Level-3 stock tuning: list, upsert, or delete NatPtMapping/FWPM port-forwarding rules or toggle UPnP (UPnPCfg). Permanently blocks forwarding reserved management and local service ports (22, 23, 53, 80, 443, 7890, 7892, 8085, 8086, 9090, 9099) or targeting the router gateway IP. For mutations, dry_run defaults to true.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"dry_run":           map[string]any{"type": "boolean", "description": "Preview diff only for mutations (default true)"},
-				"action":            map[string]any{"type": "string", "enum": []string{"list", "upsert", "delete", "set_upnp"}},
-				"name":              map[string]any{"type": "string"},
-				"protocol":          map[string]any{"type": "string", "enum": []string{"TCP", "UDP", "BOTH"}},
-				"external_port":     map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"external_end_port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"internal_ip":       map[string]any{"type": "string"},
-				"internal_port":     map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"internal_end_port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-				"enabled":           map[string]any{"type": "boolean"},
-				"upnp_enabled":      map[string]any{"type": "boolean"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "enum": [
+        "list",
+        "upsert",
+        "delete",
+        "set_upnp"
+      ],
+      "type": "string"
+    },
+    "dry_run": {
+      "description": "Preview diff only for mutations (default true)",
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "external_end_port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "external_port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "internal_end_port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "internal_ip": {
+      "type": "string"
+    },
+    "internal_port": {
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "name": {
+      "type": "string"
+    },
+    "protocol": {
+      "enum": [
+        "TCP",
+        "UDP",
+        "BOTH"
+      ],
+      "type": "string"
+    },
+    "upnp_enabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -2151,16 +2862,31 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_system_prefs",
 		Title:       "Tune Stock LED & Dynamic QoS Preferences",
 		Description: "Level-3 stock tuning: toggle front-panel LED (LEDCfg) and stock dynamic QoS bandwidth settings (dynQoS) with auto-rollback protection. dry_run defaults to true.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"dry_run":           map[string]any{"type": "boolean", "description": "Preview diff only (default true)"},
-				"led_enabled":       map[string]any{"type": "boolean"},
-				"dyn_qos_enabled":   map[string]any{"type": "boolean"},
-				"dyn_qos_up_mbps":   map[string]any{"type": "integer", "minimum": 10, "maximum": 10000},
-				"dyn_qos_down_mbps": map[string]any{"type": "integer", "minimum": 10, "maximum": 10000},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "dry_run": {
+      "description": "Preview diff only (default true)",
+      "type": "boolean"
+    },
+    "dyn_qos_down_mbps": {
+      "maximum": 10000,
+      "minimum": 10,
+      "type": "integer"
+    },
+    "dyn_qos_enabled": {
+      "type": "boolean"
+    },
+    "dyn_qos_up_mbps": {
+      "maximum": 10000,
+      "minimum": 10,
+      "type": "integer"
+    },
+    "led_enabled": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -2199,15 +2925,31 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_tuning_control",
 		Title:       "Control Stock Tuning Transaction & Rollback",
 		Description: "Level-3 stock tuning lifecycle control: check pending transaction & optional attestation telemetry ('status'), confirm and persist the pending transaction ('confirm'), cancel and revert the pending transaction immediately ('cancel'), or restore every modified stock key back to its original pre-tuning factory baseline ('rollback_all').",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"action":         map[string]any{"type": "string", "enum": []string{"status", "confirm", "cancel", "rollback_all"}},
-				"tx_id":          map[string]any{"type": "string", "description": "Transaction ID for confirm/cancel (preferred)"},
-				"transaction_id": map[string]any{"type": "string", "description": "Alias for tx_id"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "enum": [
+        "status",
+        "confirm",
+        "cancel",
+        "rollback_all"
+      ],
+      "type": "string"
+    },
+    "transaction_id": {
+      "description": "Alias for tx_id",
+      "type": "string"
+    },
+    "tx_id": {
+      "description": "Transaction ID for confirm/cancel (preferred)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:    false,
 		StockTuning: true,
 		Destructive: true,
@@ -2261,35 +3003,144 @@ func (s *Server) registerWriteTools(srv *mcp.Server) {
 		Name:        "stock_web_manage",
 		Title:       "Manage Stock Web Admin Settings",
 		Description: "Preview (dry_run=true by default) or apply whitelisted ZTE stock :80 web settings on demand (logs in and immediately logs out): nat_mode (fullcone/port_restricted), firewall (anti_attack/levels), smart_reboot (enable/days/time), mesh_roam (rssi_24g/rssi_5g/signal_converse/vbss), dmz (enable/ip), mac_rate_limit (set/delete per-MAC Mbps cap + optional enable_qos), and samba (enable/auto_run toggle only). Never modifies passwords, Wi-Fi SSID/PSK, WAN/PPPoE credentials, or factory reset.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"target"},
-			"properties": map[string]any{
-				"target":          map[string]any{"type": "string", "enum": []string{"nat_mode", "firewall", "smart_reboot", "mesh_roam", "dmz", "mac_rate_limit", "samba"}},
-				"dry_run":         map[string]any{"type": "boolean", "description": "Preview exact diff without modifying the router (default true)."},
-				"nat_mode":        map[string]any{"type": "string", "enum": []string{"fullcone", "port_restricted"}},
-				"anti_attack":     map[string]any{"type": "boolean", "description": "firewall: enable anti-DoS / anti-attack protection"},
-				"ipv4_enable":     map[string]any{"type": "boolean", "description": "firewall: IPv4 firewall switch (dual-stack firmwares)"},
-				"ipv6_enable":     map[string]any{"type": "boolean", "description": "firewall: IPv6 firewall switch (dual-stack firmwares)"},
-				"ipv4_level":      map[string]any{"type": "string", "enum": []string{"High", "Middle", "Low"}},
-				"ipv6_level":      map[string]any{"type": "string", "enum": []string{"High", "Middle", "Low"}},
-				"level":           map[string]any{"type": "string", "enum": []string{"High", "Middle", "Low"}},
-				"enable":          map[string]any{"type": "boolean", "description": "Enable/disable switch for smart_reboot, dmz, or samba"},
-				"days":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "smart_reboot weekdays: sun, mon, tue, wed, thu, fri, sat, or daily"},
-				"time":            map[string]any{"type": "string", "description": "smart_reboot time in HH:MM (24h, e.g. 04:00)"},
-				"rssi_24g":        map[string]any{"type": "integer", "minimum": -90, "maximum": -40, "description": "mesh_roam 2.4GHz RSSI threshold in dBm"},
-				"rssi_5g":         map[string]any{"type": "integer", "minimum": -90, "maximum": -40, "description": "mesh_roam 5GHz RSSI threshold in dBm"},
-				"signal_converse": map[string]any{"type": "boolean", "description": "mesh_roam weak-signal BTM/roam steering toggle (when supported by firmware)"},
-				"vbss":            map[string]any{"type": "boolean", "description": "mesh_roam VBSS toggle (when supported by firmware)"},
-				"ip":              map[string]any{"type": "string", "description": "dmz: target private LAN IPv4 host address"},
-				"action":          map[string]any{"type": "string", "enum": []string{"set", "delete"}, "description": "mac_rate_limit action"},
-				"mac":             map[string]any{"type": "string", "description": "mac_rate_limit client MAC address (AA:BB:CC:DD:EE:FF)"},
-				"down_mbps":       map[string]any{"type": "number", "minimum": 0.1, "maximum": 10000, "description": "mac_rate_limit max download speed in Mbps"},
-				"up_mbps":         map[string]any{"type": "number", "minimum": 0.1, "maximum": 10000, "description": "mac_rate_limit max upload speed in Mbps"},
-				"enable_qos":      map[string]any{"type": "boolean", "description": "mac_rate_limit: optionally toggle stock dynamic QoS master switch"},
-				"auto_run":        map[string]any{"type": "boolean", "description": "samba: auto-start toggle"},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "action": {
+      "description": "mac_rate_limit action",
+      "enum": [
+        "set",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "anti_attack": {
+      "description": "firewall: enable anti-DoS / anti-attack protection",
+      "type": "boolean"
+    },
+    "auto_run": {
+      "description": "samba: auto-start toggle",
+      "type": "boolean"
+    },
+    "days": {
+      "description": "smart_reboot weekdays: sun, mon, tue, wed, thu, fri, sat, or daily",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "down_mbps": {
+      "description": "mac_rate_limit max download speed in Mbps",
+      "maximum": 10000,
+      "minimum": 0.1,
+      "type": "number"
+    },
+    "dry_run": {
+      "description": "Preview exact diff without modifying the router (default true).",
+      "type": "boolean"
+    },
+    "enable": {
+      "description": "Enable/disable switch for smart_reboot, dmz, or samba",
+      "type": "boolean"
+    },
+    "enable_qos": {
+      "description": "mac_rate_limit: optionally toggle stock dynamic QoS master switch",
+      "type": "boolean"
+    },
+    "ip": {
+      "description": "dmz: target private LAN IPv4 host address",
+      "type": "string"
+    },
+    "ipv4_enable": {
+      "description": "firewall: IPv4 firewall switch (dual-stack firmwares)",
+      "type": "boolean"
+    },
+    "ipv4_level": {
+      "enum": [
+        "High",
+        "Middle",
+        "Low"
+      ],
+      "type": "string"
+    },
+    "ipv6_enable": {
+      "description": "firewall: IPv6 firewall switch (dual-stack firmwares)",
+      "type": "boolean"
+    },
+    "ipv6_level": {
+      "enum": [
+        "High",
+        "Middle",
+        "Low"
+      ],
+      "type": "string"
+    },
+    "level": {
+      "enum": [
+        "High",
+        "Middle",
+        "Low"
+      ],
+      "type": "string"
+    },
+    "mac": {
+      "description": "mac_rate_limit client MAC address (AA:BB:CC:DD:EE:FF)",
+      "type": "string"
+    },
+    "nat_mode": {
+      "enum": [
+        "fullcone",
+        "port_restricted"
+      ],
+      "type": "string"
+    },
+    "rssi_24g": {
+      "description": "mesh_roam 2.4GHz RSSI threshold in dBm",
+      "maximum": -40,
+      "minimum": -90,
+      "type": "integer"
+    },
+    "rssi_5g": {
+      "description": "mesh_roam 5GHz RSSI threshold in dBm",
+      "maximum": -40,
+      "minimum": -90,
+      "type": "integer"
+    },
+    "signal_converse": {
+      "description": "mesh_roam weak-signal BTM/roam steering toggle (when supported by firmware)",
+      "type": "boolean"
+    },
+    "target": {
+      "enum": [
+        "nat_mode",
+        "firewall",
+        "smart_reboot",
+        "mesh_roam",
+        "dmz",
+        "mac_rate_limit",
+        "samba"
+      ],
+      "type": "string"
+    },
+    "time": {
+      "description": "smart_reboot time in HH:MM (24h, e.g. 04:00)",
+      "type": "string"
+    },
+    "up_mbps": {
+      "description": "mac_rate_limit max upload speed in Mbps",
+      "maximum": 10000,
+      "minimum": 0.1,
+      "type": "number"
+    },
+    "vbss": {
+      "description": "mesh_roam VBSS toggle (when supported by firmware)",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "type": "object"
+}`,
 		ReadOnly:   false,
 		StockWeb:   true,
 		Idempotent: true,

@@ -736,12 +736,12 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		a.modeMu.Unlock()
 	}
 	// 5. Discover clients for the first telemetry sample.
-	devs := a.discoverDevices()
+	devs, discoveredAt := a.discoverDevices()
 	// Prime the first telemetry sample immediately so /status reports WAN and
 	// estimated device rates without waiting for the background ticker.
 	a.mon.Tick()
 	a.publishWANEvent(a.mon.WAN())
-	a.applyDeviceTraffic(devs, true)
+	a.applyDeviceTraffic(devs, true, discoveredAt)
 	if a.opts.Plane == nil {
 		a.vendor.Scan()
 	}
@@ -1453,19 +1453,17 @@ func (a *App) syncLocalDNSLocked(ctx context.Context, cfg config.Config) error {
 
 // ---- background loops ----
 
-func (a *App) discoverDevices() []model.Device {
+func (a *App) discoverDevices() ([]model.Device, time.Time) {
 	started := time.Now()
 	devs := a.devs.Refresh()
 	if neigh := a.readIPv6Neighbors(); neigh != nil {
 		a.devs.SetIPv6Neighbors(neigh)
 		devs = a.devs.List()
 	}
-	a.dns.ObserveDevices(devs, started)
-	a.publishDeviceEvents(devs)
-	return devs
+	return devs, started
 }
 
-func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
+func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool, discoveredAt time.Time) {
 	// A single visible client can still share a Mesh backhaul. Resolve
 	// its attachment before attributing a physical switch port to it, then
 	// re-apply the same snapshot after Sample so LinkMeter's counter reset
@@ -1491,6 +1489,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 		fetchMesh()
 		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
+	a.devs.PrepareTrafficSample(devs)
 	a.links.Sample(devs, commandRunner{})
 	if a.mesh != nil {
 		fetchMesh()
@@ -1513,6 +1512,13 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 	if a.mesh != nil && meshLinks != nil && !appliedPost {
 		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
+	a.devs.SetTrafficWithLinks(devs, meshLinks)
+	if discovery {
+		if a.dns != nil {
+			a.dns.ObserveDevices(devs, discoveredAt)
+		}
+		a.publishDeviceEvents(devs)
+	}
 	if a.devTraffic != nil && a.mesh != nil {
 		fetchMesh()
 		now := a.now()
@@ -1532,7 +1538,6 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool) {
 			a.publishDayRolledEvent("laninfo")
 		}
 	}
-	a.devs.SetTraffic(devs)
 }
 
 func (a *App) monitorLoop(ctx context.Context) {
@@ -1575,10 +1580,11 @@ func (a *App) deviceLoop(ctx context.Context) {
 			}
 		case <-timer.C:
 			if time.Now().Before(nextDiscovery) {
-				a.applyDeviceTraffic(a.devs.List(), false)
+				a.applyDeviceTraffic(a.devs.List(), false, time.Time{})
 			} else {
 				nextDiscovery = time.Now().Add(discoveryInterval)
-				a.applyDeviceTraffic(a.discoverDevices(), true)
+				devs, discoveredAt := a.discoverDevices()
+				a.applyDeviceTraffic(devs, true, discoveredAt)
 			}
 			lastSample = time.Now()
 			timer.Reset(time.Until(nextDiscovery))
@@ -1662,6 +1668,7 @@ func (a *App) reconcileLoop(ctx context.Context) {
 				a.maybeRetrySNTP(ctx, false)
 				if a.dns != nil && a.dns.Running() {
 					a.dns.RecheckStock(ctx)
+					a.probeDNSRecovery(ctx)
 				}
 			}
 			a.inspectHealth()
@@ -2259,7 +2266,7 @@ func (a *App) Status() model.Status {
 		Mesh:    a.mesh.Snapshot(),
 		Adblock: a.adblockStatus(cfg),
 		Devices: a.devs.Summary(),
-		Plugins: a.pluginSummary(),
+		Plugins: a.pluginSummaryFor(cfg),
 		Storage: a.storageStatus(cfg),
 		Stewards: []model.StewardStatus{
 			a.secGuardSteward(),
@@ -2272,7 +2279,7 @@ func (a *App) Status() model.Status {
 			{ID: "wol-pro", Name: "网络唤醒", Enabled: true, State: "ready"},
 		},
 		Alerts:     a.alerts.Tail(10),
-		Onboarding: a.OnboardingStatus(),
+		Onboarding: a.onboardingFor(cfg),
 		Clock:      a.clockStatus(),
 		IPv4Proxy:  false,
 		IPv6Direct: true,
@@ -2958,15 +2965,7 @@ func (a *App) adblockStatus(cfg config.Config) model.AdblockStatus {
 	running := a.dns.Running()
 	st.RealRunning = cfg.Adblock.Enabled && running
 	samples, failed, _ := a.dns.RecentOutcomes()
-	st.DNSState = dnsState(a.localDNSNeeded(cfg), a.safeMode.Load(), running, samples, failed)
-	// Keep the card consistent with the alert until we see a successful reply.
-	if samples == failed && (st.DNSState == "unknown" || st.DNSState == "errors") {
-		a.health.mu.Lock()
-		if a.health.active["dns_upstream_failed"] {
-			st.DNSState = "failed"
-		}
-		a.health.mu.Unlock()
-	}
+	st.DNSState = a.effectiveDNSState(a.localDNSNeeded(cfg), a.safeMode.Load(), running, samples, failed)
 	st.CaptureActive = !a.safeMode.Load() && cfg.Adblock.Enabled && a.dnsCaptureActive() && st.RealRunning
 	st.AntiDOT = cfg.Dataplane.AntiDOT
 	st.QuicReject = cfg.Dataplane.QuicReject

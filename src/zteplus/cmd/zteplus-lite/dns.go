@@ -1798,7 +1798,8 @@ func parseDNSQuery(pkt []byte) (dnsQuestion, error) {
 }
 
 func decodeDNSName(pkt []byte, offset int) (string, int, error) {
-	var sb strings.Builder
+	var raw [255]byte
+	name := raw[:0]
 	cur := offset
 	nextOffset := -1
 	jumps := 0
@@ -1838,16 +1839,19 @@ func decodeDNSName(pkt []byte, offset int) (string, int, error) {
 		if cur+l > len(pkt) {
 			return "", 0, errors.New("label overflow")
 		}
-		if sb.Len() > 0 {
-			sb.WriteByte('.')
+		if len(name) > 0 {
+			if len(name) >= 255 {
+				return "", 0, errors.New("domain too long")
+			}
+			name = append(name, '.')
 		}
-		sb.Write(pkt[cur : cur+l])
-		if sb.Len() > 255 {
+		if len(name)+l > 255 {
 			return "", 0, errors.New("domain too long")
 		}
+		name = append(name, pkt[cur:cur+l]...)
 		cur += l
 	}
-	return sb.String(), nextOffset, nil
+	return string(name), nextOffset, nil
 }
 
 func skipDNSName(pkt []byte, offset int) (int, error) {

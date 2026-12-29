@@ -36,6 +36,8 @@ type DeviceRegistry struct {
 	overrides  map[string]config.DeviceOverride
 	devices    map[string]*model.Device
 	stockIPv6  map[string]string
+	arpOnly    map[string]bool // ARP-only discovery candidates without explicit AccessDev online evidence
+	staleARP   map[string]bool // suppressed ARP-only candidates, still eligible for live sampling
 }
 
 // NewDeviceRegistry creates a registry.  Paths may be empty to disable a source.
@@ -244,6 +246,8 @@ func (r *DeviceRegistry) Refresh() []model.Device {
 			continue
 		}
 		old.Online = false
+		delete(r.staleARP, mac)
+		delete(r.arpOnly, mac)
 		if now.Sub(old.LastSeen) > deviceRetention && !customised(*old) {
 			delete(r.devices, mac)
 		}
@@ -306,8 +310,17 @@ func (r *DeviceRegistry) mergeLocked(mac string, arp model.Device, meta dhcpInfo
 	dev.Known = ov.Known
 	dev.UUCoexist = ov.UUCoexist
 	dev.SmartHome, dev.Paused = ov.SmartHome, ov.Paused
-	dev.Online = online
-	if online {
+	if online && !meta.reported && !meta.active {
+		if r.arpOnly == nil {
+			r.arpOnly = make(map[string]bool)
+		}
+		r.arpOnly[mac] = true
+	} else {
+		delete(r.arpOnly, mac)
+		delete(r.staleARP, mac)
+	}
+	dev.Online = online && !r.staleARP[mac]
+	if dev.Online {
 		dev.LastSeen = now
 	}
 }
@@ -423,6 +436,8 @@ func (r *DeviceRegistry) ReplaceOverrides(overrides map[string]config.DeviceOver
 			dev.UUCoexist = false
 			dev.SmartHome, dev.Paused = false, false
 			if !dev.Online {
+				delete(r.staleARP, mac)
+				delete(r.arpOnly, mac)
 				delete(r.devices, mac)
 			}
 		}
@@ -535,10 +550,43 @@ func (r *DeviceRegistry) SetIPv6Neighbors(neigh map[string][]string) {
 
 // SetTraffic applies net-monitor estimates to the device snapshot.
 func (r *DeviceRegistry) SetTraffic(devices []model.Device) {
+	r.SetTrafficWithLinks(devices, nil)
+}
+
+// PrepareTrafficSample restores suppressed candidates in the private slice. A
+// reconnect can then be detected without exposing stale entries on Refresh.
+func (r *DeviceRegistry) PrepareTrafficSample(devices []model.Device) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, e := range devices {
+	for i := range devices {
+		if r.staleARP[devices[i].MAC] {
+			devices[i].Online = true
+		}
+	}
+}
+
+// SetTrafficWithLinks publishes rates and the corresponding online state together.
+func (r *DeviceRegistry) SetTrafficWithLinks(devices []model.Device, links map[string]DeviceLinkMeta) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, e := range devices {
 		if d, ok := r.devices[e.MAC]; ok {
+			// Complete ARP entries without explicit AccessDev online evidence
+			// can outlive a disconnected client.
+			if r.arpOnly[e.MAC] && (d.Online || r.staleARP[e.MAC]) {
+				meta, known := links[e.MAC]
+				stale := known && !meta.Active && e.RateSource != "wifi" && e.Signal == 0 && e.WiFiMode == "" && e.RxBps == 0 && e.TxBps == 0
+				if stale {
+					if r.staleARP == nil {
+						r.staleARP = make(map[string]bool)
+					}
+					r.staleARP[e.MAC] = true
+				} else {
+					delete(r.staleARP, e.MAC)
+				}
+				d.Online = !stale
+			}
+			devices[i].Online = d.Online
 			if e.Interface != "" && (d.Interface == "" || d.Interface == "br0" || d.Interface == "br-lan" || strings.HasPrefix(d.Interface, "br-") || isWirelessDeviceIface(e.Interface)) {
 				d.Interface = e.Interface
 			}
@@ -845,11 +893,7 @@ func ParseARPForBridge(b []byte, lanBridge string) []model.Device {
 	return out
 }
 
-var (
-	rowStartRE = regexp.MustCompile(`(?i)<Row\b`)
-	rowEndRE   = regexp.MustCompile(`(?i)</Row>`)
-	dmElemRE   = regexp.MustCompile(`<DM\s+[^>]+>`)
-)
+var sendcmdTagRE = regexp.MustCompile(`(?i:</?Row\b)|<DM\s+[^>]+>`)
 
 func parseSendcmdRows(b []byte) []map[string]string {
 	var rows []map[string]string
@@ -860,23 +904,18 @@ func parseSendcmdRows(b []byte) []map[string]string {
 		}
 		cur = nil
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if rowStartRE.MatchString(line) {
+	for _, elem := range sendcmdTagRE.FindAllString(string(b), -1) {
+		if !strings.HasPrefix(elem, "<DM") {
 			flush()
-			cur = map[string]string{}
+			continue
 		}
-		for _, elem := range dmElemRE.FindAllString(line, -1) {
-			nm := dmNameRE.FindStringSubmatch(elem)
-			vm := dmValRE.FindStringSubmatch(elem)
-			if len(nm) >= 2 && len(vm) >= 3 {
-				if cur == nil {
-					cur = map[string]string{}
-				}
-				cur[nm[1]] = vm[2]
+		nm := dmNameRE.FindStringSubmatch(elem)
+		vm := dmValRE.FindStringSubmatch(elem)
+		if len(nm) >= 2 && len(vm) >= 3 {
+			if cur == nil {
+				cur = map[string]string{}
 			}
-		}
-		if rowEndRE.MatchString(line) {
-			flush()
+			cur[nm[1]] = vm[2]
 		}
 	}
 	flush()

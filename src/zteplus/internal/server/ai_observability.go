@@ -177,21 +177,37 @@ func (s *Server) registerDigestTool(srv *mcp.Server) {
 		Name:        "router_digest",
 		Title:       "Compact Router Digest",
 		Description: "Return a compact structured JSON bundle (~4-8 KiB) combining health, traffic/telemetry & PCDN suspects (with local-transfer caveats), device/rate-source coverage, DNS analytics, recent incidents, per-band Wi-Fi quality (no client identifiers), and recent warn/error highlights for a chosen window. Read-only; no fixed report template.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"window": map[string]any{
-					"type":        "string",
-					"enum":        []string{"24h", "72h", "7d", "30d"},
-					"description": "Aggregation window (default '24h')",
-				},
-				"sections": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string", "enum": allDigestSections},
-					"description": "Optional subset of sections (default: all 7)",
-				},
-			},
-		},
+		InputSchema: `{
+  "properties": {
+    "sections": {
+      "description": "Optional subset of sections (default: all 7)",
+      "items": {
+        "enum": [
+          "health",
+          "traffic",
+          "devices",
+          "dns",
+          "incidents",
+          "wifi",
+          "errors"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "window": {
+      "description": "Aggregation window (default '24h')",
+      "enum": [
+        "24h",
+        "72h",
+        "7d",
+        "30d"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}`,
 		ReadOnly:   true,
 		Idempotent: true,
 		Handler: func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {

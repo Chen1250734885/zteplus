@@ -61,6 +61,15 @@ func TestDNSFailureKeepsCaptureAndRaisesAlert(t *testing.T) {
 	if !dp.DNSCaptureActive() || dp.bypass != 0 {
 		t.Fatal("upstream failures must not bypass DNS or tear down plugin redirects with stock fallback disabled")
 	}
+	// A failed probe must keep the latched alert even with just one sample.
+	if err := a.dns.ApplyResolverConfig(buildResolverConfig(a.store.Get(), a.dns.StockUpstream())); err != nil {
+		t.Fatal(err)
+	}
+	a.probeDNSRecovery(ctx)
+	a.inspectHealth()
+	if n, failed, _ := a.dns.RecentOutcomes(); n != 1 || failed != 1 || a.healthSample().DNSState != "failed" {
+		t.Fatalf("outage probe: %d failures in %d", failed, n)
+	}
 	// A working replacement resolver clears the alert after a successful query.
 	if err := a.dns.ApplyResolverConfig(dnsguard.ResolverConfig{StockAddress: a.dns.StockUpstream()}); err != nil {
 		t.Fatal(err)
@@ -69,7 +78,24 @@ func TestDNSFailureKeepsCaptureAndRaisesAlert(t *testing.T) {
 	if got := a.Status().Adblock.DNSState; got != "failed" {
 		t.Fatalf("an empty sample window does not prove recovery: %q", got)
 	}
-	a.dns.Process(q, "192.0.2.1", "udp")
+	if got := a.healthSample().DNSState; got != "failed" {
+		t.Fatalf("automation state = %s", got)
+	}
+	a.probeDNSRecovery(ctx)
+	a.probeDNSRecovery(ctx)
+	if n, failed, _ := a.dns.RecentOutcomes(); n != 1 || failed != 0 {
+		t.Fatalf("probe outcomes = %d/%d", failed, n)
+	}
+	if err := a.dns.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	a.inspectHealth()
+	if !a.upstreamFailureActive() || a.healthSample().DNSState != "down" {
+		t.Fatal("listener stop must not report upstream recovery")
+	}
+	if err := a.dns.Start(); err != nil {
+		t.Fatal(err)
+	}
 	a.inspectHealth()
 	if got := a.Status().Adblock.DNSState; got != "answered" {
 		t.Fatalf("after recovery: %q", got)

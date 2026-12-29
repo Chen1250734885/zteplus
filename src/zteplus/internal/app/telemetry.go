@@ -193,7 +193,7 @@ func (a *App) recordTelemetrySample(s model.TrafficSample) {
 	var dnsAn dnsguard.DNSAnalytics
 	dnsDomainGen := a.snapshotDNSClearGen()
 	if a.dns != nil {
-		dnsAn = a.dns.Analytics(5)
+		dnsAn = a.dns.TelemetryAnalytics()
 		if dnsAn.QueriesTotal > 0 {
 			dnsQ = uint64(dnsAn.QueriesTotal)
 		}
@@ -208,11 +208,7 @@ func (a *App) recordTelemetrySample(s model.TrafficSample) {
 
 	onlineDevs := 0
 	if a.devs != nil {
-		for _, d := range a.devs.List() {
-			if d.Online && !d.Internal {
-				onlineDevs++
-			}
-		}
+		onlineDevs = a.devs.Summary().Online
 	}
 
 	wanRxD, wanTxD := s.RxDelta, s.TxDelta

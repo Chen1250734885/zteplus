@@ -693,8 +693,8 @@ func (e *Engine) verifyReadback(ctx context.Context, ch ChangeItem) error {
 			// Ignore readback when mock/table doesn't support DB p; write errors already fail above.
 			return nil
 		}
-		rows, parseErr := ParseCSPRows(raw, false)
-		if parseErr != nil || len(rows) == 0 {
+		rows, redactedFields := ParseCSPRows(raw, false)
+		if len(redactedFields) > 0 || len(rows) == 0 {
 			return nil
 		}
 		targetRow := ch.Row

@@ -20,6 +20,7 @@ func TestParsePOSIXTZ(t *testing.T) {
 		{"CST-8:00\n", true, 8 * 3600},
 		{"GMT-8", true, 8 * 3600},
 		{"UTC-8", true, 8 * 3600},
+		{":Asia/Shanghai", true, 8 * 3600},
 		{"Asia/Shanghai", true, 8 * 3600},
 		{"Asia/Urumqi", true, 6 * 3600},
 		{"IST-5:30", true, 5*3600 + 30*60},
@@ -57,14 +58,22 @@ func TestTimezoneFileAndEnvPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := []string{filepath.Join(dir, "missing"), tzFile}
-	loc, ok := resolve("", files)
+	t.Setenv("TZ", "")
+	if loc, ok := resolve(files); !ok || loc != time.UTC {
+		t.Fatal("empty TZ must override CST-8 file")
+	}
+	if err := os.Unsetenv("TZ"); err != nil {
+		t.Fatal(err)
+	}
+	loc, ok := resolve(files)
 	if !ok {
 		t.Fatal("failed to read CST-8 file")
 	}
 	if _, off := time.Now().In(loc).Zone(); off != 8*3600 {
 		t.Fatalf("CST-8 file offset = %d, want +28800", off)
 	}
-	if loc, ok := resolve("UTC0", files); !ok || loc != time.UTC {
+	t.Setenv("TZ", "UTC0")
+	if loc, ok := resolve(files); !ok || loc != time.UTC {
 		t.Fatal("explicit TZ=UTC0 must override /etc/TZ")
 	}
 }
@@ -82,5 +91,25 @@ func TestInitLocalDayFloor(t *testing.T) {
 	wantUTC := time.Date(2026, 12, 28, 16, 0, 0, 0, time.UTC)
 	if !day.UTC().Equal(wantUTC) {
 		t.Fatalf("DayFloor(10:14 CST) = %s (UTC %s), want UTC %s", day, day.UTC(), wantUTC)
+	}
+}
+
+func TestInitLocalPriority(t *testing.T) {
+	orig := time.Local
+	t.Cleanup(func() { time.Local = orig })
+	t.Setenv("TZ", "CST-8")
+	for _, offset := range []int{3600, 0} {
+		existing := time.FixedZone("existing", offset)
+		time.Local = existing
+		InitLocal()
+		if time.Local != existing {
+			t.Fatal("overrode existing zone")
+		}
+	}
+	t.Setenv("TZ", "")
+	time.Local = time.UTC
+	InitLocal()
+	if time.Local != time.UTC {
+		t.Fatal("empty TZ must stay UTC")
 	}
 }

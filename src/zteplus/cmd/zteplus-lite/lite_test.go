@@ -3641,7 +3641,7 @@ func TestArchAwareHeadroomCapsAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read VERSION: %v", err)
 	}
-	if strings.TrimSpace(string(rawVer)) != "0.2.2-beta" || Version != "0.2.2-beta" {
+	if strings.TrimSpace(string(rawVer)) != "0.2.3-beta" || Version != "0.2.3-beta" {
 		t.Fatalf("version mismatch: file=%q var=%q", strings.TrimSpace(string(rawVer)), Version)
 	}
 	// Verify readable Chinese download error classification preserves raw detail.
@@ -4491,4 +4491,37 @@ func readChunkedBody(br *bufio.Reader, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func TestDecodeDNSNameBounds(t *testing.T) {
+	label := strings.Repeat("AbC", 21)
+	wire := bytes.Repeat([]byte("\x3f"+label), 4)
+	want := strings.Join([]string{label, label, label, label}, ".")
+	pkt := append(wire, 0)
+	offset := len(pkt)
+	for i := 1; i <= 17; i++ {
+		ptr := 0
+		if i > 1 {
+			ptr = offset - 2
+		}
+		pkt = append(pkt, 0xc0|byte(ptr>>8), byte(ptr))
+		got, next, err := decodeDNSName(pkt, offset)
+		if i <= 16 {
+			if err != nil || got != want || next != offset+2 {
+				t.Fatalf("%d jumps: got %q, next %d, err %v", i, got, next, err)
+			}
+		} else if err == nil {
+			t.Fatal("accepted 17 jumps")
+		}
+		offset += 2
+	}
+	for _, bad := range [][]byte{
+		{0xc0}, {0xc0, 2}, {0xc0, 0},
+		append(bytes.Clone(wire), 1, 'x', 0),
+		append([]byte{1, 'x'}, pkt...),
+	} {
+		if _, _, err := decodeDNSName(bad, 0); err == nil {
+			t.Fatalf("accepted malformed name of %d bytes", len(bad))
+		}
+	}
 }

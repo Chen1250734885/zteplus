@@ -249,7 +249,9 @@ jobs:
           test "${#PKGS[@]}" -gt 0
           CGO_ENABLED=1 go test -race -count=1 "${PKGS[@]}"
       - name: Cross-compile static ARM64 binary
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /tmp/zteplus .
+        run: |
+          source ./build-flags.sh && zteplus_build_flags full
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build "${zteplus_gcflags[@]}" -trimpath -ldflags "-s -w" -o /tmp/zteplus .
       - name: Verify unsigned ARM64 release layout
         if: ${{ inputs.release_mode == true && !inputs.skip_packaging_checks }}
         run: |
@@ -259,7 +261,7 @@ jobs:
             echo "::error::ARM64 executable must be static."
             exit 1
           fi
-          xz -9e --lzma2=dict=4MiB --check=crc32 -c /tmp/zteplus > /tmp/zteplus.xz
+          xz -T1 -9e --lzma2=dict=4MiB --check=crc32 -c /tmp/zteplus > /tmp/zteplus.xz
           xz -t /tmp/zteplus.xz
           wc -c /tmp/zteplus /tmp/zteplus.xz
       - name: Verify zteplus-lite forbidden package gate
@@ -292,7 +294,8 @@ jobs:
           PY
           )"
           echo "Building zteplus-lite-arm5 with VERSION=${LITE_VERSION}"
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=5 go build -trimpath \
+          source ./build-flags.sh && zteplus_build_flags lite
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=5 go build "${zteplus_gcflags[@]}" -trimpath \
             -ldflags="-s -w -X main.Version=${LITE_VERSION}" \
             -o /tmp/zteplus-lite-arm5 ./cmd/zteplus-lite
           # Verify ELF32 ARM EABI5 non-hard-float static binary (Go's internal ARM
@@ -326,7 +329,7 @@ jobs:
             echo "${ARM_ATTRS}"
             exit 1
           fi
-          xz -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm5 > /tmp/zteplus-lite-arm5.xz
+          xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm5 > /tmp/zteplus-lite-arm5.xz
           xz -t /tmp/zteplus-lite-arm5.xz
           python3 - <<'PY'
           import os
@@ -354,7 +357,8 @@ jobs:
           PY
           )"
           echo "Building zteplus-lite-arm64 with VERSION=${LITE_VERSION}"
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+          source ./build-flags.sh && zteplus_build_flags lite
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build "${zteplus_gcflags[@]}" -trimpath \
             -ldflags="-s -w -X main.Version=${LITE_VERSION}" \
             -o /tmp/zteplus-lite-arm64 ./cmd/zteplus-lite
           BUILD_META="$(go version -m /tmp/zteplus-lite-arm64)"
@@ -380,7 +384,7 @@ jobs:
                   raise SystemExit("ERROR: zteplus-lite-arm64 carries PT_INTERP (not static)")
           print(f"Verified ELF64 AArch64 static binary: raw={len(raw)} B, e_machine=0x{e_machine:x}")
           PY
-          xz -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm64 > /tmp/zteplus-lite-arm64.xz
+          xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm64 > /tmp/zteplus-lite-arm64.xz
           xz -t /tmp/zteplus-lite-arm64.xz
           python3 - <<'PY'
           import os

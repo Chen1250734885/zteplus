@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"zteplus/internal/auth"
 	"zteplus/internal/config"
@@ -543,7 +544,6 @@ var (
 
 var (
 	repoRE                  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}$`)
-	keywordRE               = regexp.MustCompile(`^[\pL\pN ._-]{0,64}$`)
 	marketOpIDRE            = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 	marketErr               = errors.New("无法读取社区发布，请检查联网或从本地导入")
 	marketChanged           = errors.New("发布附件不匹配，请重新选择版本")
@@ -2892,7 +2892,7 @@ func (s *Server) handleMarket(w http.ResponseWriter, r *http.Request) {
 	}
 	var q marketQuery
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
-	if err != nil || json.Unmarshal(raw, &q) != nil || !keywordRE.MatchString(q.Query) ||
+	if err != nil || json.Unmarshal(raw, &q) != nil || !validMarketKeyword(q.Query) ||
 		!validMarketSort(q.Sort) ||
 		(q.OpID != "" && !marketOpIDRE.MatchString(q.OpID)) ||
 		q.Repo != "" && (!validRepo(q.Repo) || q.Query != "") || q.Package < 0 || q.Key < 0 ||
@@ -3693,4 +3693,24 @@ func serveMarketWithBackend(ctx context.Context, w http.ResponseWriter, c *http.
 	}
 	writeJSON(w, http.StatusOK, rep)
 	return nil
+}
+
+// validMarketKeyword accepts up to 64 Unicode letters, numbers, or the
+// four literal separators previously allowed by the market query grammar.
+func validMarketKeyword(s string) bool {
+	n := 0
+	for _, r := range s {
+		n++
+		if n > 64 {
+			return false
+		}
+		switch r {
+		case ' ', '.', '_', '-':
+		default:
+			if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+				return false
+			}
+		}
+	}
+	return true
 }

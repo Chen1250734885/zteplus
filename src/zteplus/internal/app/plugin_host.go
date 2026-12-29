@@ -92,7 +92,9 @@ func (a *App) initPluginHost() {
 }
 
 func (a *App) pluginSummary() model.PluginSummary {
-	cfg := a.store.Get()
+	return a.pluginSummaryFor(a.store.Get())
+}
+func (a *App) pluginSummaryFor(cfg config.Config) model.PluginSummary {
 	if m := a.pluginHost.signed.Load(); m != nil {
 		s := m.Summary()
 		s.FlashFreeBytes, _ = a.flashFree(cfg.Plugins.Dir)

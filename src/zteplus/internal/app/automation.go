@@ -82,7 +82,7 @@ func (a *App) healthSample() server.HealthSample {
 	s.Skipped, s.LastSkip = a.automation.skipped, a.automation.lastSkip
 	a.automation.queueMu.Unlock()
 	s.Queries, s.QueryFailures, s.QueryRetries = a.dns.RecentOutcomes()
-	s.DNSState = dnsState(a.localDNSNeeded(c), s.Safe, s.DNS, s.Queries, s.QueryFailures)
+	s.DNSState = a.effectiveDNSState(a.localDNSNeeded(c), s.Safe, s.DNS, s.Queries, s.QueryFailures)
 	s.AccessV4, s.AccessV6 = a.accessStatus()
 	if a.compactTier() {
 		_, s.TaskDelay = a.checkCompactHeavy()

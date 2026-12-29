@@ -56,7 +56,9 @@ func (a *App) hasConfiguredAdblock(_ config.Config) bool {
 
 // OnboardingStatus implements first-run detection (cleaned of proxy steps).
 func (a *App) OnboardingStatus() model.OnboardingStatus {
-	cfg := a.store.Get()
+	return a.onboardingFor(a.store.Get())
+}
+func (a *App) onboardingFor(cfg config.Config) model.OnboardingStatus {
 	hasAd := a.hasConfiguredAdblock(cfg)
 	done := cfg.Auth.OnboardingDone
 	dismissed := cfg.Auth.OnboardingDismissed

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"zteplus/internal/auth"
+	"zteplus/internal/config"
 	"zteplus/internal/devmock"
 	"zteplus/internal/dnsguard"
 	"zteplus/internal/mcp"
@@ -629,6 +630,51 @@ func TestMCPUpdatePendingReadOnlyLock(t *testing.T) {
 	code, _, isErr, raw = mcpCallTool(t, ts, tok, "adblock_control", map[string]any{"action": "whitelist_add", "domain": "after-confirm.example"})
 	if code != http.StatusOK || isErr {
 		t.Fatalf("write tool after confirm: code=%d isErr=%v raw=%s", code, isErr, raw)
+	}
+}
+
+func TestMCPToolListSchemas(t *testing.T) {
+	srv, _, _ := testServer(t, false)
+	request := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	for mask := 0; mask < 8; mask++ {
+		opts := mcp.CallContext{AllowWrite: mask&1 != 0, AllowStockTuning: mask&2 != 0, AllowStockWeb: mask&4 != 0}
+		status, body, err := srv.MCPServer().Dispatch(context.Background(), request, opts)
+		var reply struct{ Result mcp.ListToolsResult }
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, &reply) != nil || len(reply.Result.Tools) == 0 {
+			t.Fatalf("permissions %03b: tools/list status=%d err=%v body=%s", mask, status, err, body)
+		}
+		want := make(map[string]bool)
+		for _, item := range server.AIToolCatalog() {
+			if item.Write && !opts.AllowWrite || item.StockTuning && !opts.AllowStockTuning || item.StockWeb && !opts.AllowStockWeb {
+				continue
+			}
+			want[item.Name] = true
+		}
+		for _, tool := range reply.Result.Tools {
+			if !want[tool.Name] {
+				t.Errorf("permissions %03b: unexpected or duplicate tool %q", mask, tool.Name)
+			}
+			delete(want, tool.Name)
+			var schema struct {
+				Type       string
+				Properties map[string]json.RawMessage
+			}
+			// Even parameterless tools marshal properties first. The MCP fallback puts type first.
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil || schema.Type != "object" || schema.Properties == nil ||
+				string(tool.InputSchema) == `{"type":"object","properties":{}}` {
+				t.Fatalf("permissions %03b: %s invalid or fallback schema: %s", mask, tool.Name, tool.InputSchema)
+			}
+			if tool.Name == "dns_update" {
+				var bounds struct{ Minimum, Maximum int }
+				if err := json.Unmarshal(schema.Properties["cache_size"], &bounds); err != nil ||
+					bounds.Minimum != config.DNSCacheFloor || bounds.Maximum != config.DNSCacheCeiling {
+					t.Fatalf("dns_update.cache_size=%s, want range [%d, %d]", schema.Properties["cache_size"], config.DNSCacheFloor, config.DNSCacheCeiling)
+				}
+			}
+		}
+		if len(want) != 0 {
+			t.Errorf("permissions %03b: missing tools %v", mask, want)
+		}
 	}
 }
 

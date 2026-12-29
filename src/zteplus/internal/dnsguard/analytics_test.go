@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -260,5 +261,19 @@ func TestClearLogsResetsAnalyticsDomainHistory(t *testing.T) {
 	}
 	if sum, cnt := srv.LatencyTotals(); sum != 0 || cnt != 0 {
 		t.Fatalf("ClearLogs left latency totals behind: sum=%d cnt=%d", sum, cnt)
+	}
+}
+
+func TestTelemetryAnalyticsMatchesFullSummary(t *testing.T) {
+	s := &Server{analytics: newDNSAnalytics(time.Now)}
+	for i := 9; i >= 0; i-- {
+		for range i%3 + 1 {
+			s.analytics.record(LogEntry{Time: time.Now(), Domain: fmt.Sprintf("d%d.example", i), Action: "error", RCode: rcodeServFail})
+		}
+	}
+	s.analytics.record(LogEntry{Time: time.Now(), Domain: "ads.example", Action: "blocked", RCode: rcodeNXDomain})
+	got, want := s.TelemetryAnalytics(), s.Analytics(5)
+	if len(got.TopFailing) != 5 || !slices.Equal(got.TopFailing, want.TopFailing) || got.QueriesTotal != want.QueriesTotal || got.FailedTotal != want.FailedTotal || got.BlockedTotal != want.BlockedTotal {
+		t.Fatalf("summary=%+v full=%+v", got, want)
 	}
 }

@@ -12,16 +12,19 @@ import (
 // /etc/TZ or /var/TZ) when Go's time.Local falls back to UTC on embedded Linux
 // routers lacking /etc/localtime and /usr/share/zoneinfo.
 func InitLocal() {
-	if _, off := time.Now().Zone(); off != 0 {
+	if name, off := time.Now().Zone(); off != 0 || (name != "" && name != "UTC") {
 		return
 	}
-	if loc, ok := resolve(os.Getenv("TZ"), []string{"/var/TZ", "/etc/TZ", "/etc/timezone"}); ok {
+	if loc, ok := resolve([]string{"/var/TZ", "/var/tmp/TZ", "/etc/TZ", "/etc/timezone"}); ok {
 		time.Local = loc
 	}
 }
 
-func resolve(envTZ string, files []string) (*time.Location, bool) {
-	if tz := strings.TrimSpace(envTZ); tz != "" {
+func resolve(files []string) (*time.Location, bool) {
+	if tz, set := os.LookupEnv("TZ"); set {
+		if tz == "" {
+			return time.UTC, true
+		}
 		return parsePOSIXTZ(tz)
 	}
 	for _, p := range files {
@@ -40,7 +43,7 @@ func resolve(envTZ string, files []string) (*time.Location, bool) {
 // POSIX TZ specs and common IANA aliases on systems without tzdata.
 // Note POSIX sign convention: negative hours mean east of UTC (CST-8 = UTC+8).
 func parsePOSIXTZ(raw string) (*time.Location, bool) {
-	s := strings.TrimSpace(raw)
+	s := strings.TrimPrefix(strings.TrimSpace(raw), ":")
 	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
 		s = strings.TrimSpace(s[:i])
 	}

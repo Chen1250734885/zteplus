@@ -126,19 +126,20 @@ func (m *metrics) recordSuccess(rtt time.Duration, now time.Time) {
 	m.mu.Unlock()
 }
 
-func (m *metrics) recordFailure(err error, now time.Time) {
+func (m *metrics) recordFailure(err error, now time.Time) int32 {
 	m.queries.Add(1)
 	m.errs.Add(1)
-	trip := m.consecutiveFails.Add(1) >= failThreshold
+	fails := m.consecutiveFails.Add(1)
 	// One lock acquisition keeps the cooldown and the error string consistent.
 	m.mu.Lock()
-	if trip {
+	if fails >= failThreshold {
 		m.cooldownUntil = now.Add(cooldownPeriod)
 	}
 	if err != nil {
 		m.lastError = err.Error()
 	}
 	m.mu.Unlock()
+	return fails
 }
 
 func (m *metrics) tripped(now time.Time) bool {
@@ -716,11 +717,10 @@ func (r *resolver) attempt(ctx context.Context, u *upstream, query []byte, netwo
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return nil, err
 		}
-		u.metrics.recordFailure(err, r.now())
-		if u.kind == kindDoH {
-			if fails := u.metrics.consecutiveFails.Load(); fails >= failThreshold && fails%failThreshold == 0 {
-				r.resetTransport(false)
-			}
+		fails := u.metrics.recordFailure(err, r.now())
+		var transportErr *dohTransportError
+		if u.kind == kindDoH && fails%failThreshold == 0 && errors.As(err, &transportErr) {
+			r.resetTransport(false)
 		}
 		return nil, err
 	}
@@ -755,6 +755,30 @@ func (m *metrics) dropRecoveredStreak(limit int64) {
 		// Decrement errs before queries so concurrent readers never observe errs > queries.
 		m.errs.Add(-drop)
 		m.queries.Add(-drop)
+	}
+}
+
+// ProbeRecovery bypasses policy and cache so only a real upstream reply
+// can clear a latched outage. Do not mix samples across resolver edits.
+func (s *Server) ProbeRecovery(ctx context.Context) {
+	query, err := bootstrapQuery(DefaultProbeDomain("domestic"), uint16(time.Now().UnixNano()))
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	r := s.getResolver()
+	var resp []byte
+	var retried bool
+	if r != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp, retried, _, err = r.exchange(probeCtx, query, "udp")
+	} else {
+		resp, retried, err = s.forward(query, "udp")
+	}
+	s.resMu.RLock()
+	defer s.resMu.RUnlock()
+	if ctx.Err() == nil && r == s.resolver {
+		s.noteOutcome(err != nil || !validAnswer(resp), retried)
 	}
 }
 
@@ -922,6 +946,11 @@ func writeFramed(conn net.Conn, query []byte) ([]byte, error) {
 	return resp, nil
 }
 
+// Only failures while sending or reading can indicate a dead shared socket.
+type dohTransportError struct{ error }
+
+func (e *dohTransportError) Unwrap() error { return e.error }
+
 func (r *resolver) exchangeDoH(ctx context.Context, u *upstream, query []byte) ([]byte, error) {
 	client := r.getHTTPClient()
 	if client == nil {
@@ -935,7 +964,7 @@ func (r *resolver) exchangeDoH(ctx context.Context, u *upstream, query []byte) (
 	req.Header.Set("Accept", "application/dns-message")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &dohTransportError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -943,7 +972,7 @@ func (r *resolver) exchangeDoH(ctx context.Context, u *upstream, query []byte) (
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDoHBody+1))
 	if err != nil {
-		return nil, err
+		return nil, &dohTransportError{err}
 	}
 	if len(body) > maxDoHBody {
 		return nil, errors.New("dnsguard: DoH response too large")

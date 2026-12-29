@@ -1,6 +1,7 @@
 package stewards
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -115,5 +116,105 @@ func TestParseIPv6NeighAndRegistryMerge(t *testing.T) {
 	reg.SetIPv6Neighbors(map[string][]string{})
 	if gotDev, ok := reg.Get("aa:bb:cc:dd:ee:01"); !ok || gotDev.IPv6 != "2001:db8::99" || len(gotDev.IPv6Addrs) != 0 {
 		t.Fatalf("clearing neighbors should retain stock IPv6 only: %+v", gotDev)
+	}
+}
+
+func TestSendcmdMultipleRowsOneLine(t *testing.T) {
+	rows := parseSendcmdRows([]byte(`<Tbl><Row No="0"><DM name="Name" val="one"/><DM name="Active" val="0"/></Row><Row No="1"><DM name="Name" value="two"/></Row></Tbl>`))
+	if !reflect.DeepEqual(rows, []map[string]string{{"Name": "one", "Active": "0"}, {"Name": "two"}}) {
+		t.Fatalf("rows=%v", rows)
+	}
+}
+
+func TestDeviceRegistryCalibratesStaleARP(t *testing.T) {
+	const mac = "02:00:00:00:00:17"
+	path := filepath.Join(t.TempDir(), "arp")
+	if err := os.WriteFile(path, []byte("IP HW Flags MAC Mask Device\n192.0.2.17 0x1 0x2 "+mac+" * br0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := NewDeviceRegistry(path, "", nil, nil)
+	inactive := map[string]DeviceLinkMeta{mac: {Active: false}}
+	for _, tc := range []struct {
+		name   string
+		links  map[string]DeviceLinkMeta
+		sample model.Device
+		want   bool
+	}{
+		{"stale", inactive, model.Device{}, false},
+		{"signal", inactive, model.Device{Signal: -65}, true},
+		{"idle", inactive, model.Device{}, false},
+		{"wifi", inactive, model.Device{RateSource: "wifi"}, true},
+		{"mode", inactive, model.Device{WiFiMode: "ax"}, true},
+		{"rx", inactive, model.Device{RxBps: 1}, true},
+		{"tx", inactive, model.Device{TxBps: 1}, true},
+		{"stale-again", inactive, model.Device{}, false},
+		{"absent", map[string]DeviceLinkMeta{"other": {}}, model.Device{}, true},
+		{"stale-before-nil", inactive, model.Device{}, false},
+		{"generic", nil, model.Device{}, true},
+		{"active", map[string]DeviceLinkMeta{mac: {Active: true}}, model.Device{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devs := r.Refresh()
+			r.PrepareTrafficSample(devs)
+			if len(devs) != 1 || !devs[0].Online {
+				t.Fatal("missing sampling candidate")
+			}
+			tc.sample.MAC = mac
+			r.SetTrafficWithLinks([]model.Device{tc.sample}, tc.links)
+			for _, list := range [][]model.Device{r.List(), r.Refresh()} {
+				if len(list) != 1 || list[0].Online != tc.want || (r.Summary().Online == 1) != tc.want {
+					t.Fatalf("devices=%+v summary=%+v", list, r.Summary())
+				}
+			}
+		})
+	}
+}
+
+type fakeAccessDevCmd struct {
+	xml string
+}
+
+func (f *fakeAccessDevCmd) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	if len(args) >= 4 && args[3] == "AccessDev" && f.xml != "" {
+		return []byte(f.xml), nil, nil
+	}
+	return nil, nil, nil
+}
+
+func TestDeviceRegistryAccessDevActiveOverridesStaleLaninfo(t *testing.T) {
+	const mac = "02:00:00:00:00:18"
+	path := filepath.Join(t.TempDir(), "arp")
+	if err := os.WriteFile(path, []byte("IP HW Flags MAC Mask Device\n192.168.5.18 0x1 0x2 "+mac+" * br0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &fakeAccessDevCmd{}
+	r := NewDeviceRegistry(path, "", nil, nil)
+	r.SetCommandRunner(cmd)
+	staleLinks := map[string]DeviceLinkMeta{mac: {Active: false}}
+
+	// 1. Without AccessDev evidence, stale LaninfoDev suppresses idle ARP-only entry.
+	devs := r.Refresh()
+	r.PrepareTrafficSample(devs)
+	r.SetTrafficWithLinks(devs, staleLinks)
+	if d, ok := r.Get(mac); !ok || d.Online {
+		t.Fatalf("expected ARP-only stale suppression, got %+v", d)
+	}
+
+	// 2. Once fresh AccessDev reports Active=1, suppression clears immediately
+	//    and stale cached LaninfoDev Active=0 must not re-suppress an idle client.
+	cmd.xml = `<Tbl name="AccessDev"><Row No="0"><DM name="MACAddress" val="` + mac + `"/><DM name="IPAddress" val="192.168.5.18"/><DM name="Interface" val="eth2"/><DM name="Active" val="1"/></Row></Tbl>`
+	for round := 0; round < 3; round++ {
+		devs = r.Refresh()
+		if len(devs) != 1 || !devs[0].Online {
+			t.Fatalf("round %d Refresh online=false despite AccessDev Active=1: %+v", round, devs)
+		}
+		r.PrepareTrafficSample(devs)
+		r.SetTrafficWithLinks(devs, staleLinks)
+		if !devs[0].Online {
+			t.Fatalf("round %d SetTrafficWithLinks suppressed AccessDev-active client: %+v", round, devs)
+		}
+		if d, ok := r.Get(mac); !ok || !d.Online {
+			t.Fatalf("round %d registry offline despite AccessDev Active=1: %+v", round, d)
+		}
 	}
 }

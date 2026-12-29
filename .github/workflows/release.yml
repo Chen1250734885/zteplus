@@ -561,7 +561,8 @@ jobs:
           mkdir -p dist
           (
             cd src/zteplus
-            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            source ./build-flags.sh && zteplus_build_flags full
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build "${zteplus_gcflags[@]}" -trimpath \
               -ldflags "-s -w -X main.buildVersion=${VERSION} -X zteplus/internal/model.Version=${VERSION} -X main.buildCommit=${COMMIT} -X zteplus/internal/clock.BuildEpochUnix=${EPOCH}" \
               -o ../../dist/zteplus .
           )
@@ -644,7 +645,7 @@ jobs:
           fi
 
           # BE5100 stock BusyBox xzcat requires CRC32 check ID.
-          xz -9e --lzma2=dict=4MiB --check=crc32 -c dist/zteplus > dist/zteplus.xz
+          xz -T1 -9e --lzma2=dict=4MiB --check=crc32 -c dist/zteplus > dist/zteplus.xz
           (cd dist && sha256sum zteplus.xz > zteplus.xz.sha256)
 
           # Build or reuse static 32-bit ARMv5 soft-float ZTEPlus-Lite (Beta) for legacy routers (e.g. ZXHN E2631).
@@ -665,7 +666,7 @@ jobs:
             fi
             if ! git rev-parse --verify --quiet "refs/tags/${LITE_REUSE_TAG}^{commit}" >/dev/null; then
               echo "::warning::LITE_REUSE_TAG '${LITE_REUSE_TAG}' not found; falling back to from-source Go build."
-            elif ! git diff --quiet "refs/tags/${LITE_REUSE_TAG}" HEAD -- "${LITE_INPUTS[@]}"; then
+            elif ! git diff --quiet "refs/tags/${LITE_REUSE_TAG}" HEAD -- "${LITE_INPUTS[@]}" src/zteplus/build-flags.sh; then
               echo "::notice::Lite build inputs changed since ${LITE_REUSE_TAG}. Rebuilding zteplus-lite-arm5.xz."
             else
               rm -rf /tmp/reuse-lite
@@ -734,7 +735,8 @@ jobs:
           if [ "${LITE_REUSED}" != "true" ]; then
             (
               cd src/zteplus
-              CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=5 go build -trimpath \
+              source ./build-flags.sh && zteplus_build_flags lite
+              CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=5 go build "${zteplus_gcflags[@]}" -trimpath \
                 -ldflags="-s -w -X main.Version=${LITE_VERSION} -X main.BuildEpochUnix=${EPOCH}" \
                 -o ../../dist/zteplus-lite-arm5 ./cmd/zteplus-lite
             )
@@ -773,7 +775,7 @@ jobs:
             if [ -n "${HAS_SIGN_KEY}" ]; then
               go run /tmp/sign_elf.go dist/zteplus-lite-arm5
             fi
-            xz -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm5 > dist/zteplus-lite-arm5.xz
+            xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm5 > dist/zteplus-lite-arm5.xz
             xz -t dist/zteplus-lite-arm5.xz
             python3 - <<'PY'
           import os
@@ -807,7 +809,7 @@ jobs:
             fi
             if ! git rev-parse --verify --quiet "refs/tags/${LITE_REUSE_TAG}^{commit}" >/dev/null; then
               echo "::warning::LITE_REUSE_TAG '${LITE_REUSE_TAG}' not found; falling back to from-source Go build for zteplus-lite-arm64.xz."
-            elif ! git diff --quiet "refs/tags/${LITE_REUSE_TAG}" HEAD -- "${LITE_ARM64_INPUTS[@]}"; then
+            elif ! git diff --quiet "refs/tags/${LITE_REUSE_TAG}" HEAD -- "${LITE_ARM64_INPUTS[@]}" src/zteplus/build-flags.sh; then
               echo "::notice::Lite ARM64 build inputs changed since ${LITE_REUSE_TAG}. Rebuilding zteplus-lite-arm64.xz."
             else
               rm -rf /tmp/reuse-lite-arm64
@@ -873,7 +875,8 @@ jobs:
           if [ "${LITE_ARM64_REUSED}" != "true" ]; then
             (
               cd src/zteplus
-              CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+              source ./build-flags.sh && zteplus_build_flags lite
+              CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build "${zteplus_gcflags[@]}" -trimpath \
                 -ldflags="-s -w -X main.Version=${LITE_VERSION} -X main.BuildEpochUnix=${EPOCH}" \
                 -o ../../dist/zteplus-lite-arm64 ./cmd/zteplus-lite
             )
@@ -904,7 +907,7 @@ jobs:
             if [ -n "${HAS_SIGN_KEY}" ]; then
               go run /tmp/sign_elf.go dist/zteplus-lite-arm64
             fi
-            xz -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm64 > dist/zteplus-lite-arm64.xz
+            xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm64 > dist/zteplus-lite-arm64.xz
             xz -t dist/zteplus-lite-arm64.xz
             python3 - <<'PY'
           import os
@@ -1355,7 +1358,6 @@ jobs:
           cp THIRD_PARTY_NOTICES.md "${BUNDLE_DIR}/THIRD_PARTY_NOTICES.md"
           cp SOURCE-OFFER.md "${BUNDLE_DIR}/SOURCE-OFFER.md"
           cp src/zteplus/web/dist/licenses.txt "${BUNDLE_DIR}/web-licenses.txt"
-          cp src/zteplus/web/dist/geist-license.txt "${BUNDLE_DIR}/geist-license.txt"
           cp docs/licenses/dropbear-LICENSE.txt "${BUNDLE_DIR}/dropbear-LICENSE.txt"
           cp docs/licenses/LICENSE-musl-MIT.txt "${BUNDLE_DIR}/LICENSE-musl-MIT.txt"
           cp docs/licenses/mozilla-ca-MPL-2.0.txt "${BUNDLE_DIR}/mozilla-ca-MPL-2.0.txt"
@@ -1366,7 +1368,6 @@ jobs:
             THIRD_PARTY_NOTICES.md \
             SOURCE-OFFER.md \
             web-licenses.txt \
-            geist-license.txt \
             dropbear-LICENSE.txt \
             LICENSE-musl-MIT.txt \
             mozilla-ca-MPL-2.0.txt \

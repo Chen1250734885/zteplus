@@ -143,3 +143,19 @@ func TestMonitorPCDNPureUploadNoOscillation(t *testing.T) {
 		t.Fatalf("pure-upload PCDN alert fired %d times, want 1", alerts)
 	}
 }
+
+func TestConntrackFieldBoundaries(t *testing.T) {
+	const prefix = "ipv4 2 udp 17 30 src=192.0.2.1\u2003dst=8.8.8.8 sport="
+	lines := []string{
+		prefix + "1 dport=53 src=8.8.8.8 [UNREPLIED]",
+		prefix + "2 dport=53 [UNREPLIED] src=8.8.8.8",
+		prefix + "2 dport=53 src=8.8.8.8",
+		prefix + "3 dport=53 src=192.168.1.1",
+		"ipv6 10 udp 17 30 src=2001:0db8::1 dst=2606:4700:4700::1111 sport=1 dport=53 src=2606:4700:4700::1111",
+		"ipv6 10 udp 17 30 src=2001:db8::1 dst=2606:4700:4700::1111 sport=1 dport=53 src=2606:4700:4700::1111",
+	}
+	got := scanConntrackStats(strings.NewReader(strings.Join(lines, "\n")))
+	if got.total != 4 || got.perIP["192.0.2.1"] != 3 || got.wanPerIP["192.0.2.1"] != 1 || got.wanPerIP["2001:db8::1"] != 1 {
+		t.Fatalf("stats=%+v", got)
+	}
+}

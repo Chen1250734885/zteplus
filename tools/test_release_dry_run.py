@@ -159,7 +159,7 @@ class ReleaseDryRunTests(unittest.TestCase):
         self.assertIn("CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build", go_job)
         self.assertIn("-o /tmp/zteplus-lite-arm5 ./cmd/zteplus-lite", go_job)
         self.assertIn("-o /tmp/zteplus-lite-arm64 ./cmd/zteplus-lite", go_job)
-        self.assertIn("xz -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm64 > /tmp/zteplus-lite-arm64.xz", go_job)
+        self.assertIn("xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c /tmp/zteplus-lite-arm64 > /tmp/zteplus-lite-arm64.xz", go_job)
 
     def test_lite_arm64_reuse_fallback_and_signing_invariants(self):
         self.assertIn('LITE_REUSE_TAG: ""', RELEASE)
@@ -175,7 +175,7 @@ class ReleaseDryRunTests(unittest.TestCase):
             RELEASE,
         )
         self.assertIn(
-            "xz -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm64 > dist/zteplus-lite-arm64.xz",
+            "xz -T1 -9 --lzma2=dict=2MiB --check=crc32 -c dist/zteplus-lite-arm64 > dist/zteplus-lite-arm64.xz",
             RELEASE,
         )
         self.assertIn("sha256sum zteplus-lite-arm64.xz > zteplus-lite-arm64.xz.sha256", RELEASE)

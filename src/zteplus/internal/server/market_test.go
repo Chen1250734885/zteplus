@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,25 @@ import (
 	"zteplus/internal/rpkg"
 	"zteplus/internal/rpkghost"
 )
+
+func TestValidMarketKeyword(t *testing.T) {
+	original := regexp.MustCompile(`^[\pL\pN ._-]{0,64}$`)
+	cases := []string{
+		"", " ._-", "ZTEPlus 路由器_2.4-β", "é", "𐐀𠀀", "١۲३９𝟙", "Ⅷ½²",
+		"e\u0301", "\u0308", "a/b", "a:b", "a+b", "a,b", "!", "。", "–", "🔍",
+		"\t", "a\n", "\u00a0", "\u3000", "\x00", "\xff", "a\x80b", "\xe4\xb8",
+	}
+	for _, unit := range []string{"a", "中", "𐐀", "𝟙", "-"} {
+		for _, n := range []int{63, 64, 65} {
+			cases = append(cases, strings.Repeat(unit, n))
+		}
+	}
+	for _, s := range cases {
+		if got, want := validMarketKeyword(s), original.MatchString(s); got != want {
+			t.Errorf("validMarketKeyword(%q) = %t, want %t", s, got, want)
+		}
+	}
+}
 
 type marketTransport func(*http.Request) (*http.Response, error)
 

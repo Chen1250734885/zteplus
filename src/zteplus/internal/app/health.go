@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -129,7 +130,7 @@ func (a *App) inspectHealth() {
 	samples, failed, _ := a.dns.RecentOutcomes()
 	state := dnsState(needed, paused, running, samples, failed)
 	// Expiring failures alone are not evidence of recovery.
-	if state == "failed" || samples > failed {
+	if running && (state == "failed" || samples > failed) {
 		a.condition("dns_upstream_failed", "本地 DNS 上游解析持续失败，请检查 DNS 上游或外网连接", state == "failed")
 	}
 	for _, kind := range feedKinds {
@@ -147,6 +148,29 @@ func (a *App) inspectHealth() {
 	a.health.mu.Lock()
 	a.health.checked = time.Now().Unix()
 	a.health.mu.Unlock()
+}
+
+func (a *App) upstreamFailureActive() bool {
+	a.health.mu.Lock()
+	defer a.health.mu.Unlock()
+	return a.health.active["dns_upstream_failed"]
+}
+
+func (a *App) probeDNSRecovery(ctx context.Context) {
+	if !a.upstreamFailureActive() || a.safeMode.Load() || !a.localDNSNeeded(a.store.Get()) {
+		return
+	}
+	if samples, _, _ := a.dns.RecentOutcomes(); samples == 0 {
+		a.dns.ProbeRecovery(ctx)
+	}
+}
+
+func (a *App) effectiveDNSState(needed, paused, running bool, samples, failed int) string {
+	state := dnsState(needed, paused, running, samples, failed)
+	if samples == failed && (state == "unknown" || state == "errors") && a.upstreamFailureActive() {
+		return "failed"
+	}
+	return state
 }
 
 func dnsState(needed, paused, running bool, samples, failed int) string {

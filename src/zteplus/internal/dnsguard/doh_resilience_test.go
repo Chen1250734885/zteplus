@@ -54,7 +54,11 @@ func (c *dohBlackholeConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func TestDoHHTTP2BlackholeRecoversViaPingAndTransportReset(t *testing.T) {
+func TestDoHHTTP2Blackhole(t *testing.T) {
+	t.Run("Ping", func(t *testing.T) { testBlackhole(t, false) })
+	t.Run("ThreeFailures", func(t *testing.T) { testBlackhole(t, true) })
+}
+func testBlackhole(t *testing.T, reset bool) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q, err := io.ReadAll(r.Body)
 		if err != nil || len(q) < 12 {
@@ -104,6 +108,9 @@ func TestDoHHTTP2BlackholeRecoversViaPingAndTransportReset(t *testing.T) {
 		}
 		tr.HTTP2.SendPingTimeout = 120 * time.Millisecond
 		tr.HTTP2.PingTimeout = 120 * time.Millisecond
+		if reset {
+			tr.HTTP2.SendPingTimeout = time.Hour
+		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			n := dials.Add(1)
@@ -137,6 +144,18 @@ func TestDoHHTTP2BlackholeRecoversViaPingAndTransportReset(t *testing.T) {
 	// Blackhole connection #1 (simulating overnight PPPoE WAN IP change).
 	firstDead.Store(true)
 
+	first := r.getHTTPClient()
+	if reset {
+		for i := 1; i <= 3; i++ {
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			_, err := r.attempt(ctx, r.upstreams[0], query, "udp")
+			cancel()
+			if err == nil || dials.Load() != 1 || (r.getHTTPClient() != first) != (i == 3) {
+				t.Fatalf("failure %d: err=%v dials=%d reset=%t", i, err, dials.Load(), r.getHTTPClient() != first)
+			}
+		}
+		wrapDial(r.getHTTPClient())
+	}
 	recovered := false
 	for i := 0; i < 6; i++ {
 		qctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -147,6 +166,9 @@ func TestDoHHTTP2BlackholeRecoversViaPingAndTransportReset(t *testing.T) {
 			break
 		}
 		time.Sleep(60 * time.Millisecond)
+	}
+	if !reset && r.getHTTPClient() != first {
+		t.Fatal("PING did not recover independently")
 	}
 	if !recovered {
 		t.Fatalf("DoH HTTP/2 did not recover from blackholed TCP connection (dials=%d)", dials.Load())
@@ -187,5 +209,29 @@ func TestResetTransportReplacesHTTPClientWithoutAffectingCustomClient(t *testing
 	r2.resetTransport(true)
 	if r2.getHTTPClient() != custom {
 		t.Fatal("resetTransport overwrote injected custom HTTP client")
+	}
+}
+
+func TestDoHResponseErrorsKeepTransport(t *testing.T) {
+	for _, status := range []int{400, 503, 200} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status); _, _ = w.Write([]byte("bad")) }))
+		defer srv.Close()
+		r, err := newResolver(ResolverConfig{Upstreams: []ResolverUpstream{{Address: srv.URL}}}, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.roots = x509.NewCertPool()
+		r.roots.AddCert(srv.Certificate())
+		r.setup()
+		defer r.Close()
+		first := r.getHTTPClient()
+		for range 3 {
+			if _, err := r.attempt(t.Context(), r.upstreams[0], makeQuery("test.example", typeA, 1), "udp"); err == nil {
+				t.Fatal("expected response error")
+			}
+		}
+		if first != r.getHTTPClient() {
+			t.Fatalf("HTTP %d reset transport", status)
+		}
 	}
 }

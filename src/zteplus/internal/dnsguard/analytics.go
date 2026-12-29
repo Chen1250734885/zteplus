@@ -620,3 +620,39 @@ func (s *Server) LatencyTotals() (sumMs, count uint64) {
 	}
 	return s.analytics.latencyTotals()
 }
+
+// TelemetryAnalytics returns minute counters and the five most frequent failures.
+func (s *Server) TelemetryAnalytics() DNSAnalytics {
+	if s.policy != nil {
+		return s.policy.TelemetryAnalytics()
+	}
+	a := s.analytics
+	if a == nil {
+		return DNSAnalytics{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.rollDayLocked(now)
+	a.drainPendingLocked(now)
+	out := DNSAnalytics{QueriesTotal: a.queriesTotal, BlockedTotal: a.blockedTotal, FailedTotal: a.failedTotal}
+	if len(a.failingDom) > 0 {
+		top := make([]DomainCount, 0, 5)
+		for name, c := range a.failingDom {
+			i := len(top)
+			for i > 0 && (top[i-1].Count < c.count || top[i-1].Count == c.count && top[i-1].Domain > name) {
+				i--
+			}
+			if i >= 5 {
+				continue
+			}
+			if len(top) < 5 {
+				top = append(top, DomainCount{})
+			}
+			copy(top[i+1:], top[i:])
+			top[i] = DomainCount{Domain: name, Count: c.count}
+		}
+		out.TopFailing = top
+	}
+	return out
+}

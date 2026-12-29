@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"zteplus/internal/config"
+	"zteplus/internal/dnsguard"
 	"zteplus/internal/server"
 	"zteplus/internal/stewards"
 	"zteplus/internal/stockweb"
@@ -192,5 +195,157 @@ func TestAppDeviceTrafficPersistsAcrossRestart(t *testing.T) {
 	}
 	if rep.LastExportedAt == "" || rep.ExportOverdue {
 		t.Fatalf("reloaded export timestamp mismatch: %+v", rep)
+	}
+}
+
+type fakeAppAccessDevCmd struct {
+	mu  sync.Mutex
+	xml string
+}
+
+func (f *fakeAppAccessDevCmd) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	f.mu.Lock()
+	xml := f.xml
+	f.mu.Unlock()
+	if len(args) >= 4 && args[3] == "AccessDev" && xml != "" {
+		return []byte(xml), nil, nil
+	}
+	return nil, nil, nil
+}
+
+func startMockUDPDNS(t *testing.T, ip [4]byte) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 17 {
+				continue
+			}
+			// Find end of QNAME (0x00) + QTYPE(2) + QCLASS(2).
+			idx := 12
+			for idx < n && buf[idx] != 0 {
+				idx += int(buf[idx]) + 1
+			}
+			qEnd := idx + 5
+			if qEnd > n {
+				continue
+			}
+			resp := make([]byte, 0, qEnd+16)
+			resp = append(resp, buf[0], buf[1], 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00)
+			resp = append(resp, buf[12:qEnd]...)
+			resp = append(resp, 0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04)
+			resp = append(resp, ip[:]...)
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+func buildTestAQuery(id uint16, domain string) []byte {
+	q := binary.BigEndian.AppendUint16(nil, id)
+	q = append(q, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+	for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+		q = append(q, byte(len(label)))
+		q = append(q, label...)
+	}
+	return append(q, 0x00, 0x00, 0x01, 0x00, 0x01)
+}
+
+func TestAppDiscoveryCalibratesBeforeDNSObserveAndPreservesPluginRoute(t *testing.T) {
+	const (
+		mac      = "02:11:22:33:44:55"
+		clientIP = "192.168.5.42"
+	)
+	pluginIP := [4]byte{198, 18, 0, 42}
+	defaultIP := [4]byte{198, 18, 0, 1}
+	pluginAddr := startMockUDPDNS(t, pluginIP)
+	defaultAddr := startMockUDPDNS(t, defaultIP)
+
+	dir := t.TempDir()
+	arp := filepath.Join(dir, "arp")
+	if err := os.WriteFile(arp, []byte(
+		"IP address HW type Flags HW address Mask Device\n"+
+			clientIP+" 0x1 0x2 "+mac+" * br0\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newTestApp(t)
+	cmd := &fakeAppAccessDevCmd{
+		xml: `<Tbl name="AccessDev"><Row No="0"><DM name="MACAddress" val="` + mac + `"/><DM name="IPAddress" val="` + clientIP + `"/><DM name="Interface" val="eth1"/><DM name="Active" val="1"/></Row></Tbl>`,
+	}
+	a.devs = stewards.NewDeviceRegistry(arp, "", nil, time.Now)
+	a.devs.SetCommandRunner(cmd)
+	a.dns = dnsguard.New(dnsguard.Config{Upstream: defaultAddr})
+	if err := a.dns.AttachPluginDNS("dev-plugin", pluginAddr, dnsguard.PluginDNSScope{
+		Mode:    "devices",
+		Devices: []string{mac},
+	}); err != nil {
+		t.Fatalf("AttachPluginDNS: %v", err)
+	}
+
+	var (
+		meshMu     sync.Mutex
+		meshActive bool
+	)
+	a.mesh = stewards.NewMeshDataObserver(func(context.Context) stewards.MeshSnapshotResult {
+		meshMu.Lock()
+		active := meshActive
+		meshMu.Unlock()
+		return stewards.MeshSnapshotResult{
+			MeshDisabled: true,
+			ClientLinks: map[string]stewards.DeviceLinkMeta{
+				mac: {Active: active, ConnectionType: "wired"},
+			},
+		}
+	}, time.Now)
+
+	queryAnswerIP := func() [4]byte {
+		resp := a.dns.Process(buildTestAQuery(0x1234, "plugin-check.example"), clientIP, "udp")
+		if len(resp) < 4 {
+			t.Fatalf("short DNS response: %d bytes", len(resp))
+		}
+		return [4]byte{resp[len(resp)-4], resp[len(resp)-3], resp[len(resp)-2], resp[len(resp)-1]}
+	}
+
+	// 1. Fresh AccessDev Active=1 + stale cached LaninfoDev Active=0 must keep
+	//    the client online and routed to its per-device DNS plugin across rounds.
+	for round := 0; round < 3; round++ {
+		devs, started := a.discoverDevices()
+		a.applyDeviceTraffic(devs, true, started)
+		if got := queryAnswerIP(); got != pluginIP {
+			t.Fatalf("round %d routed to %v, want plugin %v", round, got, pluginIP)
+		}
+	}
+
+	// 2. Without AccessDev, ARP-only suppression drops the plugin route while
+	//    LaninfoDev Active=0, and restores it on the SAME discovery round when
+	//    LaninfoDev flips back to Active=1 (no one-round lag).
+	cmd.mu.Lock()
+	cmd.xml = ""
+	cmd.mu.Unlock()
+	devs, started := a.discoverDevices()
+	a.applyDeviceTraffic(devs, true, started)
+	if got := queryAnswerIP(); got != defaultIP {
+		t.Fatalf("suppressed ARP-only client routed to %v, want default %v", got, defaultIP)
+	}
+
+	meshMu.Lock()
+	meshActive = true
+	meshMu.Unlock()
+	_ = a.mesh.ForceClientLinks()
+	devs, started = a.discoverDevices()
+	a.applyDeviceTraffic(devs, true, started)
+	if got := queryAnswerIP(); got != pluginIP {
+		t.Fatalf("recovered ARP-only client lagged behind calibration: got %v, want plugin %v", got, pluginIP)
 	}
 }

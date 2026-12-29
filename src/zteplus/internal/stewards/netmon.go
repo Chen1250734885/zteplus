@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"zteplus/internal/model"
 	"zteplus/internal/util"
@@ -1043,15 +1044,43 @@ func canonicalConntrackIP(raw string) string {
 	return s
 }
 
+func nextASCIIField(b []byte) (field, rest []byte) {
+	for len(b) > 0 && (b[0] == ' ' || b[0]-'\t' <= '\r'-'\t') {
+		b = b[1:]
+	}
+	for i, c := range b {
+		if c == ' ' || c-'\t' <= '\r'-'\t' {
+			return b[:i:i], b[i+1:]
+		}
+		if c >= 0x80 {
+			b = bytes.TrimLeftFunc(b, unicode.IsSpace)
+			if j := bytes.IndexFunc(b, unicode.IsSpace); j >= 0 {
+				return b[:j:j], b[j:]
+			}
+			return b[:len(b):len(b)], nil
+		}
+	}
+	return b[:len(b):len(b)], nil
+}
+
 func scanConntrackStats(r io.Reader) conntrackStats {
 	ct, _ := scanConntrackStatsWithScratch(r, make(map[ctTuple4Key]bool, 256), nil)
 	return ct
 }
 
 func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen6 map[ctTuple6Key]bool) (conntrackStats, map[ctTuple6Key]bool) {
-	// Scanner reuses its buffer. Only allocate a stable key once per unique source.
-	sources := make(map[string]*int, 32)
-	wanSources := make(map[string]*int, 32)
+	type counts struct{ n, wan int }
+	sources := make(map[netip.Addr]counts, 32)
+	var bad map[string]int
+	add := func(addr netip.Addr, wan bool, n int) {
+		addr = addr.Unmap()
+		c := sources[addr]
+		c.n += n
+		if wan {
+			c.wan++
+		}
+		sources[addr] = c
+	}
 	if seen4 == nil {
 		seen4 = make(map[ctTuple4Key]bool, 256)
 	}
@@ -1074,7 +1103,7 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 		doneOrigTuple := false
 		unreplied := false
 
-		for f := range bytes.FieldsSeq(line) {
+		for f, rest := nextASCIIField(line); len(f) > 0; f, rest = nextASCIIField(rest) {
 			if !inOrigTuple && !doneOrigTuple {
 				if v, ok := bytes.CutPrefix(f, []byte("src=")); ok {
 					srcRaw = v
@@ -1094,6 +1123,9 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 			if inOrigTuple {
 				if v, ok := bytes.CutPrefix(f, []byte("src=")); ok {
 					replySrcRaw = v
+					if unreplied || !bytes.Contains(line, []byte("[UNREPLIED]")) {
+						break
+					}
 					inOrigTuple = false
 					doneOrigTuple = true
 					continue
@@ -1164,28 +1196,6 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 		// for port 53) where the reply tuple source is a private/local address.
 		isWAN := srcOK && !unreplied && dstOK && isWANConntrackDst(dstAddr) && (!replySrcOK || isWANConntrackDst(replySrcAddr))
 
-		addWAN := func(keyStr string) {
-			w := wanSources[keyStr]
-			if w == nil {
-				w = new(int)
-				wanSources[keyStr] = w
-			}
-			*w++
-		}
-
-		srcKey := ""
-		resolveSrcKey := func() string {
-			if srcKey != "" {
-				return srcKey
-			}
-			if srcOK && !srcAddr.Is4() {
-				srcKey = srcAddr.Unmap().String()
-			} else {
-				srcKey = string(srcRaw)
-			}
-			return srcKey
-		}
-
 		if srcOK {
 			sp, dp := sport, dport
 			if hasICMP && sport == 0 && dport == 0 {
@@ -1206,7 +1216,7 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 				if prevWAN, dup := seen4[key]; dup {
 					if isWAN && !prevWAN {
 						seen4[key] = true
-						addWAN(resolveSrcKey())
+						add(srcAddr, true, 0)
 					}
 					continue
 				}
@@ -1228,7 +1238,7 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 				if prevWAN, dup := seen6[key]; dup {
 					if isWAN && !prevWAN {
 						seen6[key] = true
-						addWAN(resolveSrcKey())
+						add(srcAddr, true, 0)
 					}
 					continue
 				}
@@ -1237,28 +1247,29 @@ func scanConntrackStatsWithScratch(r io.Reader, seen4 map[ctTuple4Key]bool, seen
 		}
 
 		count++
-		k := resolveSrcKey()
-		counter := sources[k]
-		if counter == nil {
-			counter = new(int)
-			sources[k] = counter
-		}
-		*counter++
-
-		if isWAN {
-			addWAN(k)
+		if srcOK {
+			add(srcAddr, isWAN, 1)
+		} else {
+			if bad == nil {
+				bad = make(map[string]int)
+			}
+			bad[string(srcRaw)]++
 		}
 	}
 	if sc.Err() != nil {
 		return conntrackStats{}, seen6
 	}
-	perIP := make(map[string]int, len(sources))
-	for ip, counter := range sources {
-		perIP[ip] = *counter
+	perIP := make(map[string]int, len(sources)+len(bad))
+	wanPerIP := make(map[string]int, len(sources))
+	for addr, c := range sources {
+		k := addr.String()
+		perIP[k] = c.n
+		if c.wan > 0 {
+			wanPerIP[k] = c.wan
+		}
 	}
-	wanPerIP := make(map[string]int, len(wanSources))
-	for ip, counter := range wanSources {
-		wanPerIP[ip] = *counter
+	for ip, n := range bad {
+		perIP[ip] += n
 	}
 	return conntrackStats{total: count, perIP: perIP, wanPerIP: wanPerIP}, seen6
 }
