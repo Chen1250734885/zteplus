@@ -218,3 +218,44 @@ func TestDeviceRegistryAccessDevActiveOverridesStaleLaninfo(t *testing.T) {
 		}
 	}
 }
+
+func TestWANPortRemapChangesARPFiltering(t *testing.T) {
+	arp := "IP address HW type Flags HW address Mask Device\n" +
+		"192.168.5.10 0x1 0x2 AA:BB:CC:DD:EE:01 * br0\n" +
+		"192.168.5.11 0x1 0x2 AA:BB:CC:DD:EE:02 * eth0\n" +
+		"192.168.5.12 0x1 0x2 AA:BB:CC:DD:EE:03 * eth4\n"
+
+	// Default mapping: eth0 is WAN, so its ARP entries are uplink noise.
+	legacy := ParseARPForBridgeWAN([]byte(arp), "", "")
+	if len(legacy) != 2 {
+		t.Fatalf("legacy ARP filter = %+v", legacy)
+	}
+	for _, d := range legacy {
+		if d.Interface == "eth0" {
+			t.Fatalf("legacy filter leaked eth0 uplink entry: %+v", d)
+		}
+	}
+
+	// Remapped to eth4: eth0 becomes a LAN port (keep devices), eth4 is WAN.
+	remapped := ParseARPForBridgeWAN([]byte(arp), "", "eth4")
+	if len(remapped) != 2 {
+		t.Fatalf("remapped ARP filter = %+v", remapped)
+	}
+	got := map[string]bool{}
+	for _, d := range remapped {
+		got[d.Interface] = true
+	}
+	if !got["eth0"] || !got["br0"] || got["eth4"] {
+		t.Fatalf("remapped filter interfaces = %v", got)
+	}
+
+	r := NewDeviceRegistry("", "", nil, nil)
+	r.SetWANPort("eth4")
+	if r.wanPort != "eth4" {
+		t.Fatalf("SetWANPort did not persist: %q", r.wanPort)
+	}
+	r.SetWANPort("")
+	if r.wanPort != "" {
+		t.Fatalf("SetWANPort cannot be cleared: %q", r.wanPort)
+	}
+}

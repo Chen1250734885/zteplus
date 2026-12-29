@@ -30,6 +30,7 @@ type DeviceRegistry struct {
 	arpPath    string
 	leasesPath string
 	lanBridge  string
+	wanPort    string
 	lanPrefix  netip.Prefix
 	cmd        CommandRunner
 	now        func() time.Time
@@ -74,6 +75,15 @@ func (r *DeviceRegistry) SetLANBridge(iface string) {
 	r.mu.Unlock()
 }
 
+// SetWANPort overrides which physical port counts as WAN for ARP filtering.
+// Keep it in sync with SwitchStats.SetWANPort so a remapped WAN port does not
+// leak uplink ARP entries while the former WAN port keeps its LAN devices.
+func (r *DeviceRegistry) SetWANPort(name string) {
+	r.mu.Lock()
+	r.wanPort = strings.TrimSpace(name)
+	r.mu.Unlock()
+}
+
 // SetLANCIDR restricts /tmp/dhcp.leases discovery to the configured LAN subnet
 // when paired with a non-br0 bridge, preventing sibling VLAN bridges (such as
 // guest or IoT bridges sharing dnsmasq) from leaking into the main LAN.
@@ -112,13 +122,14 @@ func (r *DeviceRegistry) Refresh() []model.Device {
 	arpPath := r.arpPath
 	leasesPath := r.leasesPath
 	lanBridge := r.lanBridge
+	wanPort := r.wanPort
 	lanPrefix := r.lanPrefix
 	r.mu.Unlock()
 
 	arp := map[string]model.Device{}
 	if arpPath != "" {
 		if b, err := os.ReadFile(arpPath); err == nil {
-			for _, d := range ParseARPForBridge(b, lanBridge) {
+			for _, d := range ParseARPForBridgeWAN(b, lanBridge, wanPort) {
 				arp[d.MAC] = d
 			}
 		}
@@ -829,11 +840,14 @@ func (r *DeviceRegistry) Summary() model.DeviceSummary {
 	return sum
 }
 
-func isWANARPInterface(iface string) bool {
+// isWANARPInterface reports whether iface is a WAN/uplink interface whose ARP
+// entries must not be treated as LAN devices. wanPort overrides the default
+// eth0 WAN port when the switch layout maps WAN elsewhere (e.g. eth4).
+func isWANARPInterface(iface, wanPort string) bool {
 	if iface == "" {
 		return false
 	}
-	if iface == "eth0" || iface == "lo" || iface == "sw" || iface == "idm" {
+	if iface == wanPort || iface == "lo" || iface == "sw" || iface == "idm" {
 		return true
 	}
 	for _, prefix := range []string{"nbif", "ppp", "nas", "wwan", "rmnet", "pon", "oam"} {
@@ -854,7 +868,17 @@ func ParseARP(b []byte) []model.Device {
 // bridge (e.g. "br-lan"), only entries on that bridge are accepted; otherwise
 // legacy ZTE br0/wlan* filtering applies.
 func ParseARPForBridge(b []byte, lanBridge string) []model.Device {
+	return ParseARPForBridgeWAN(b, lanBridge, "")
+}
+
+// ParseARPForBridgeWAN is ParseARPForBridge with an explicit WAN physical port
+// override. An empty wanPort keeps the legacy eth0 filtering.
+func ParseARPForBridgeWAN(b []byte, lanBridge, wanPort string) []model.Device {
 	lanBridge = strings.TrimSpace(lanBridge)
+	wanPort = strings.TrimSpace(wanPort)
+	if wanPort == "" {
+		wanPort = "eth0"
+	}
 	strictBridge := lanBridge != "" && lanBridge != "br0"
 	var out []model.Device
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
@@ -878,7 +902,7 @@ func ParseARPForBridge(b []byte, lanBridge string) []model.Device {
 			if f[5] != lanBridge {
 				continue
 			}
-		} else if isWANARPInterface(f[5]) {
+		} else if isWANARPInterface(f[5], wanPort) {
 			continue
 		}
 		mac, err := util.NormalizeMAC(f[3])
