@@ -1,5 +1,6 @@
 const repo = 'MiohalationM/zteplus'
 const mirror = 'https://dl.zteplus.org'
+const cnbReleases = 'https://cnb.cool/zteplus/zteplus/-/releases'
 const releases = 'https://github.com/' + repo + '/releases'
 
 export async function updateDownloads(doc: Document, request = fetch) {
@@ -19,12 +20,17 @@ export async function updateDownloads(doc: Document, request = fetch) {
   const { tag, names } = await load(mirror + '/latest.json').catch(() =>
     load('https://api.github.com/repos/' + repo + '/releases/latest'),
   )
-  for (const link of doc.querySelectorAll<HTMLAnchorElement>('[data-asset],[data-github-asset]')) {
-    const name = link.dataset.asset || link.dataset.githubAsset!
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>('[data-asset],[data-cnb-asset],[data-github-asset]')) {
+    const name = link.dataset.asset || link.dataset.cnbAsset || link.dataset.githubAsset!
     if (names.has(name)) {
-      link.href = (link.dataset.asset ? mirror : releases + '/download') + '/' + tag + '/' + name
+      const base = link.dataset.asset
+        ? mirror
+        : link.dataset.cnbAsset
+          ? cnbReleases + '/download'
+          : releases + '/download'
+      link.href = base + '/' + tag + '/' + name
     } else {
-      link.href = releases
+      link.href = link.dataset.cnbAsset ? cnbReleases : releases
       link.title = name + ' · ' + tag + ' 暂未包含'
       link.textContent = '前往 Releases 查看（' + tag + ' 暂未包含）'
       link.classList.remove('primary')

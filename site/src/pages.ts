@@ -1,5 +1,5 @@
 import { router } from './router.ts'
-import { cta, devices, github, githubIcon, icon, latestRelease, qqGroupNumber, qqIcon, shot, textLink } from './shared.ts'
+import { cnbReleases, cta, devices, github, githubIcon, icon, latestRelease, qqGroupNumber, qqIcon, shot, textLink } from './shared.ts'
 
 const features = [
   [
@@ -436,21 +436,22 @@ const platforms: [string, string, string, string, [string, string][]][] = [
 export function downloadPage() {
   const releases = github + '/releases'
   const dlBase = `https://dl.zteplus.org/${latestRelease}/`
+  const cnbBase = `${cnbReleases}/download/${latestRelease}/`
   const ghBase = `${releases}/download/${latestRelease}/`
   return `<div class="wrap subpage download"><div class="intro"><div class="eyebrow">${icon('download')}下载中心</div>
-    <h1>获取 ZTEPlus 工具箱</h1><p>用手机或电脑冷备原厂配置、开启永久 SSH，或直接安装整套控制台。默认走官方 Cloudflare 边缘加速分流，免直连 GitHub。</p></div>
-    <div class="row release-status"><span id="version" role="status">${latestRelease} · 官方加速分流（dl.zteplus.org）</span>${textLink(releases, 'GitHub 源站与历史版本')}</div>
+    <h1>获取 ZTEPlus 工具箱</h1><p>用手机或电脑冷备原厂配置、开启永久 SSH，或直接安装整套控制台。默认走官方 Cloudflare 边缘加速分流，免直连 GitHub；若个别网络偏慢，可展开卡片切换 CNB 国内备用源。</p></div>
+    <div class="row release-status"><span id="version" role="status">${latestRelease} · 官方加速分流（dl.zteplus.org）</span><span class="release-links">${textLink(cnbReleases, 'CNB 国内镜像')}${textLink(releases, 'GitHub 源站与历史版本')}</span></div>
     <div class="platforms">${platforms
       .map(
         ([glyph, os, info, hint, assets]) => `<section data-os="${os.toLowerCase()}"><div class="platform-top"><div class="glyph">${icon(glyph)}</div><span class="os-badge" hidden>推荐 · 当前系统</span></div>
       <h2>${os}</h2><small>${info}</small>
       <div class="asset-list">${assets.map(([label, file]) => `<a class="btn primary" data-asset="ZTEPlus-Tool-${file}" title="ZTEPlus-Tool-${file}" href="${dlBase}ZTEPlus-Tool-${file}">${icon('download')}${label}</a>`).join('')}</div>
       <p class="os-hint">${hint}</p>
-      <details><summary>查看文件名与 GitHub 源站</summary>${assets.map(([, file]) => `<code>ZTEPlus-Tool-${file}</code> <a href="${ghBase}ZTEPlus-Tool-${file}" data-github-asset="ZTEPlus-Tool-${file}">GitHub 源站</a>`).join('<br>')}</details></section>`,
+      <details><summary>查看文件名与备用源</summary>${assets.map(([, file]) => `<code>ZTEPlus-Tool-${file}</code> <a href="${cnbBase}ZTEPlus-Tool-${file}" data-cnb-asset="ZTEPlus-Tool-${file}">CNB 国内备用</a> · <a href="${ghBase}ZTEPlus-Tool-${file}" data-github-asset="ZTEPlus-Tool-${file}">GitHub 源站</a>`).join('<br>')}</details></section>`,
       )
       .join('')}</div>
     <aside class="notice">${icon('star')}<div><strong>开源免费，无广告无收费。</strong>装好用顺手的话，欢迎去 <a href="${github}" target="_blank" rel="noopener noreferrer">GitHub 点个 Star</a>、加入 <button type="button" class="inline-link" data-open="qq-group">QQ 交流群（${qqGroupNumber}）</button> 交流反馈，或 <button type="button" class="inline-link" data-open="sponsor">自愿赞赏支持持续维护</button>。</div></aside>
-    <details class="verify"><summary>${icon('shield-check')}如何校验下载文件？</summary><p>打开同一版本的 <a href="${dlBase}SHA256SUMS.txt" data-asset="SHA256SUMS.txt">SHA256SUMS.txt</a>（或直接核对 <a href="${ghBase}SHA256SUMS.txt" data-github-asset="SHA256SUMS.txt">GitHub 源站校验文件</a>），按文件名找到对应的 SHA256 值。用下方命令计算本地文件摘要，将「文件名」替换为下载文件的实际名称。Android 可使用本地文件校验工具。逐位核对，一致后再打开。</p>
+    <details class="verify"><summary>${icon('shield-check')}如何校验下载文件？</summary><p>打开同一版本的 <a href="${dlBase}SHA256SUMS.txt" data-asset="SHA256SUMS.txt">SHA256SUMS.txt</a>（或核对 <a href="${cnbBase}SHA256SUMS.txt" data-cnb-asset="SHA256SUMS.txt">CNB 国内备用</a> / <a href="${ghBase}SHA256SUMS.txt" data-github-asset="SHA256SUMS.txt">GitHub 源站校验文件</a>），按文件名找到对应的 SHA256 值。用下方命令计算本地文件摘要，将「文件名」替换为下载文件的实际名称。Android 可使用本地文件校验工具。逐位核对，一致后再打开。</p>
     <dl><dt>Windows PowerShell</dt><dd><code>Get-FileHash -Algorithm SHA256 "文件名"</code></dd><dt>macOS</dt><dd><code>shasum -a 256 "文件名"</code></dd><dt>Linux</dt><dd><code>sha256sum "文件名"</code></dd></dl></details>
     <section class="quick"><h2>首次安装 · 约 3–5 分钟</h2>${steps()}
     <aside class="notice">${icon('hard-drive')}<div><strong>请单独保存备份。</strong> 手机端（Android / iOS）冷备后点「导出」另存，桌面端备份与 SSH 私钥位于用户目录的 <code>Documents/ZTEPlus</code>，请勿公开。开源项目按现状提供，操作前请记好宽带与 Wi-Fi 信息并自担使用风险。</div></aside>

@@ -1073,6 +1073,13 @@ footer {
 .release-status {
   font-size: 14px;
   color: var(--muted);
+  flex-wrap: wrap;
+}
+.release-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
 }
 .platforms {
   grid-template-columns: repeat(3, minmax(0, 1fr));

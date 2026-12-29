@@ -2,7 +2,7 @@ import { updateDownloads } from './downloads.ts'
 import { strict as assert } from 'node:assert'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
-import { github, latestRelease, origin, read, type SearchItem } from './shared.ts'
+import { cnbReleases, github, latestRelease, origin, read, type SearchItem } from './shared.ts'
 
 assert.equal(read('dist/CNAME'), 'zteplus.org')
 for (const f of ['.nojekyll', 'index.html', '404.html']) assert.ok(existsSync('dist/' + f), f)
@@ -36,6 +36,10 @@ for (const file of readdirSync('dist', { recursive: true, encoding: 'utf8' }).fi
     assert.ok(assetSet.has('ZTEPlus-Tool-ios-arm64.ipa'), 'Missing iOS IPA download asset')
     for (const link of downloads)
       assert.equal(link.href, `https://dl.zteplus.org/${latestRelease}/` + link.dataset.asset)
+    const cnbFallbacks = [...doc.querySelectorAll<HTMLAnchorElement>('a[data-cnb-asset]')]
+    assert.equal(new Set(cnbFallbacks.map((link) => link.dataset.cnbAsset)).size, 8)
+    for (const link of cnbFallbacks)
+      assert.equal(link.href, `${cnbReleases}/download/${latestRelease}/` + link.dataset.cnbAsset)
     const ghFallbacks = [...doc.querySelectorAll<HTMLAnchorElement>('a[data-github-asset]')]
     assert.equal(new Set(ghFallbacks.map((link) => link.dataset.githubAsset)).size, 8)
     for (const link of ghFallbacks)
@@ -61,13 +65,17 @@ for (const file of readdirSync('dist', { recursive: true, encoding: 'utf8' }).fi
       const expected = first === full ? full : older
       assert.equal(badge.hidden, first !== full)
       assert.equal(ios.classList.contains('is-recommended'), first === full)
-      for (const a of copy.querySelectorAll<HTMLAnchorElement>('[data-asset],[data-github-asset]')) {
-        const name = a.dataset.asset || a.dataset.githubAsset!
+      for (const a of copy.querySelectorAll<HTMLAnchorElement>('[data-asset],[data-cnb-asset],[data-github-asset]')) {
+        const name = a.dataset.asset || a.dataset.cnbAsset || a.dataset.githubAsset!
         if (expected.assets.some(asset => asset.name === name)) {
-          const base = a.dataset.asset ? 'https://dl.zteplus.org' : github + '/releases/download'
+          const base = a.dataset.asset
+            ? 'https://dl.zteplus.org'
+            : a.dataset.cnbAsset
+              ? cnbReleases + '/download'
+              : github + '/releases/download'
           assert.equal(a.href, base + '/' + expected.tag_name + '/' + name)
         } else {
-          assert.equal(a.href, github + '/releases')
+          assert.equal(a.href, a.dataset.cnbAsset ? cnbReleases : github + '/releases')
           assert.match(a.textContent!, /Releases.*v2\.3\.3 暂未包含/)
         }
       }
