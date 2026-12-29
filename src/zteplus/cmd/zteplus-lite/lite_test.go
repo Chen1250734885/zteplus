@@ -4536,6 +4536,56 @@ func TestBlockedTimestampRFC3339AndPOSIXTZParsing(t *testing.T) {
 	}
 }
 
+func TestLiteUIPasswordGuidanceAndConfirmGuards(t *testing.T) {
+	htmlStr := string(uiHTML)
+	jsStr := string(appJS)
+
+	for _, want := range []string{
+		`<input type="hidden" name="username" value="zteplus-lite-admin" autocomplete="username">`,
+		`<label for="ap">ZTEPlus 面板密码</label>`,
+		`id="at"`,
+		`<div id="acw" class="hd">`,
+		`id="ac"`,
+		`autocomplete="new-password"`,
+		`placeholder="再次输入 ZTEPlus 面板密码"`,
+		`忘记面板密码？请打开 ZTEPlus 工具箱连接路由器，勾选「重置为默认配置」修复重装（将清空过滤与 DNS 设置）。`,
+		`当前面板密码`,
+		`新面板密码（至少 8 位）`,
+		`确认新面板密码`,
+		`id="np2"`,
+	} {
+		if !strings.Contains(htmlStr, want) {
+			t.Errorf("ui.html missing expected password guidance fragment %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		"首次使用，请创建至少 8 位 ZTEPlus 面板密码（独立于路由器原厂密码与 Wi-Fi 密码，不会修改原厂设置）。",
+		"请输入 ZTEPlus 面板密码（不是路由器原厂密码或 Wi-Fi 密码）。",
+		"current-password",
+		"new-password",
+		"两次输入的面板密码不一致，请核对",
+		"invalid password",
+		"密码错误，请确认输入的是 ZTEPlus 面板密码（非路由器原厂密码或 Wi-Fi 密码）。",
+		"current password incorrect",
+		"当前面板密码错误",
+		`"np2"`,
+		`V("np2")`,
+		`c.required=!S.ps`,
+		`H("acw",S.ps)`,
+		`H("ah",!S.ps)`,
+		`$("at").onclick`,
+	} {
+		if !strings.Contains(jsStr, want) {
+			t.Errorf("app.js missing expected password guidance fragment %q", want)
+		}
+	}
+
+	if total := len(uiHTML) + len(appJS) + len(appCSS); total > 32*1024 {
+		t.Fatalf("total embedded Lite UI assets exceed 32 KiB: %d", total)
+	}
+}
+
 func LoadConfig(path string) (Config, error)      { return readConfig(path, false) }
 func parseAdblockLine(line string) (string, bool) { return parseDomainLine(line, "") }
 func crc32IEEE(data []byte) uint32                { return ^crc32Update(0xffffffff, data) }

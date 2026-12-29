@@ -311,7 +311,7 @@ function BackupDialog({ restore, close }: Close & { restore: boolean }) {
   return (
     <Modal title={restore ? '恢复配置' : '导出备份'} close={close} busy={action.busy || ready}>
       {ready ? (
-        <p>配置已写入，服务正在重启。检测到服务恢复后页面会自动刷新，请使用本机原密码登录。</p>
+        <p>配置已写入，服务正在重启。检测到服务恢复后页面会自动刷新，请使用本机原有的 ZTEPlus 面板密码登录（配置备份不会修改登录密码）。</p>
       ) : (
         <form
           onSubmit={(e) => {
@@ -401,7 +401,7 @@ function BackupDialog({ restore, close }: Close & { restore: boolean }) {
           )}
           {!restore && (
             <small>
-              留空将导出明文备份，恢复时无需口令；若需分享或存网盘，可设置任意长度口令生成加密备份。备份不含登录密码与访问令牌。
+              留空将导出明文备份，恢复时无需口令；若需分享或存网盘，可设置任意长度口令生成加密备份。备份不含 ZTEPlus 面板密码、原厂后台密码与访问令牌。
             </small>
           )}
           {preview && (
@@ -686,7 +686,7 @@ export function BackupCard() {
     >
       <div class="backup-row">
         <small class="shrink">
-          包含 DNS 优选与内网域名、去广告规则与开关、设备策略、IPv6 规则、SideStore 及网络唤醒；登录密码与访问令牌不包含在内。
+          包含 DNS 优选与内网域名、去广告规则与开关、设备策略、IPv6 规则、SideStore 及网络唤醒；ZTEPlus 面板密码、原厂后台密码与访问令牌不包含在内。
         </small>
         <div class="actions">
           <Button
@@ -821,7 +821,7 @@ export function BackupCard() {
             </Button>
           </div>
           <small class="muted">
-            仅保存在已绑定 USB 卷的 <code>.zteplus/backups/</code> 目录（与面板导出一致，不含登录密码与访问令牌），自动保留最新 10 份。
+            仅保存在已绑定 USB 卷的 <code>.zteplus/backups/</code> 目录（与面板导出一致，不含 ZTEPlus 面板密码、原厂后台密码与访问令牌），自动保留最新 10 份。
           </small>
           <Failure error={usbAction.error} />
           {usbItems.length === 0 ? (

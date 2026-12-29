@@ -65,11 +65,15 @@
       </label>
 
       <label class="field">
-        <span class="req-label">原厂管理员密码</span>
+        <span class="field-label-row">
+          <span id="gate-pw-label" class="req-label">原厂管理员密码</span>
+          <span id="gate-pw-saved-pill" class="tag ok" hidden>本机已加密保存</span>
+        </span>
         <div class="input-row">
           <input id="gatePassword" type="password" autocomplete="current-password" placeholder="请输入路由器原厂后台密码" required>
           <button id="btn-toggle-gate-pw" type="button" class="ghost small" title="显示或隐藏密码">显示</button>
         </div>
+        <p class="muted field-hint">此处填写路由器原厂后台（:80）管理员密码；不是 Wi-Fi 密码，也不是 ZTEPlus 面板密码。</p>
       </label>
 
       <div class="gate-checks">
@@ -129,7 +133,7 @@
 
       <div class="gate-actions">
         <button id="btn-connect" type="submit" class="primary">连接路由器</button>
-        <button id="btn-forget-saved" type="button" class="ghost small" hidden>清除已存密码</button>
+        <button id="btn-forget-saved" type="button" class="ghost small" hidden>清除已存原厂密码</button>
       </div>
     </form>
     <div id="gate-env-stamp" class="env-stamp">{{TOOL_ENV_STAMP}}</div>
@@ -270,9 +274,9 @@
         <button id="btn-inspect" class="ghost small" type="button">重新检测</button>
         <button id="btn-status-vault" class="ghost small" type="button">配置备份 (<span id="status-vault-count">0</span>)</button>
         <a id="btn-open-console" class="btn-link primary small" href="#" target="_blank" rel="noreferrer" hidden>打开 ZTEPlus 控制台 ↗</a>
-        <button id="btn-quick-panel-pw" type="button" class="ghost small" hidden>重置面板密码</button>
+        <button id="btn-quick-panel-pw" type="button" class="ghost small" title="通过 SSH 重设或清空 :9099 ZTEPlus 面板密码，不影响路由器原厂密码" hidden>重置面板密码</button>
         <button id="btn-quick-stock-tuning" type="button" class="ghost small" hidden aria-hidden="true">AI 原厂修改应急撤销</button>
-        <button id="btn-forget-top" type="button" class="ghost small" hidden>清除已存密码</button>
+        <button id="btn-forget-top" type="button" class="ghost small" hidden>清除已存原厂密码</button>
       </div>
     </section>
 
@@ -580,6 +584,27 @@
           <a id="btn-install-success-star" class="btn-link ghost small" href="#" target="_blank" rel="noopener noreferrer" hidden>★ 开源免费 · 点个 Star 支持一下</a>
         </div>
       </div>
+      <div id="telnet-pw-card" class="telnet-pw-card" role="status" hidden>
+        <div class="telnet-pw-head">
+          <strong>临时 Telnet 一次性凭据</strong>
+          <button id="btn-telnet-pw-close" type="button" class="ghost tiny" aria-label="清除并关闭临时密码">关闭</button>
+        </div>
+        <div class="telnet-pw-rows">
+          <div class="telnet-pw-row">
+            <span class="telnet-pw-label">账号</span>
+            <code id="telnet-pw-user" class="telnet-pw-code">root</code>
+          </div>
+          <div class="telnet-pw-row">
+            <span class="telnet-pw-label">密码</span>
+            <code id="telnet-pw-value" class="telnet-pw-code"></code>
+          </div>
+        </div>
+        <div class="row tight telnet-pw-actions">
+          <button id="btn-telnet-pw-toggle" type="button" class="ghost tiny">显示明文</button>
+          <button id="btn-telnet-pw-copy" type="button" class="primary tiny">复制密码</button>
+        </div>
+        <p class="muted telnet-pw-warn">仅本次显示，切勿截图或分享；调试结束后请及时关闭 Telnet。</p>
+      </div>
       <ol id="timeline" class="timeline"></ol>
       <div class="log-head">
         <span>日志</span>
@@ -759,7 +784,7 @@
       </div>
       <div class="help-item">
         <strong>备份、密钥与凭据存放在哪里？更新或删除软件安全吗？</strong>
-        <p class="muted">桌面版将原厂备份和 SSH 私钥保存在独立数据目录。Android 卸载或清除应用数据会删除应用内的备份、密钥与待核对记录。请提前在备份库将原厂冷备导出到安全位置，勿公开分享备份或含私钥的迁移包。已保存的原厂密码加密保存在本机，可点「清除已存密码」。</p>
+        <p class="muted">桌面版将原厂备份和 SSH 私钥保存在独立数据目录。Android 卸载或清除应用数据会删除应用内的备份、密钥与待核对记录。请提前在备份库将原厂冷备导出到安全位置，勿公开分享备份或含私钥的迁移包。已保存的原厂密码加密保存在本机，可点「清除已存原厂密码」。</p>
       </div>
       <div class="help-item">
         <strong>恢复原厂后，本机私钥还有用吗？重新刷时会重新生成吗？</strong>

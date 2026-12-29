@@ -33,7 +33,7 @@ func (a *App) SetStockDeviceName(ctx context.Context, mac, name string) error {
 		return errors.New("当前平台不支持同步备注到中兴原厂")
 	}
 	if !a.stockWeb.CredMeta().Saved {
-		return errors.New("尚未验证并保存原厂后台密码，请先在「AI 与 MCP」中验证原厂后台密码")
+		return errors.New("尚未验证并保存原厂后台密码，请先在「AI 与 MCP」中验证原厂后台密码（可选择仅保存密码，无需开启 AI 接口）")
 	}
 	return a.stockWeb.SetDeviceName(ctx, mac, name)
 }

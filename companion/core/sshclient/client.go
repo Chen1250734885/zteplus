@@ -172,6 +172,14 @@ func WriteKeyFile(path string, pemBytes []byte) error {
 	return nil
 }
 
+func wrapPassphraseMissingError(err error) error {
+	var passErr *ssh.PassphraseMissingError
+	if errors.As(err, &passErr) {
+		return fmt.Errorf("sshclient: 暂不支持带密码保护（passphrase）的 SSH 私钥，请改用无口令私钥或留空由工具箱自动生成: %w", err)
+	}
+	return nil
+}
+
 // LoadKeyFile reads and parses an OpenSSH or PEM private key.
 func LoadKeyFile(path string) (ssh.Signer, error) {
 	data, err := os.ReadFile(path)
@@ -180,6 +188,9 @@ func LoadKeyFile(path string) (ssh.Signer, error) {
 	}
 	signer, err := ssh.ParsePrivateKey(data)
 	if err != nil {
+		if friendly := wrapPassphraseMissingError(err); friendly != nil {
+			return nil, friendly
+		}
 		return nil, fmt.Errorf("sshclient: cannot parse %s: %w", path, err)
 	}
 	return signer, nil
@@ -412,6 +423,9 @@ func authMethods(cfg *Config) ([]ssh.AuthMethod, error) {
 	if signer == nil && len(cfg.PrivateKeyPEM) > 0 {
 		s, err := ssh.ParsePrivateKey(cfg.PrivateKeyPEM)
 		if err != nil {
+			if friendly := wrapPassphraseMissingError(err); friendly != nil {
+				return nil, friendly
+			}
 			return nil, fmt.Errorf("sshclient: cannot parse the private key: %w", err)
 		}
 		signer = s
@@ -804,7 +818,14 @@ func (c *Client) Close() error {
 // ParsePrivateKeyPEM is a thin wrapper so callers (and gomobile bindings) can
 // validate a key without touching the filesystem.
 func ParsePrivateKeyPEM(pemBytes []byte) (ssh.Signer, error) {
-	return ssh.ParsePrivateKey(pemBytes)
+	signer, err := ssh.ParsePrivateKey(pemBytes)
+	if err != nil {
+		if friendly := wrapPassphraseMissingError(err); friendly != nil {
+			return nil, friendly
+		}
+		return nil, err
+	}
+	return signer, nil
 }
 
 // PublicKeyFromSigner returns the authorized_keys line for a signer.

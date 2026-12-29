@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -388,6 +391,66 @@ func TestWriteAndLoadKeyFile(t *testing.T) {
 	}
 	if _, err := LoadKeyFile(dir + "/missing"); err == nil {
 		t.Fatal("LoadKeyFile accepted a missing file")
+	}
+}
+
+func TestEncryptedPrivateKeyReturnsFriendlyChineseError(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "encrypted-test", []byte("secret-passphrase"))
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyWithPassphrase: %v", err)
+	}
+	encPEM := pem.EncodeToMemory(block)
+
+	keyPath := filepath.Join(t.TempDir(), "encrypted_ed25519")
+	if err := WriteKeyFile(keyPath, encPEM); err != nil {
+		t.Fatalf("WriteKeyFile: %v", err)
+	}
+
+	const wantMsg = "sshclient: 暂不支持带密码保护（passphrase）的 SSH 私钥，请改用无口令私钥或留空由工具箱自动生成"
+
+	checkPassphraseErr := func(name string, got error) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("%s: expected error for passphrase-protected key, got nil", name)
+		}
+		if !strings.Contains(got.Error(), wantMsg) {
+			t.Fatalf("%s: error = %q, want substring %q", name, got.Error(), wantMsg)
+		}
+		var passErr *ssh.PassphraseMissingError
+		if !errors.As(got, &passErr) {
+			t.Fatalf("%s: errors.As(*ssh.PassphraseMissingError) = false for %v", name, got)
+		}
+	}
+
+	_, err = LoadKeyFile(keyPath)
+	checkPassphraseErr("LoadKeyFile", err)
+
+	_, err = authMethods(&Config{PrivateKeyPEM: encPEM})
+	checkPassphraseErr("authMethods(PrivateKeyPEM)", err)
+
+	_, err = authMethods(&Config{PrivateKeyPath: keyPath})
+	checkPassphraseErr("authMethods(PrivateKeyPath)", err)
+
+	_, err = ParsePrivateKeyPEM(encPEM)
+	checkPassphraseErr("ParsePrivateKeyPEM", err)
+
+	_, err = Dial(context.Background(), Config{Host: "127.0.0.1", Port: 22, PrivateKeyPEM: encPEM})
+	checkPassphraseErr("Dial(PrivateKeyPEM)", err)
+
+	// Non-passphrase malformed key must still report a normal parse error, not passphrase-missing.
+	badPath := filepath.Join(t.TempDir(), "corrupt_key")
+	if err := WriteKeyFile(badPath, []byte("not-a-private-key")); err != nil {
+		t.Fatalf("WriteKeyFile(corrupt): %v", err)
+	}
+	if _, err := LoadKeyFile(badPath); err == nil || strings.Contains(err.Error(), "passphrase") {
+		t.Fatalf("LoadKeyFile(corrupt) = %v, want non-passphrase parse error", err)
+	}
+	if _, err := authMethods(&Config{PrivateKeyPEM: []byte("not-a-private-key")}); err == nil || strings.Contains(err.Error(), "passphrase") {
+		t.Fatalf("authMethods(corrupt) = %v, want non-passphrase parse error", err)
 	}
 }
 

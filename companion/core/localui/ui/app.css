@@ -485,6 +485,59 @@ body, header, h1, h2, h3, button, label > span, .hint, .badge, .timeline, .tag, 
 .install-done-card p { margin: 0; font-size: 12.5px; line-height: 1.5; }
 .install-done-actions { flex-wrap: wrap; }
 
+.telnet-pw-card {
+  margin: 10px 0 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: var(--warn-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.telnet-pw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.telnet-pw-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.telnet-pw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.telnet-pw-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  min-width: 30px;
+  flex-shrink: 0;
+}
+.telnet-pw-code {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: text;
+}
+.telnet-pw-actions { flex-wrap: wrap; }
+.telnet-pw-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 /* Calm reconnect verification banner with collapsible details */
 #reconnect {
   border: 1px solid var(--warn);
@@ -909,6 +962,20 @@ body, header, h1, h2, h3, button, label > span, .hint, .badge, .timeline, .tag, 
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > span { font-size: 12.5px; color: var(--text-dim); font-weight: 500; }
 .field.compact { margin-top: 10px; }
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.field-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
 
 .input-row {
   display: flex;

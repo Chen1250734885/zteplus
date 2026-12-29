@@ -44,7 +44,7 @@
 3. **二选一执行**：
    - **一键安装 ZTEPlus 全套（推荐）**：冷备 → 开启临时 Telnet（路由器重启约 1 分钟，请勿断电）→ 部署每用户新建 Ed25519 公钥 SSH（先验通 SSH 再关 Telnet）→ 关闭 4 项静默升级开关 → 安装并启动 `:9099` 控制台。
    - **仅开启 SSH（不装面板）**：只完成冷备、永久公钥 SSH 与关闭静默升级。
-4. **访问控制台**：浏览器打开 **`http://192.168.5.1:9099`** 设置控制台口令即可使用。
+4. **访问控制台**：浏览器打开 **`http://192.168.5.1:9099`**，首次访问请新建一个 **ZTEPlus 面板密码**（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码），设置完成后即可使用。
 
 > **AP / 桥接模式**下请使用主路由分配的管理地址。问天 BE7200 Max（SR7420）有[冷启动失联报告及排查说明](devices/SR7420.md#ap--桥接模式的冷启动风险)。只需远程管理时可选「仅开启 SSH（不装面板）」。
 >
@@ -90,7 +90,7 @@ REQUIRE_RPKG_INTEROP=1 python3 -m unittest discover -s tools -p 'test_rpkg_inter
 
 在控制台左侧「管理 → AI 与 MCP」开启局域网 MCP 并生成独立 Bearer 令牌后，可通过 `zteplus-tool ctl` 或支持 Streamable HTTP MCP 的 AI 客户端执行运维（路由器端提供 **33 个工具**：19 只读［含 `router_digest` 单次汇总］ + 6 标准写 + 6 默认锁定的 Level-3 原厂底层调优 + 2 默认锁定的原厂网页接口 `:80` 工具；`zteplus-tool mcp` 仅转接路由器已授权的操作；完整手册见 [`skills/zteplus-router/SKILL.md`](../skills/zteplus-router/SKILL.md)）：
 
-在「AI 与 MCP」验证原厂管理密码（`POST /api/v1/ai/stock-web/verify`）并开启原厂网页接口（`allow_stock_web`）后，AI 可通过 `stock_web_status` 查询设置。`stock_web_manage` 还需开启「允许 AI 修改配置」，默认只预览。原厂密码与 MCP 令牌独立保存，选择「清除已存密码」（`DELETE /api/v1/ai/stock-web/credential`）可删除密码并关闭接口。
+在「AI 与 MCP」验证保存原厂后台密码（`POST /api/v1/ai/stock-web/verify`）时，若仅需在控制台「设备列表」将设备备注同步回原厂后台，可选择 **「仅保存密码（不开 AI 接口）」**（只保存隔离的 `stock-web.cred` 凭据，不开放给 AI）；开启原厂网页接口（`allow_stock_web`）后，AI 可通过 `stock_web_status` 查询设置，`stock_web_manage` 还需开启「允许 AI 修改配置」，默认只预览。原厂后台密码与 AI 访问令牌独立保存，选择 **「清除原厂后台密码」**（`DELETE /api/v1/ai/stock-web/credential`）可删除已存凭据并同步关闭原厂网页接口。
 
 ```bash
 # 1) 保存路由器地址与 AI Bearer 令牌（或使用环境变量 ZTEPLUS_URL / ZTEPLUS_AI_TOKEN）
