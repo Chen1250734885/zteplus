@@ -26,6 +26,7 @@ import (
 	"zteplus/internal/core"
 	"zteplus/internal/model"
 	"zteplus/internal/platform"
+	"zteplus/internal/routertz"
 	"zteplus/internal/server"
 	"zteplus/internal/util"
 )
@@ -104,6 +105,9 @@ func run() error {
 			path, cfg.Listen, cfg.RuntimeDir)
 		return nil
 	}
+
+	// Daily traffic and DNS counters roll over at router-local midnight.
+	routertz.InitLocal()
 
 	// Escape stock pluginmgr's Cpus_allowed_list: 0 affinity trap before
 	// probing hardware or starting daemon goroutines. Online OTA updates replace
