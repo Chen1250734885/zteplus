@@ -4461,7 +4461,7 @@ func TestLiteTLSPoolsEvictIdleAndCapConcurrentDials(t *testing.T) {
 }
 
 // Test-only wrappers moved out of production files to keep the ARMv5 binary minimal.
-func TestBlockedTimestampRFC3339AndPOSIXTZParsing(t *testing.T) {
+func TestBlockedTimestampRFC3339(t *testing.T) {
 	ab := NewAdblock()
 	ab.RecordBlocked("ads.example.com", "A", "192.168.5.10", "adblock")
 	recent := ab.RecentBlocked()
@@ -4472,63 +4472,6 @@ func TestBlockedTimestampRFC3339AndPOSIXTZParsing(t *testing.T) {
 		t.Fatalf("BlockedEntry.Time %q is not valid RFC3339: %v", recent[0].Time, err)
 	}
 
-	cases := []struct {
-		raw     string
-		wantOff int
-		ok      bool
-	}{
-		{"CST-8", 8 * 3600, true},
-		{"CST-8:00\n", 8 * 3600, true},
-		{"GMT-8", 8 * 3600, true},
-		{"UTC-8", 8 * 3600, true},
-		{"<+08>-8", 8 * 3600, true},
-		{"IST-5:30", 5*3600 + 30*60, true},
-		{"EST5EDT,M3.2.0,M11.1.0", -5 * 3600, true},
-		{"EST+5", -5 * 3600, true},
-		{"UTC0", 0, true},
-		{"Asia/Shanghai", 8 * 3600, true},
-		{"Asia/Urumqi", 6 * 3600, true},
-		{"", 0, false},
-		{"garbage", 0, false},
-		{"CST-99", 0, false},
-		{"CST-8 junk", 0, false},
-		{"CST-8/bad", 0, false},
-	}
-	ref := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	for _, tc := range cases {
-		loc, ok := parsePOSIXTZ(tc.raw)
-		if ok != tc.ok {
-			t.Errorf("parsePOSIXTZ(%q) ok=%v, want %v", tc.raw, ok, tc.ok)
-			continue
-		}
-		if !ok {
-			continue
-		}
-		if _, off := ref.In(loc).Zone(); off != tc.wantOff {
-			t.Errorf("parsePOSIXTZ(%q) offset=%d, want %d", tc.raw, off, tc.wantOff)
-		}
-	}
-
-	dir := t.TempDir()
-	etcTZ := filepath.Join(dir, "TZ")
-	if err := os.WriteFile(etcTZ, []byte("CST-8\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	loc, ok := resolveRouterTimezone("", []string{filepath.Join(dir, "missing"), etcTZ})
-	if !ok {
-		t.Fatal("resolveRouterTimezone failed to read /etc/TZ fallback")
-	}
-	if _, off := ref.In(loc).Zone(); off != 8*3600 {
-		t.Fatalf("resolveRouterTimezone offset = %d, want +28800", off)
-	}
-	// Explicit TZ=UTC overrides /etc/TZ.
-	locUTC, ok := resolveRouterTimezone("UTC0", []string{etcTZ})
-	if !ok {
-		t.Fatal("resolveRouterTimezone(UTC0) failed")
-	}
-	if _, off := ref.In(locUTC).Zone(); off != 0 {
-		t.Fatalf("resolveRouterTimezone(UTC0) offset = %d, want 0", off)
-	}
 	// Ensure app.js timestamp formatter `ft` is not shadowed by `tf=d.traffic||{}`.
 	jsSrc := string(appJS)
 	if !strings.Contains(jsSrc, "const ft=") || !strings.Contains(jsSrc, "ft(x.time)") || strings.Contains(jsSrc, "tf(x.time)") {
