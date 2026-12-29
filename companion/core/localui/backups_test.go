@@ -1249,3 +1249,71 @@ func TestTier1ConfigOnlyUIAndAPIContract(t *testing.T) {
 		}
 	}
 }
+
+func TestSR7310SharedBaseSR7110ConnectAutoBackupAndListIsolation(t *testing.T) {
+	sr73Prof, ok := ztecfg.ProfileByID("sr7310")
+	if !ok {
+		t.Fatal("sr7310 profile missing")
+	}
+	sharedKP := sr73Prof.Keys[0]
+	sharedBlob := syntheticConfigBlob(t, sharedKP, `<DM name="ModelName" val="ZXSLC SR7110"/>`)
+
+	wd := t.TempDir()
+	srv := newTestServer(t)
+	srv.baseWorkDir = wd
+	srv.enableProfileStore(t.TempDir())
+	web := &sr7410ConnectFakeWeb{
+		wantPassword: "test-pw",
+		model:        "ZXSLC SR7310",
+		firmware:     "V1.0.0.4B8.8000",
+		configBlob:   sharedBlob,
+	}
+	srv.deps = offlineDeps()
+	srv.deps.NewWeb = func(workflow.Request) workflow.WebAPI { return web }
+
+	headers := map[string]string{"X-ZTEPlus-Token": srv.token, "Content-Type": "application/json"}
+	rec := do(t, srv.routes(), http.MethodPost, "/api/connect",
+		strings.NewReader(`{"host":"192.168.0.1","profile_id":"auto","web_password":"test-pw","auto_backup":true}`),
+		headers)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/connect = %d: %s", rec.Code, rec.Body.String())
+	}
+	if srv.config().ProfileID != "sr7310" {
+		t.Fatalf("connected active profile = %q, want sr7310", srv.config().ProfileID)
+	}
+	if web.downloads != 1 {
+		t.Fatalf("expected 1 auto-backup download, got %d", web.downloads)
+	}
+
+	items, err := ListBackups(wd)
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("ListBackups returned %d entries, want 1", len(items))
+	}
+	if items[0].ProfileID != "sr7310" || items[0].Model != sr73Prof.DisplayName {
+		t.Fatalf("ListBackups[0] = (profile=%q, model=%q), want (sr7310, %q)",
+			items[0].ProfileID, items[0].Model, sr73Prof.DisplayName)
+	}
+
+	if got, _, ok := findExistingVerifiedBackupForProfile(wd, "192.168.0.1", "sr7310"); !ok || got == "" {
+		t.Fatalf("findExistingVerifiedBackupForProfile(sr7310) = (%q, %v), want verified hit", got, ok)
+	}
+	for _, other := range []string{"sr7110", "be5100"} {
+		if got, _, ok := findExistingVerifiedBackupForProfile(wd, "192.168.0.1", other); ok {
+			t.Fatalf("findExistingVerifiedBackupForProfile(%s) unexpectedly matched sr7310 backup %q", other, got)
+		}
+	}
+
+	// A genuine SR7110 backup at the same host must remain isolated from sr7310.
+	seedBackupDir(t, wd, "20261229-010000-stock", sharedBlob, workflow.Manifest{
+		Host:      "192.168.0.1",
+		ProfileID: "sr7110",
+		Firmware:  "V1.0.0.4B8.8000",
+	}, true)
+	gotSR71, _, ok := findExistingVerifiedBackupForProfile(wd, "192.168.0.1", "sr7110")
+	if !ok || !strings.HasSuffix(gotSR71, "20261229-010000-stock") {
+		t.Fatalf("findExistingVerifiedBackupForProfile(sr7110) = (%q, %v), want sr7110 dir", gotSR71, ok)
+	}
+}

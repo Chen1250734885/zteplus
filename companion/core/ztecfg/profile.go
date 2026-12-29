@@ -25,6 +25,11 @@ type DeviceProfile struct {
 	// Aliases lists additional exact board/product identifiers (for example
 	// "SR7110" when /proc/capability/boardtype reports "E3710P").
 	Aliases []string
+	// SharedDevInfoModels lists shared firmware-base model codes (for example
+	// "SR7110" on 4B8 siblings SR7310 and SR7100 whose FwDescription is
+	// "ZXSLC SR7110") that may appear inside a real device's config.bin DevInfo
+	// table even though the hardware itself is this profile.
+	SharedDevInfoModels []string
 	// Keys lists the candidate container keys in discovery order.
 	Keys []KeyPair
 	// DeclaredKeysOnly disables board-prefix inference for a model whose
@@ -244,10 +249,11 @@ func (p DeviceProfile) DefaultChunkSize() uint32 {
 
 var defaultProfiles = []DeviceProfile{
 	{
-		ID:          "be5100",
-		DisplayName: "中兴巡天 BE5100（ZXSLC SR7100）",
-		Model:       "BE5100 / ZXSLC SR7100",
-		BoardType:   "SR7100",
+		ID:                  "be5100",
+		DisplayName:         "中兴巡天 BE5100（ZXSLC SR7100）",
+		Model:               "BE5100 / ZXSLC SR7100",
+		BoardType:           "SR7100",
+		SharedDevInfoModels: []string{"SR7110"},
 		Keys: []KeyPair{
 			{Key: "SR7110Key80718010", IV: "SR7110Iv80718010"},
 			{Key: "SR7110Key80748010", IV: "SR7110Iv80748010"},
@@ -272,10 +278,11 @@ var defaultProfiles = []DeviceProfile{
 		FirmwareMin: "V1.0.0.7B4.8000",
 	},
 	{
-		ID:          "sr7310",
-		DisplayName: "中兴问天 BE6800 Pro+（ZXSLC SR7310）",
-		Model:       "BE6800 Pro+ / ZXSLC SR7310",
-		BoardType:   "SR7310",
+		ID:                  "sr7310",
+		DisplayName:         "中兴问天 BE6800 Pro+（ZXSLC SR7310）",
+		Model:               "BE6800 Pro+ / ZXSLC SR7310",
+		BoardType:           "SR7310",
+		SharedDevInfoModels: []string{"SR7110"},
 		Keys: []KeyPair{
 			{Key: "SR7110Key80718010", IV: "SR7110Iv80718010"},
 		},
@@ -463,6 +470,71 @@ func containsTokenBounded(haystack, tok string) bool {
 		}
 		offset = start + 1
 	}
+}
+
+func stripTokenBounded(haystack, tok string) (string, bool) {
+	if tok == "" || len(tok) > len(haystack) {
+		return haystack, false
+	}
+	var b strings.Builder
+	offset := 0
+	found := false
+	for {
+		idx := strings.Index(haystack[offset:], tok)
+		if idx < 0 {
+			if !found {
+				return haystack, false
+			}
+			b.WriteString(haystack[offset:])
+			return b.String(), true
+		}
+		start := offset + idx
+		end := start + len(tok)
+		leftOK := start == 0 || !isTokenBoundaryChar(haystack[start-1])
+		rightOK := end == len(haystack) || !isTokenBoundaryChar(haystack[end])
+		if leftOK && rightOK {
+			b.WriteString(haystack[offset:start])
+			b.WriteByte(' ')
+			offset = end
+			found = true
+			continue
+		}
+		b.WriteString(haystack[offset : start+1])
+		offset = start + 1
+	}
+}
+
+// AcceptsSharedDevInfo reports whether devInfoValue only carries an expected
+// shared firmware-base token declared in p.SharedDevInfoModels (for example
+// "ZXSLC SR7110" or "ZXSLC SR7110-000000" on 4B8 siblings SR7310 and SR7100)
+// without any conflicting sibling model or board code (such as "E3710P" or
+// "BE5100 Pro+").
+func (p DeviceProfile) AcceptsSharedDevInfo(devInfoValue string) bool {
+	if len(p.SharedDevInfoModels) == 0 {
+		return false
+	}
+	remainder := strings.ToUpper(strings.TrimSpace(devInfoValue))
+	if remainder == "" {
+		return false
+	}
+	matchedTok := false
+	for _, rawTok := range p.SharedDevInfoModels {
+		tok := strings.ToUpper(strings.TrimSpace(rawTok))
+		if tok == "" {
+			continue
+		}
+		if next, stripped := stripTokenBounded(remainder, tok); stripped {
+			matchedTok = true
+			remainder = next
+		}
+	}
+	if !matchedTok {
+		return false
+	}
+	if other, ok := ProfileByBoardOrModel(remainder, ""); ok {
+		return strings.EqualFold(other.ID, p.ID)
+	}
+	return !explicitBoardCodeRE.MatchString(remainder)
 }
 
 // ProfileByBoardOrModel matches a registered profile from /proc/capability/boardtype

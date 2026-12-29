@@ -48,6 +48,7 @@ DEVICE_PROFILES = [
         "display_name": "中兴巡天 BE5100（ZXSLC SR7100）",
         "model": "BE5100 / ZXSLC SR7100",
         "board_type": "SR7100",
+        "shared_devinfo_models": ["SR7110"],
         "keys": [kp for kp in KEY_CANDIDATES if kp[0] != "SR7010Key80718010"],
         "chunk_size": 65536,
         "firmware_min": FIRMWARE_MIN,
@@ -74,6 +75,7 @@ DEVICE_PROFILES = [
         "display_name": "中兴问天 BE6800 Pro+（ZXSLC SR7310）",
         "model": "BE6800 Pro+ / ZXSLC SR7310",
         "board_type": "SR7310",
+        "shared_devinfo_models": ["SR7110"],
         "keys": [
             ("SR7110Key80718010", "SR7110Iv80718010"),
         ],
@@ -241,6 +243,7 @@ def default_profiles():
         cp = dict(p)
         cp["keys"] = list(p["keys"])
         cp["aliases"] = list(p.get("aliases") or [])
+        cp["shared_devinfo_models"] = list(p.get("shared_devinfo_models") or [])
         out.append(cp)
     return out
 
@@ -331,33 +334,85 @@ def profile_accepts_key(profile, key_str):
     return False
 
 
-def profile_hint_from_xml(xml_doc, key_str=""):
-    """Inspect DevInfo ModelName/ProductClass/HostName to identify sibling models.
+def profile_accepts_shared_devinfo(profile, devinfo_value):
+    """Return True if devinfo_value only carries a shared firmware-base token
+    declared on profile (e.g. SR7110 on 4B8 siblings SR7310/SR7100) without
+    any conflicting sibling model or board code."""
+    if not profile:
+        return False
+    shared = profile.get("shared_devinfo_models") or []
+    if not shared:
+        return False
+    remainder = (devinfo_value or "").strip().upper()
+    if not remainder:
+        return False
+    matched_tok = False
+    for raw_tok in shared:
+        tok = (raw_tok or "").strip().upper()
+        if not tok:
+            continue
+        pat = rf"(?<![A-Z0-9_]){re.escape(tok)}(?![A-Z0-9_])"
+        new_rem, count = re.subn(pat, " ", remainder)
+        if count > 0:
+            matched_tok = True
+            remainder = new_rem
+    if not matched_tok:
+        return False
+    other = profile_by_board_or_model(remainder, "")
+    if other is not None:
+        return other["id"].lower() == profile["id"].lower()
+    return _EXPLICIT_BOARD_RE.search(remainder) is None
 
-    Handles arbitrary XML attribute ordering on both <Tbl> and <DM> tags, and
-    verifies key ownership via profile_accepts_key when key_str is provided.
-    """
+
+def _is_shared_devinfo_hint(matched, val, key_str=""):
+    for other in default_profiles():
+        if other["id"].lower() == matched["id"].lower():
+            continue
+        if key_str and not profile_accepts_key(other, key_str):
+            continue
+        if profile_accepts_shared_devinfo(other, val):
+            return True
+    return False
+
+
+def _profile_hint_from_xml_detail(xml_doc, key_str=""):
     if isinstance(xml_doc, (bytes, bytearray)):
         text = xml_doc.decode("utf-8", errors="ignore")
     else:
         text = str(xml_doc or "")
     m = _DEVINFO_TBL_RE.search(text)
     if not m:
-        return None
+        return None, "", False
     fields = {}
     for tag in _DM_TAG_RE.findall(m.group(0)):
         nm = _XML_NAME_ATTR_RE.search(tag)
         vm = _XML_VAL_ATTR_RE.search(tag)
         if nm and vm:
             fields[nm.group(1)] = vm.group(1).strip()
+    fallback = (None, "", False)
     for field in ("ModelName", "ProductClass", "HostName"):
         val = fields.get(field, "")
         if not val:
             continue
         matched = profile_by_board_or_model(val, "")
-        if matched and (not key_str or profile_accepts_key(matched, key_str)):
-            return matched
-    return None
+        if not matched or (key_str and not profile_accepts_key(matched, key_str)):
+            continue
+        if not _is_shared_devinfo_hint(matched, val, key_str):
+            return matched, val, False
+        if fallback[0] is None:
+            fallback = (matched, val, True)
+    return fallback
+
+
+def profile_hint_from_xml(xml_doc, key_str=""):
+    """Inspect DevInfo ModelName/ProductClass/HostName to identify sibling models.
+
+    Handles arbitrary XML attribute ordering on both <Tbl> and <DM> tags, and
+    verifies key ownership via profile_accepts_key when key_str is provided.
+    Specific sibling hints take precedence over shared firmware-base tokens.
+    """
+    matched, _, _ = _profile_hint_from_xml_detail(xml_doc, key_str)
+    return matched
 
 
 def profile_by_key(key_str):
@@ -603,13 +658,13 @@ def _autostart_mode(profile):
 def roundtrip_report(blob, profile_id=None):
     key_str, iv_str = discover_key(blob, profile_id=profile_id)
     xml, chunk, plain_size, frames = _decode_frames(blob, key_str, iv_str)
-    hint = profile_hint_from_xml(xml, key_str)
+    hint, hint_val, _ = _profile_hint_from_xml_detail(xml, key_str)
     pid = (profile_id or "").strip()
     if pid and pid.lower() != "auto":
         matched = profile_by_id(pid)
         if not profile_accepts_key(matched, key_str):
             raise ValueError(f"profile {pid} does not accept the container key")
-        if hint and hint["id"] != matched["id"]:
+        if hint and hint["id"] != matched["id"] and not profile_accepts_shared_devinfo(matched, hint_val):
             raise ValueError(f"profile conflict: requested {pid}, DevInfo identifies {hint['id']}")
     else:
         matched = hint or profile_by_key(key_str)
