@@ -266,7 +266,11 @@ export function resolveStockTuningToggleIntent(
   return 'noop'
 }
 
-export function buildStockWebVerifyRequest(password: string, enable: boolean): {
+export function buildStockWebVerifyRequest(
+  password: string,
+  enable: boolean,
+  alreadyEnabled = false,
+): {
   path: '/ai/stock-web/verify'
   method: 'POST'
   body: { password: string; enable: boolean }
@@ -279,7 +283,9 @@ export function buildStockWebVerifyRequest(password: string, enable: boolean): {
     body: { password, enable },
     op: enable ? 'stock_web_verify' : 'stock_web_save_only',
     toast: enable
-      ? '原厂密码验证通过并已开启原厂网页接口'
+      ? alreadyEnabled
+        ? '原厂后台密码已验证更新'
+        : '原厂密码验证通过并已开启原厂网页接口'
       : '原厂后台密码已验证保存，未开启 AI 原厂网页接口',
   }
 }
@@ -1167,7 +1173,7 @@ export function AICard() {
       setStockWebErr('请输入路由器原厂后台密码')
       return
     }
-    const req = buildStockWebVerifyRequest(password, enable)
+    const req = buildStockWebVerifyRequest(password, enable, allowStockWeb)
     setBusyOp(req.op)
     setStockWebErr(undefined)
     void action.run(async () => {
@@ -1656,9 +1662,6 @@ export function AICard() {
                 {pendingConfirm === 'verify_stock_web' && (
                   <div class="ai-confirm" role="region" aria-label="验证原厂后台密码">
                     <div class="stack tight" style={{ flex: '1 1 240px' }}>
-                      <small>
-                        工具箱记住的原厂密码仅存在你的电脑或手机上，路由器本机不持有；验证保存后可用于同步设备备注回原厂，或在开启上方开关后供 AI 按需调用 :80 接口。
-                      </small>
                       <small class="muted">
                         {typeof window !== 'undefined' && window.location.protocol !== 'https:'
                           ? '当前为局域网 HTTP 访问，原厂密码将以明文提交至本机路由器，建议仅在可信局域网或加密隧道下操作。系统将现场登录本机 :80 验证有效并立即登出后再保存：'
@@ -1674,7 +1677,7 @@ export function AICard() {
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault()
-                            submitStockWebVerify(stockWebVerifyEnable)
+                            submitStockWebVerify(allowStockWeb ? true : stockWebVerifyEnable)
                           }
                         }}
                       />
@@ -1691,20 +1694,22 @@ export function AICard() {
                       >
                         {t.cancel}
                       </Button>
-                      <Button
-                        busy={busyOp === 'stock_web_save_only'}
-                        disabled={busy || !stockWebPassword.trim()}
-                        onClick={() => submitStockWebVerify(false)}
-                      >
-                        仅保存密码（不开 AI 接口）
-                      </Button>
+                      {!allowStockWeb && (
+                        <Button
+                          busy={busyOp === 'stock_web_save_only'}
+                          disabled={busy || !stockWebPassword.trim()}
+                          onClick={() => submitStockWebVerify(false)}
+                        >
+                          仅保存密码（不开 AI 接口）
+                        </Button>
+                      )}
                       <Button
                         kind="primary"
                         busy={busyOp === 'stock_web_verify'}
                         disabled={busy || !stockWebPassword.trim()}
                         onClick={() => submitStockWebVerify(true)}
                       >
-                        验证并开启
+                        {allowStockWeb ? '验证并更新' : '验证并开启'}
                       </Button>
                     </div>
                   </div>

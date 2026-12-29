@@ -124,6 +124,7 @@ const groups: DocGroup[] = [
       { file: 'CONTRIBUTING.md', title: '贡献指南', summary: '仓库红线、离线门禁与 PR 提交要求' },
       { file: 'docs/design/ARCHITECTURE-DESIGN.md', title: '总体架构', summary: '路由器控制面、DNS/过滤引擎与零闪存磨损设计' },
       { file: 'docs/design/COMPANION-ARCHITECTURE.md', title: '工具箱架构', summary: '全平台统一核心、冷备校验与离线恢复流程' },
+      { file: 'docs/design/PASSWORD-TOPOLOGY.md', title: '密码体系与防混淆', summary: '四套独立密码与三类令牌边界、防串填与找回指引' },
       { file: 'web/README.md', title: 'Web 控制台', summary: 'Preact + Vite 离线构建与体积预算规范' },
       { file: 'tools/README.md', title: '离线核验与只读巡检', summary: '零 pip 依赖 Python 校验脚本与静态 Dropbear 构建' },
       { file: 'docs/versions/v2.3.9.md', title: 'v2.3.9 发行说明', summary: '纯内存遥测与异常快照、33 工具只读 MCP 一键体检、工具箱自动发现与接错口提示、跨主机密码隔离、NAS 防误报 PCDN 及插件只读接口扩展' },

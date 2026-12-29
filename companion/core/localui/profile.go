@@ -153,7 +153,7 @@ const dataDirNoticeContent = "ZTEPlus 本机备份与 SSH 密钥目录（请勿�
 	"   且不再需要原厂 config.bin 冷备时，才建议删除本目录。\r\n\r\n" +
 	"3. 已记住的路由器原厂管理员密码存在哪里？\r\n" +
 	"   未存放在本目录；路由器密码使用本机系统加密（Windows DPAPI 或 AES-256-GCM）保存在\r\n" +
-	"   独立的应用配置目录中，随时可在工具界面点击「清除已存密码」移除。\r\n"
+	"   独立的应用配置目录中，随时可在工具界面点击「清除已存原厂密码」移除。\r\n"
 
 // EnsureDataDirNotice writes a one-time Chinese safeguard note inside dir so
 // users browsing Documents/ZTEPlus immediately know why backups/ and keys/ exist.

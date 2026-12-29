@@ -25,13 +25,12 @@ test('i18n distinguishes ZTEPlus 面板密码 from router stock admin password a
   assert.equal(t.errors.setup_required, '请先创建 ZTEPlus 面板密码。')
 })
 
-test('main.tsx isolates browser password manager username as zteplus-admin and renders forgot-password help on login', () => {
+test('main.tsx preserves username="admin" autofill compatibility and renders forgot-password help on login', () => {
   const mainSrc = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8')
   const cssSrc = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
 
-  const hiddenUserInputs = mainSrc.match(/<input type="hidden" name="username" value="zteplus-admin" autoComplete="username" \/>/g) || []
-  assert.equal(hiddenUserInputs.length, 2, 'both Login and Account forms must use value="zteplus-admin"')
-  assert.equal(mainSrc.includes('name="username" value="admin"'), false, 'must not use shared username="admin" in auth forms')
+  const hiddenUserInputs = mainSrc.match(/<input type="hidden" name="username" value="admin" autoComplete="username" \/>/g) || []
+  assert.equal(hiddenUserInputs.length, 2, 'both Login and Account forms keep value="admin" for existing browser autofill compatibility')
   assert.equal(mainSrc.includes('{!setup && <small class="login-help">{t.forgotPasswordHint}</small>}'), true)
   assert.equal(mainSrc.includes('重新输入管理密码登录'), false)
   assert.equal(cssSrc.includes('.login-help'), true)

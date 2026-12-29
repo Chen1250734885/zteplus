@@ -13,7 +13,7 @@
 flowchart LR
     subgraph CLIENT ["用户端 (宿主机 / 局域网客户端)"]
         TOOL["ZTEPlus 工具箱 (ZTEPlus-Tool) - 本机加密 profile.json / Ed25519 私钥 / ai-profile.json"]
-        BROWSER["浏览器 - 密码管理器按账号隔离 (zteplus-admin / zteplus-lite-admin)"]
+        BROWSER["浏览器 - 密码管理器 (:80 与 :9099 同主机区分输入)"]
         EXT["AI / Home Assistant / 外部客户端 - 仅持独立 Bearer 令牌"]
     end
 
@@ -104,12 +104,12 @@ flowchart LR
 
 ### 3. 浏览器密码管理器同域名（`192.168.5.1`）跨端口防串填规范
 
-**根因**：主流浏览器与第三方密码管理器默认按主机名（`192.168.5.1`）而非端口（`:80` vs `:9099`）索引凭据；若 `:9099` 表单缺少独立用户名锚点或原厂验证框未禁止自动填充，浏览器极易把 `:80` 的路由器原厂密码串填到 `:9099` 登录框，或在「AI 与 MCP」验证原厂密码时误填/覆写面板密码条目。
+**根因**：部分浏览器与第三方密码管理器默认按主机名（`192.168.5.1`）而非端口（`:80` vs `:9099`）索引凭据；若「AI 与 MCP」原厂后台密码验证框未禁用自动填充，浏览器容易把 `:9099` 面板密码误填进原厂验证框，或弹出更新密码提示导致面板密码条目被原厂密码覆写。
 
 **统一规范**：
-- **完整版 `:9099` 设密 / 登录 / 改密表单**：内嵌视觉隐藏（`aria-hidden` / 只读固定值）的账号标识字段 `username="zteplus-admin"`，配合规范的 `autocomplete="username"`、`autocomplete="current-password"` 与 `autocomplete="new-password"`，强制密码管理器将 `:9099` 面板密码归入 `zteplus-admin` 独立条目。
-- **Lite 版 `:9099` 设密 / 登录 / 改密表单**：同理内嵌只读隐藏账号字段 `username="zteplus-lite-admin"`，既与 `:80` 原厂后台隔离，也避免同一局域网切换完整版与 Lite 版时条目互相覆盖。
-- **完整版「AI 与 MCP」原厂后台密码验证框**：必须显式设置 `autocomplete="off"`（不关联 `zteplus-admin` 账号表单），防止浏览器把面板密码误填进原厂验证框，或弹出「更新 `zteplus-admin` 密码」提示导致面板密码记录被原厂密码覆写。
+- **完整版 `:9099` 设密 / 登录 / 改密表单**：保持既有隐藏账号字段 `username="admin"`（与账号弹窗显示一致，避免破坏老版本已保存的浏览器自动填充与改密更新），配合规范的 `autocomplete="username"`、`autocomplete="current-password"` 与 `autocomplete="new-password"`，并在登录提示与错误文案中明确提醒区分原厂密码与面板密码。
+- **Lite 版 `:9099` 设密 / 登录 / 改密表单**：登录与首次设密切换 `autocomplete="current-password"` / `"new-password"`，并在改密框显式标注 `current-password` / `new-password` 与中文错密提示。
+- **完整版「AI 与 MCP」原厂后台密码验证框**：必须显式设置 `autocomplete="off"`，防止浏览器把 `:9099` 面板密码误填进原厂验证框或覆写已保存的面板密码条目。
 
 ### 4. 工具箱与控制台按钮命名消歧
 
@@ -127,7 +127,7 @@ flowchart LR
 
 **解耦规范**：
 - 后端 `POST /api/v1/ai/stock-web/verify` 显式区分 `enable: false` 与 `enable: true`：传 `enable: false` 时仅向本机 `127.0.0.1:80` 验证密码并原子写入 `0600` `/Plugin/zteplus/config/stock-web.cred`，**保持 `ai.allow_stock_web = false`**，也不要求启用 `ai.enabled`；
-- 前端在「AI 与 MCP」原厂后台密码验证卡片提供清晰的 **「仅保存密码（不开 AI 接口）」** 动作与状态标签（如「已保存原厂后台密码（仅本地备注同步，未向 AI 开放）」），实现「本地管理员设备备注同步」与「AI 远程调用 `stock_web_*`」的彻底解耦。
+- 前端在「AI 与 MCP」原厂后台密码验证卡片（当 AI 原厂网页接口尚未开启时）提供清晰的 **「仅保存密码（不开 AI 接口）」** 动作与状态标签（`已存密码 · 未开启`），实现「本地管理员设备备注同步」与「AI 远程调用 `stock_web_*`」的彻底解耦。
 
 ### 6. Lite 版首次设密/改密双框确认防锁死与重装重置指引
 
@@ -144,7 +144,7 @@ flowchart LR
    - 工具箱 GUI 完成卡与 CLI 结果输出必须**一次性清晰展示**该临时密码（附复制按钮与「关闭窗口后不再显示，建议固化 SSH 后关闭 Telnet」提示），同时严格遵守零密钥泄漏红线——**不写入 `profile.json`、不写入事件流/运行日志、不进入脱敏排障报告**。
 2. **加密 SSH 私钥的中文友好报错**：
    - `ZTEPlus-Tool` 纯 Go SSH 客户端（`companion/core/sshclient`）默认生成与加载免密码短语的本机专用 Ed25519 私钥（`WorkDir/keys/zteplus_ed25519`）；
-   - 当用户手动导入了带密码短语（Passphrase）保护的 OpenSSH/PEM 私钥时，`ssh.ParsePrivateKey` 会返回 `ssh.PassphraseMissingError`；工具箱须识别该错误并输出清晰中文指引（说明当前工具箱暂不支持带密码短语的加密私钥，请改用工具箱生成的专用私钥，或先在终端执行 `ssh-keygen -p -f <私钥路径>` 去除短语后再选择），避免把英文底层错误直接暴露给用户。
+   - 当用户手动导入了带密码短语（Passphrase）保护的 OpenSSH/PEM 私钥时，`ssh.ParsePrivateKey` 会返回 `ssh.PassphraseMissingError`；工具箱须识别该错误并输出清晰中文指引（提示暂不支持带密码保护（passphrase）的 SSH 私钥，请改用无口令私钥或留空由工具箱自动生成），避免把英文底层错误直接暴露给用户。
 
 ---
 

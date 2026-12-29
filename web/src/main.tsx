@@ -231,7 +231,7 @@ function Login({
                   void action.run(() => submit(data))
                 }}
               >
-                <input type="hidden" name="username" value="zteplus-admin" autoComplete="username" />
+                <input type="hidden" name="username" value="admin" autoComplete="username" />
                 <Password
                   label={t.password}
                   name="password"
@@ -342,7 +342,7 @@ function Account({ close, leave }: Close & { leave: () => void }) {
           }}
         >
           <fieldset>
-            <input type="hidden" name="username" value="zteplus-admin" autoComplete="username" />
+            <input type="hidden" name="username" value="admin" autoComplete="username" />
             <Password label={t.currentPassword} name="current" autoComplete="current-password" />
             <Password
               label={t.newPassword}

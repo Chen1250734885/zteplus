@@ -260,10 +260,10 @@
       state.dockDismissed = false;
     } else if (nextTone === "ok") {
       clearMobDockTimer();
-      if (state.lastRunActive && typeof setTimeout === "function") {
+      if (state.lastRunActive && !tempTelnetPassword && typeof setTimeout === "function") {
         mobDockDismissTimer = setTimeout(function () {
           mobDockDismissTimer = null;
-          if (!state.busy && !state.recoveredBusy && state.lastRunTone === "ok") {
+          if (!state.busy && !state.recoveredBusy && state.lastRunTone === "ok" && !tempTelnetPassword) {
             state.lastRunActive = false;
             state.dockDismissed = true;
             syncMobileProgress();
@@ -765,6 +765,15 @@
     tempTelnetPassword = pw ? String(pw) : "";
     tempTelnetPasswordVisible = false;
     renderTempTelnetPassword();
+    if (tempTelnetPassword) {
+      clearMobDockTimer();
+      state.lastRunActive = true;
+      state.dockDismissed = false;
+      syncMobileProgress();
+      if (typeof isMobileViewport === "function" && isMobileViewport() && typeof setMobileTab === "function") {
+        setMobileTab("progress", true);
+      }
+    }
   }
 
   function clearTempTelnetPassword() {
@@ -3785,8 +3794,8 @@
           if (kind === "quick-full" || kind === "install" || kind === "upgrade-router") {
             var doneConsole = (res.data && res.data.console_url) || consoleURL($("gateHost") ? $("gateHost").value.trim() : "");
             var doneText = installNeedsNewPanelPassword
-              ? "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。"
-              : "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。";
+              ? "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。项目完全开源免费，用得顺手欢迎给仓库点个 Star。"
+              : "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。项目完全开源免费，用得顺手欢迎给仓库点个 Star。";
             setInstallSuccessCard({
               title: kind === "upgrade-router" ? "路由器端升级完成" : "ZTEPlus 安装完成",
               text: doneText,

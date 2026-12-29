@@ -42,7 +42,7 @@ func TestPasswordGuidanceMarkupAndCopyContracts(t *testing.T) {
 		`id="btn-quick-panel-pw" type="button" class="ghost small" title="通过 SSH 重设或清空 :9099 ZTEPlus 面板密码，不影响路由器原厂密码" hidden>重置面板密码</button>`,
 		`id="gate-pw-label" class="req-label">原厂管理员密码</span>`,
 		`id="gate-pw-saved-pill" class="tag ok" hidden>本机已加密保存</span>`,
-		`<p class="muted field-hint">此处填写路由器原厂后台（:80）管理员密码；不是 Wi-Fi 密码，也不是 ZTEPlus 面板密码。</p>`,
+		`<p class="muted field-hint">原厂后台（:80）密码，与 ZTEPlus 面板密码（:9099）相互独立。</p>`,
 		`id="telnet-pw-card"`,
 		`id="telnet-pw-user"`,
 		`id="telnet-pw-value"`,
@@ -266,8 +266,8 @@ const ui = ctx.__ui;
   assert.match(el("guide-text").textContent, /ZTEPlus 面板密码/);
 
   // 4) Install success card copy for first install, preserve repair, reset reinstall, and router upgrade.
-  const firstInstallMsg = "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。";
-  const keepPwMsg = "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。";
+  const firstInstallMsg = "首次打开 :9099 时，请新建一个 ZTEPlus 面板密码（独立于路由器原厂密码，不会修改原厂后台与 Wi-Fi 密码）。项目完全开源免费，用得顺手欢迎给仓库点个 Star。";
+  const keepPwMsg = "现在可以打开控制台，继续使用原有 ZTEPlus 面板密码登录。项目完全开源免费，用得顺手欢迎给仓库点个 Star。";
 
   // 4a) First install (zteplus not installed yet) -> new panel password message.
   ui.renderStatus({
@@ -301,11 +301,16 @@ const ui = ctx.__ui;
   await ui.runAction("upgrade-router");
   assert.equal(el("install-success-text").textContent, keepPwMsg);
 
-  // 5) One-time Telnet password card (config.bin path): masked by default, never logged, toggle/copy/clear works.
+  // 5) One-time Telnet password card (config.bin path): masked by default, never logged, toggle/copy/clear works,
+  //    and on mobile viewport switches straight to progress tab while keeping dock active.
   el("log").textContent = "";
   el("diag-preview").textContent = "";
+  window.innerWidth = 390;
+  ui.state.mobTab = "home";
   await ui.runAction("telnet-on");
   assert.equal(el("telnet-pw-card").hidden, false);
+  assert.equal(ui.state.mobTab, "progress", "mobile viewport must jump to progress tab so user sees one-time telnet password");
+  assert.equal(ui.state.dockDismissed, false);
   assert.equal(el("telnet-pw-user").textContent, "root");
   assert.equal(el("telnet-pw-value").textContent, "•".repeat(24));
   assert.equal(el("btn-telnet-pw-toggle").textContent, "显示明文");
