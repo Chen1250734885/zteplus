@@ -30,6 +30,13 @@ type DeviceProfile struct {
 	// "ZXSLC SR7110") that may appear inside a real device's config.bin DevInfo
 	// table even though the hardware itself is this profile.
 	SharedDevInfoModels []string
+	// SharedBoardTypes lists /proc/capability/boardtype codes shared with
+	// another registered profile (for example ZXSLC SR6105 shares baseboard
+	// "E1630" with ZXHN E2631). It never claims board-only ownership in
+	// ProfileByBoardOrModel("", bt) so the primary baseboard owner keeps its
+	// default match, while live conflict guards and shell probes accept it for
+	// this sibling and prefer explicit DevInfo model strings when present.
+	SharedBoardTypes []string
 	// Keys lists the candidate container keys in discovery order.
 	Keys []KeyPair
 	// DeclaredKeysOnly disables board-prefix inference for a model whose
@@ -421,6 +428,27 @@ var defaultProfiles = []DeviceProfile{
 		LitePlatform:     false,
 		AutostartMode:    "none",
 	},
+	{
+		ID:               "sr6105",
+		DisplayName:      "中兴晴天墙面路由 AX3000（ZXSLC SR6105）",
+		Model:            "晴天 AX3000 / ZXSLC SR6105",
+		BoardType:        "SR6105",
+		Aliases:          []string{"晴天AX3000", "晴天墙面路由", "晴天墙面路由器"},
+		SharedBoardTypes: []string{"E1630"},
+		// Stock 6B5 exports share the E2631 Type-4 key (curUpgradeKey1=0x1351,
+		// curUpgradeKey2=0x5211) and E1630 baseboard. Keep e2631 first for
+		// key-only / board-only lookups and let Web identity or DevInfo
+		// (ModelName/ProductClass=ZXSLC SR6105) distinguish SR6105.
+		Keys: []KeyPair{
+			{Key: "E2631Key13515211", IV: "E2631Iv13515211"},
+		},
+		DeclaredKeysOnly: true,
+		ChunkSize:        64 * 1024,
+		FirmwareMin:      "V1.0.0.6B5.8000",
+		NoPluginPlatform: true,
+		LitePlatform:     true,
+		AutostartMode:    "owdpts",
+	},
 }
 
 // DefaultProfiles returns the built-in profile registry. The first entry is the
@@ -538,6 +566,44 @@ func (p DeviceProfile) AcceptsSharedDevInfo(devInfoValue string) bool {
 	return !explicitBoardCodeRE.MatchString(remainder) && !marketingModelCodeRE.MatchString(remainder)
 }
 
+// AcceptsSharedBoardType reports whether a live /proc/capability/boardtype
+// value contains only explicit board code(s) listed in p.SharedBoardTypes.
+func (p DeviceProfile) AcceptsSharedBoardType(boardType string) bool {
+	if len(p.SharedBoardTypes) == 0 {
+		return false
+	}
+	hay := strings.ToUpper(strings.TrimSpace(boardType))
+	if hay == "" {
+		return false
+	}
+	codes := explicitBoardCodeRE.FindAllString(hay, -1)
+	if len(codes) == 0 {
+		return false
+	}
+	for _, code := range codes {
+		allowed := false
+		for _, raw := range p.SharedBoardTypes {
+			if strings.EqualFold(strings.TrimSpace(raw), code) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
+}
+
+// AcceptsBoardType reports whether a live /proc/capability/boardtype value
+// matches this profile directly or via one of its declared SharedBoardTypes.
+func (p DeviceProfile) AcceptsBoardType(boardType string) bool {
+	if matched, ok := ProfileByBoardOrModel("", boardType); ok && strings.EqualFold(matched.ID, p.ID) {
+		return true
+	}
+	return p.AcceptsSharedBoardType(boardType)
+}
+
 // ProfileByBoardOrModel matches a registered profile from /proc/capability/boardtype
 // output or the stock Web UI model string (for example "ZXSLC SR7410", "E3710P",
 // or "BE5100 Pro+"). BoardType and Aliases are checked before loose model tokens
@@ -585,6 +651,11 @@ func ProfileByBoardOrModel(model, boardType string) (DeviceProfile, bool) {
 
 	if boardUpper != "" {
 		if p, ok := matchLongest(boardUpper, boardTokens); ok {
+			if modelUpper != "" {
+				if mp, ok2 := matchLongest(modelUpper, boardTokens); ok2 && !strings.EqualFold(mp.ID, p.ID) && mp.AcceptsSharedBoardType(boardType) {
+					return mp, true
+				}
+			}
 			return p, true
 		}
 		if explicitBoardCodeRE.MatchString(boardUpper) {

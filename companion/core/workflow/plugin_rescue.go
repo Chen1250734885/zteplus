@@ -169,11 +169,10 @@ func RescueSelection(ctx context.Context, req Request, deps Deps, action PluginA
 		if isAutoProfileID(req.ProfileID) {
 			return nil, errors.New("无法识别主板，已中止插件救援")
 		}
-	} else {
-		if !isAutoProfileID(req.ProfileID) && detected.ID != profile.ID {
-			return nil, fmt.Errorf("主板档案 %s 与指定档案 %s 不一致，已中止插件救援", detected.ID, profile.ID)
-		}
+	} else if isAutoProfileID(req.ProfileID) {
 		profile = detected
+	} else if !profile.AcceptsBoardType(strings.TrimSpace(board)) {
+		return nil, fmt.Errorf("主板档案 %s 与指定档案 %s 不一致，已中止插件救援", detected.ID, profile.ID)
 	}
 	lite = profile.SupportsLitePlatform()
 	if !lite && profile.SupportTier() != "full" {

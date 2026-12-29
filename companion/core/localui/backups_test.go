@@ -878,7 +878,11 @@ func TestUIContainsSR7310FallbackProfileOptions(t *testing.T) {
 	if got := strings.Count(html, wantOptE2631T); got != 1 {
 		t.Fatalf("expected 1 e2631t fallback option in index.html, got %d", got)
 	}
-	const wantAuto = `<option value="auto">自动识别（推荐 · 支持 BE3600 Pro / BE5100 / BE5100 Pro+ / BE6800 Pro+ / BE7200 Pro+ / BE7200 Max / 星云 MAX / AX3000 / AX3000 Pro+ / AX5400 Pro+ / 巡天青春版 AX1500 / 巡天 AX3000T）</option>`
+	const wantOptSR6105 = `<option value="sr6105">中兴晴天墙面路由 AX3000（ZXSLC SR6105 · Beta 轻量增强）</option>`
+	if got := strings.Count(html, wantOptSR6105); got != 1 {
+		t.Fatalf("expected 1 sr6105 fallback option in index.html, got %d", got)
+	}
+	const wantAuto = `<option value="auto">自动识别（推荐 · 支持 BE3600 Pro / BE5100 / BE5100 Pro+ / BE6800 Pro+ / BE7200 Pro+ / BE7200 Max / 星云 MAX / AX3000 / 晴天 AX3000 / AX3000 Pro+ / AX5400 Pro+ / 巡天青春版 AX1500 / 巡天 AX3000T）</option>`
 	if got := strings.Count(html, wantAuto); got != 1 {
 		t.Fatalf("expected 1 updated auto option in index.html, got %d", got)
 	}
@@ -903,6 +907,9 @@ func TestUIContainsSR7310FallbackProfileOptions(t *testing.T) {
 	}
 	if !strings.Contains(string(jsBytes), "巡天 AX3000T") {
 		t.Fatal("app.js auto option fallback missing 巡天 AX3000T")
+	}
+	if !strings.Contains(string(jsBytes), "晴天 AX3000") {
+		t.Fatal("app.js auto option fallback missing 晴天 AX3000")
 	}
 	if !strings.Contains(string(jsBytes), `rawSel === "sr6001t" || rawSel === "e2631t"`) {
 		t.Fatal("app.js resolveEffectiveCapabilities missing explicit sr6001t/e2631t branch")

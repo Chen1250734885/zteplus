@@ -322,7 +322,7 @@ func LockUpgradeSwitches(ctx context.Context, req Request, deps Deps, emit Progr
 
 	if autoProfile {
 		if btOut, _, btCode, btErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
-			if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(btOut)); ok {
+			if matched, ok := probeTransportProfile(ctx, tr, strings.TrimSpace(btOut)); ok {
 				profile = matched
 			}
 		}

@@ -109,6 +109,11 @@ def _parse_go_profile_block(block, constants):
     if m:
         shared_devinfo_models = re.findall(r'"([^"]+)"', m.group(1))
 
+    shared_board_types = []
+    m = re.search(r"\bSharedBoardTypes:\s*\[\]string\{([^}]*)\}", block)
+    if m:
+        shared_board_types = re.findall(r'"([^"]+)"', m.group(1))
+
     no_plugin = _bool_field("NoPluginPlatform")
     lite = _bool_field("LitePlatform")
     if lite:
@@ -124,6 +129,7 @@ def _parse_go_profile_block(block, constants):
         "board": _str_field("BoardType"),
         "aliases": aliases,
         "shared_devinfo_models": shared_devinfo_models,
+        "shared_board_types": shared_board_types,
         "min_firmware": _str_field("FirmwareMin"),
         "support_tier": tier,
         "autostart": mode or ("owdpts" if lite else "plugininfo"),
@@ -181,6 +187,10 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(by_id["e2631t"]["min_firmware"], "V1.0.0.8B6.8000")
         self.assertEqual(by_id["e2631t"]["support_tier"], "tier1_config")
         self.assertEqual(by_id["e2631t"]["autostart"], "none")
+        self.assertEqual(by_id["sr6105"]["board"], "SR6105")
+        self.assertEqual(by_id["sr6105"]["min_firmware"], "V1.0.0.6B5.8000")
+        self.assertEqual(by_id["sr6105"]["support_tier"], "lite_beta")
+        self.assertEqual(by_id["sr6105"]["autostart"], "owdpts")
         self.assertEqual(by_id["sr7011"]["autostart"], "qduu")
         self.assertEqual(by_id["sr7011"]["support_tier"], "full")
 
@@ -231,6 +241,11 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(
                 sorted(g["shared_devinfo_models"]),
                 sorted(py_by_id[pid].get("shared_devinfo_models") or []),
+                pid,
+            )
+            self.assertEqual(
+                sorted(g["shared_board_types"]),
+                sorted(py_by_id[pid].get("shared_board_types") or []),
                 pid,
             )
             self.assertEqual(g["min_firmware"], c["min_firmware"], pid)

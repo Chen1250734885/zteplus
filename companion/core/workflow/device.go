@@ -247,30 +247,48 @@ func profileHintFromXML(xmlDoc []byte, containerKey string) (ztecfg.DeviceProfil
 	return hint.profile, hint.matched
 }
 
-// probeTransportProfile resolves a router's DeviceProfile over a live SSH/Telnet
-// session when auto-detecting. It tries /proc/capability/boardtype first, then
-// falls back to sendcmd DevInfo (ModelName / ProductClass / HostName) so models
-// on shared baseboards (such as ZXSLC SR6211 reporting E3630V10a) still resolve
-// accurately without aliasing the shared baseboard code.
-func probeTransportProfile(ctx context.Context, tr Transport, liveBT string) (ztecfg.DeviceProfile, bool) {
-	if strings.TrimSpace(liveBT) != "" {
-		if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(liveBT)); ok {
-			return matched, true
+func isSharedBoardType(liveBT string) bool {
+	if strings.TrimSpace(liveBT) == "" {
+		return false
+	}
+	for _, p := range ztecfg.DefaultProfiles() {
+		if p.AcceptsSharedBoardType(liveBT) {
+			return true
 		}
 	}
-	if tr == nil {
-		return ztecfg.DeviceProfile{}, false
+	return false
+}
+
+// probeTransportProfile resolves a router's DeviceProfile over a live SSH/Telnet
+// session when auto-detecting. It tries /proc/capability/boardtype first, then
+// consults sendcmd DevInfo (ModelName / ProductClass / HostName) when the
+// baseboard is unrecognized or shared across sibling profiles (such as E1630
+// shared by ZXHN E2631 and ZXSLC SR6105, or E3630V10a on ZXSLC SR6211).
+func probeTransportProfile(ctx context.Context, tr Transport, liveBT string) (ztecfg.DeviceProfile, bool) {
+	bt := strings.TrimSpace(liveBT)
+	var (
+		boardMatched ztecfg.DeviceProfile
+		boardOK      bool
+	)
+	if bt != "" {
+		boardMatched, boardOK = ztecfg.ProfileByBoardOrModel("", bt)
+		if boardOK && !isSharedBoardType(bt) {
+			return boardMatched, true
+		}
 	}
-	out, _, code, err := tr.Run(ctx, "sendcmd 1 DB p DevInfo 2>/dev/null")
-	if err != nil || code != 0 || strings.TrimSpace(out) == "" {
-		return ztecfg.DeviceProfile{}, false
+	if tr != nil {
+		if out, _, code, err := tr.Run(ctx, "sendcmd 1 DB p DevInfo 2>/dev/null"); err == nil && code == 0 && strings.TrimSpace(out) != "" {
+			tbl := extractXMLTable([]byte(out), "DevInfo")
+			if tbl == "" {
+				tbl = out
+			}
+			hint := matchDevInfoFields(parseDMFields(tbl), "")
+			if hint.matched && (!boardOK || hint.profile.AcceptsBoardType(bt)) {
+				return hint.profile, true
+			}
+		}
 	}
-	tbl := extractXMLTable([]byte(out), "DevInfo")
-	if tbl == "" {
-		tbl = out
-	}
-	hint := matchDevInfoFields(parseDMFields(tbl), "")
-	return hint.profile, hint.matched
+	return boardMatched, boardOK
 }
 
 // ResolveContainerProfile determines the owning DeviceProfile for a decoded

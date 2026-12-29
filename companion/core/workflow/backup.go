@@ -258,16 +258,25 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 			device["boardtype"] = boardType
 			if matched, ok := ztecfg.ProfileByBoardOrModel("", boardType); ok {
 				if autoProfile {
-					if (profileMatchedByWeb || xmlHint.matched) && !strings.EqualFold(matched.ID, profile.ID) &&
+					if (profileMatchedByWeb || xmlHint.matched) && profile.AcceptsBoardType(boardType) {
+						// Keep the explicit Web/XML sibling profile when the router
+						// reports a declared shared baseboard (e.g. SR6105 on E1630).
+					} else if (profileMatchedByWeb || xmlHint.matched) && !strings.EqualFold(matched.ID, profile.ID) &&
 						!(xmlHint.matched && !profileMatchedByWeb && matched.AcceptsKey(container.Key) && matched.AcceptsSharedDevInfo(xmlHint.rawValue)) {
 						_ = os.RemoveAll(dir)
 						return nil, fmt.Errorf("workflow: 此前识别机型档案为 %s，但路由器 boardtype=%s 属于机型档案 %s，存在身份冲突，已中止备份", profile.ID, boardType, matched.ID)
+					} else {
+						if !profileMatchedByWeb && !xmlHint.matched && isSharedBoardType(boardType) {
+							if probed, ok2 := probeTransportProfile(ctx, tr, boardType); ok2 {
+								matched = probed
+							}
+						}
+						profile = matched
+						device["profile_id"] = profile.ID
+						manifest.ProfileID = profile.ID
+						manifest.Model = profile.DisplayName
 					}
-					profile = matched
-					device["profile_id"] = profile.ID
-					manifest.ProfileID = profile.ID
-					manifest.Model = profile.DisplayName
-				} else if !strings.EqualFold(matched.ID, profile.ID) {
+				} else if !profile.AcceptsBoardType(boardType) {
 					_ = os.RemoveAll(dir)
 					return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止备份", profile.ID, boardType, matched.ID)
 				}

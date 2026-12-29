@@ -40,6 +40,10 @@ const (
 	litePendingPath        = LiteConfigPath + ".pending"
 	liteBinMD5Path         = LiteBinaryXZ + ".md5"
 	liteDropbearPIDFile    = "/var/run/dropbear-lite.pid"
+	liteDropbearWatchFile  = "/var/run/dropbear-lite-watch"
+	liteDropbearWaitFile   = "/var/run/dropbear-lite-wait"
+	liteDropbearIPFile     = "/var/run/dropbear-lite-ip"
+	liteDropbearLockDir    = "/var/run/dropbear-lite.lock"
 	liteDaemonPIDFile      = "/var/run/zteplus-lite.pid"
 	liteSupPIDFile         = "/var/run/zteplus-lite-sup.pid"
 	liteSupScriptPath      = LiteRunDir + "/supervise.sh"
@@ -179,250 +183,117 @@ export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 BASE=/status/zteplus-lite/ssh
 RUN=/tmp/zteplus-lite/bin
 LOG=/var/log/zteplus-lite-ssh.log
-PIDFILE=/var/run/dropbear-lite.pid
-
-rotate_log() {
-    _target="$1"
-    if [ -f "$_target" ]; then
-        _lsz=$(wc -c < "$_target" 2>/dev/null)
-        set -- $_lsz
-        case "$1" in
-            ''|*[!0-9]*) ;;
-            *) [ "$1" -gt 65536 ] && mv -f "$_target" "$_target.1" ;;
-        esac
-    fi
-}
-
-md5_of() {
-    line=$(md5sum "$1" 2>/dev/null || /lxc/lxclower/bin/busybox md5sum "$1" 2>/dev/null) || return 1
-    set -- $line
-    [ -n "$1" ] && printf '%s' "$1"
-}
-
-is_lite_dropbear_pid() {
-    p="$1"
-    case "$p" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && return 1
-    [ -r "/proc/$p/cmdline" ] || return 1
-    arg0=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | sed -n 1p)
-    case "$arg0" in
-        /tmp/zteplus-lite/bin/dropbear|*/dropbear|dropbear) return 0 ;;
-    esac
-    return 1
-}
-
-running() {
-    if [ -r "$PIDFILE" ]; then
-        pid=$(cat "$PIDFILE" 2>/dev/null)
-        is_lite_dropbear_pid "$pid" && return 0
-    fi
-    for pid in $(pgrep -f '[/]tmp/zteplus-lite/bin/dropbear' 2>/dev/null); do
-        is_lite_dropbear_pid "$pid" && return 0
-    done
-    return 1
-}
-
+R=/var/run/dropbear-lite
+PIDFILE=$R.pid; WF=$R-watch; WTF=$R-wait; IPF=$R-ip; LK=$R.lock
+rot(){ _target="$1";[ -f "$_target" ]||return 0;set -- $(wc -c < "$_target" 2>/dev/null);case "$1" in ''|*[!0-9]*) ;; *) [ "$1" -gt 65536 ]&&mv -f "$_target" "$_target.1";; esac; }
+md5f(){ set -- $(md5sum "$1" 2>/dev/null||/lxc/lxclower/bin/busybox md5sum "$1" 2>/dev/null);[ -n "$1" ]&&printf '%s' "$1"; }
+isdb(){ p="$1";case "$p" in ''|*[!0-9]*) return 1;; esac;[ "$p" = "$$" ]||[ "$p" = "$PPID" ]&&return 1;[ -r "/proc/$p/cmdline" ]||return 1;a=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null);case "$(printf '%s\n' "$a"|sed -n 1p)" in /tmp/zteplus-lite/bin/dropbear|*/dropbear|dropbear) printf '%s\n' "$a"|grep -Eq '^-P$';return $?;; esac;return 1; }
+pst(){ [ -r "/proc/$1/stat" ]||return 0;set -- $(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null);shift 19 2>/dev/null&&printf '%s' "$1"; }
+lk(){ n=0;while ! mkdir "$LK" 2>/dev/null;do lp=$(cat "$LK/pid" 2>/dev/null);case "$lp" in ''|*[!0-9]*) ;; *) [ -d /proc ]&&[ ! -d "/proc/$lp" ]&&rm -rf "$LK" 2>/dev/null;; esac;n=$((n+1));[ "$n" -ge 10 ]&&return 1;sleep 1;done;echo "$$">"$LK/pid" 2>/dev/null; }
+ulk(){ rm -rf "$LK" 2>/dev/null; }
+chk(){ [ "$(cat "$WF" 2>/dev/null)" = "$1" ]&&[ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]; }
+stpl(){ [ -r "$PIDFILE" ]&&{ pid=$(cat "$PIDFILE" 2>/dev/null);isdb "$pid"&&{ s=$(pst "$pid");kill "$pid" 2>/dev/null;w=0;while [ "$w" -lt 5 ]&&isdb "$pid";do c=$(pst "$pid");[ -n "$s" ]&&[ -n "$c" ]&&[ "$c" != "$s" ]&&break;sleep 1;w=$((w+1));done;isdb "$pid"&&{ c=$(pst "$pid");[ -z "$s" ]||[ -z "$c" ]||[ "$c" = "$s" ]&&{ kill -9 "$pid" 2>/dev/null;sleep 1; }; }; }; };rm -f "$PIDFILE"; }
+running(){ [ -r "$PIDFILE" ]&&isdb "$(cat "$PIDFILE" 2>/dev/null)"&&return 0;for pid in $(pgrep -f '[/]tmp/zteplus-lite/bin/dropbear' 2>/dev/null);do isdb "$pid"&&return 0;done;return 1; }
 detect_lan_ip() {
-    _raw=$({
-        ifconfig br0 2>/dev/null | sed -n -e 's/.*inet addr:\([0-9][0-9.]*\).*/\1/p' -e 's/.*inet \([0-9][0-9.]*\).*/\1/p'
-        ip -4 addr show br0 2>/dev/null | sed -n 's/.*inet \([0-9][0-9.]*\)\/.*/\1/p'
-    })
-    _out=""
-    _n=0
-    for _ip in $_raw; do
-        case "$_ip" in
-            ""|0.0.0.0|127.*|*[!0-9.]*) continue ;;
-            *.*.*.*) ;;
-            *) continue ;;
-        esac
-        case ",$_out," in
-            *",$_ip,"*) continue ;;
-        esac
-        _out="${_out:+$_out,}$_ip"
-        _n=$((_n + 1))
-        [ "$_n" -ge 4 ] && break
-    done
-    printf '%s' "$_out"
+ _raw=$({ ifconfig br0 2>/dev/null|sed -n -e 's/.*inet addr:\([0-9][0-9.]*\).*/\1/p' -e 's/.*inet \([0-9][0-9.]*\).*/\1/p'; ip -4 addr show br0 2>/dev/null|sed -n 's/.*inet \([0-9][0-9.]*\)\/.*/\1/p'; })
+ _out=""; _n=0
+ for _ip in $_raw; do
+  case "$_ip" in ""|0.0.0.0|127.*|*[!0-9.]*) continue;; *.*.*.*) ;; *) continue;; esac
+  case ",$_out," in *",$_ip,"*) continue;; esac
+  _out="${_out:+$_out,}$_ip"; _n=$((_n+1)); [ "$_n" -ge 4 ]&&break
+ done
+ printf '%s' "$_out"
 }
-
 start_dropbear() {
-    _lips="$1"
-    running && return 0
-    rm -f "$PIDFILE"
-    set -- "$RUN/dropbear" -r "$BASE/host_ed25519" -D "$BASE"
-    _oldifs=$IFS
-    IFS=,
-    for _a in $_lips; do
-        [ -n "$_a" ] && set -- "$@" -p "$_a:22"
-    done
-    IFS=$_oldifs
-    set -- "$@" -p 127.0.0.1:22 -P "$PIDFILE" -s
-    HOME=/root setsid /bin/sh -c 'echo "$$" > "$1"; shift; exec "$@"' _ "$PIDFILE" "$@" \
-        </dev/null >/dev/null 2>&1 &
-    echo "dropbear: start requested on $_lips:22 (pid $!)"
+ _lips="$1"; rm -f "$PIDFILE"; echo "$_lips">"$IPF" 2>/dev/null
+ set -- "$RUN/dropbear" -r "$BASE/host_ed25519" -D "$BASE"
+ _o=$IFS; IFS=,; for _a in $_lips; do [ -n "$_a" ]&&set -- "$@" -p "$_a:22"; done; IFS=$_o
+ set -- "$@" -p 127.0.0.1:22 -P "$PIDFILE" -s
+ HOME=/root setsid /bin/sh -c 'echo "$$" > "$1"; shift; exec "$@"' _ "$PIDFILE" "$@" </dev/null >/dev/null 2>&1 &
+ echo "dropbear: start $_lips:22 (pid $!)"
 }
-
-if [ "$1" = "--wait-lan" ]; then
-    {
-        WAIT=0
-        LANIP=""
-        while [ "$WAIT" -lt 90 ]; do
-            [ -x "$RUN/dropbear" ] && [ -s "$BASE/authorized_keys" ] || exit 0
-            running && exit 0
-            LANIP=$(detect_lan_ip)
-            [ -n "$LANIP" ] && break
-            WAIT=$((WAIT + 1))
-            sleep 2
-        done
-        [ -x "$RUN/dropbear" ] && [ -s "$BASE/authorized_keys" ] || exit 0
-        running && exit 0
-        if [ -z "$LANIP" ]; then
-            LANIP=192.168.5.1
-            echo "dropbear: br0 IPv4 still absent after deferred wait; falling back to $LANIP"
-        fi
-        start_dropbear "$LANIP"
-    } >>"$LOG" 2>&1
-    exit 0
+spw(){ echo "$$">"$WF" 2>/dev/null||return 0;setsid /bin/sh "$BASE/start.sh" --watch-lan "$$" "$1" </dev/null >>"$LOG" 2>&1 & }
+if [ "$1" = "--watch-lan" ]; then
+ TK="$2"; BD="$3"; I=0
+ while [ "$I" -lt 72 ]; do
+  sleep 5; chk "$TK"||exit 0; CUR=$(detect_lan_ip)
+  if [ -n "$CUR" ]&&[ "$CUR" != "$BD" ]&&lk; then
+   chk "$TK"&&{ CUR=$(detect_lan_ip);[ -n "$CUR" ]&&[ "$CUR" != "$BD" ]&&{ echo "[$(date)] dropbear: rebind $BD->$CUR">>"$LOG" 2>&1;stpl;start_dropbear "$CUR">>"$LOG" 2>&1;BD="$CUR"; }; }
+   ulk
+  fi
+  I=$((I+1))
+ done
+ [ "$(cat "$WF" 2>/dev/null)" = "$TK" ]&&rm -f "$WF"
+ exit 0
 fi
-
-[ -d /var/log ] || mkdir -p /var/log
-mkdir -p "$RUN"
-rotate_log "$LOG"
-
+if [ "$1" = "--wait-lan" ]; then
+ TK="$2"
+ { W=0; LANIP=""
+   while [ "$W" -lt 90 ]; do
+    [ -n "$TK" ]&&[ "$(cat "$WTF" 2>/dev/null)" != "$TK" ]&&exit 0
+    [ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]||exit 0
+    running&&exit 0; LANIP=$(detect_lan_ip); [ -n "$LANIP" ]&&break
+    W=$((W+1)); sleep 2
+   done
+   lk&&{ [ -z "$TK" ]||[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]&&{ [ -x "$RUN/dropbear" ]&&[ -s "$BASE/authorized_keys" ]&&! running&&{ [ -n "$LANIP" ]||{ LANIP=192.168.5.1;echo "dropbear: fallback $LANIP"; };start_dropbear "$LANIP";spw "$LANIP"; };[ -n "$TK" ]&&[ "$(cat "$WTF" 2>/dev/null)" = "$TK" ]&&rm -f "$WTF"; };ulk; }
+ } >>"$LOG" 2>&1
+ exit 0
+fi
+[ -d /var/log ]||mkdir -p /var/log; mkdir -p "$RUN"; rot "$LOG"
 sync_dev_nodes() (
-    src_dir="$1"
-    dst_dir="$2"
-    for s in "$src_dir"/*; do
-        [ -e "$s" ] || [ -L "$s" ] || continue
-        name=${s##*/}
-        [ "$name" = "pts" ] && continue
-        d="$dst_dir/$name"
-        if [ -d "$s" ] && [ ! -L "$s" ]; then
-            [ -L "$d" ] && continue
-            if [ ! -e "$d" ]; then
-                cp -a "$s" "$d" 2>/dev/null
-            elif [ -d "$d" ]; then
-                sync_dev_nodes "$s" "$d"
-            fi
-        elif [ ! -e "$d" ] && [ ! -L "$d" ]; then
-            cp -a "$s" "$d" 2>/dev/null
-        fi
-    done
+ for s in "$1"/*; do
+  [ -e "$s" ]||[ -L "$s" ]||continue; n=${s##*/}; [ "$n" = "pts" ]&&continue; d="$2/$n"
+  if [ -d "$s" ]&&[ ! -L "$s" ]; then [ -L "$d" ]&&continue; [ ! -e "$d" ]&&cp -a "$s" "$d" 2>/dev/null||{ [ -d "$d" ]&&sync_dev_nodes "$s" "$d"; }
+  elif [ ! -e "$d" ]&&[ ! -L "$d" ]; then cp -a "$s" "$d" 2>/dev/null; fi
+ done
 )
-
 {
-    echo "[$(date)] lite-ssh: begin"
-    WANT_MD5=$(md5_of "$BASE/dropbear.xz")
-    CUR_MD5=""
-    [ -r "$RUN/.dropbear.md5" ] && CUR_MD5=$(cat "$RUN/.dropbear.md5" 2>/dev/null)
-    if [ ! -x "$RUN/dropbear" ] || [ -z "$WANT_MD5" ] || [ "$CUR_MD5" != "$WANT_MD5" ]; then
-        xzcat "$BASE/dropbear.xz" > "$RUN/dropbear.tmp" && \
-            chmod 0755 "$RUN/dropbear.tmp" && \
-            mv -f "$RUN/dropbear.tmp" "$RUN/dropbear" || exit 1
-        [ -n "$WANT_MD5" ] && printf '%s\n' "$WANT_MD5" > "$RUN/.dropbear.md5"
-    fi
-    [ -e "$RUN/dropbearkey" ] || ln -sf dropbear "$RUN/dropbearkey"
-
-    if [ ! -d /dev/pts ]; then
-        DEVTMP="/var/run/.zteplus-devtmp-$$"
-        mkdir -p "$DEVTMP" 2>/dev/null
-        if mount -t devtmpfs devtmpfs "$DEVTMP" 2>/dev/null; then
-            sync_dev_nodes /dev "$DEVTMP"
-            [ -d "$DEVTMP/pts" ] || mkdir -p "$DEVTMP/pts" 2>/dev/null
-            mount -t devtmpfs devtmpfs /dev 2>/dev/null
-            umount "$DEVTMP" 2>/dev/null
-        else
-            mount -t devtmpfs devtmpfs /dev 2>/dev/null
-        fi
-        rmdir "$DEVTMP" 2>/dev/null
-        [ -d /dev/pts ] || mkdir -p /dev/pts 2>/dev/null
-        mount -t devpts devpts /dev/pts 2>/dev/null
-    fi
-    if grep ' /dev devtmpfs ' /proc/mounts >/dev/null 2>&1 && { [ ! -e /dev/boardcfg ] || [ ! -e /dev/switch_dev ]; }; then
-        ORIGROOT="/var/run/.zteplus-origroot-$$"
-        mkdir -p "$ORIGROOT" 2>/dev/null
-        if mount -o bind / "$ORIGROOT" 2>/dev/null; then
-            [ -d "$ORIGROOT/dev" ] && sync_dev_nodes "$ORIGROOT/dev" /dev
-            umount "$ORIGROOT" 2>/dev/null
-        fi
-        rmdir "$ORIGROOT" 2>/dev/null
-    fi
-
-    chmod 700 "$BASE" 2>/dev/null
-    chmod 600 "$BASE/authorized_keys" 2>/dev/null
-    if [ ! -s "$BASE/host_ed25519" ]; then
-        if "$RUN/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >/dev/null 2>>"$LOG"; then
-            echo "dropbear: generated host_ed25519"
-        fi
-    fi
-    chmod 600 "$BASE/host_ed25519" 2>/dev/null
-
-    if running; then
-        echo "dropbear: already running"
-    else
-        WAIT=0
-        LANIP=""
-        while [ "$WAIT" -lt 60 ]; do
-            LANIP=$(detect_lan_ip)
-            [ -n "$LANIP" ] && break
-            WAIT=$((WAIT + 1))
-            sleep 1
-        done
-        if [ -n "$LANIP" ]; then
-            start_dropbear "$LANIP"
-        else
-            # Some models (e.g. ZXSLC SR6211) invoke owdplugind before br0 receives
-            # its IPv4 address. Detach a LAN-only waiter via setsid so start.sh
-            # does not block zteplus-lite and Dropbear never binds wildcard :22.
-            echo "dropbear: br0 IPv4 not ready after 60s; deferring LAN-only start"
-            setsid /bin/sh "$BASE/start.sh" --wait-lan </dev/null >>"$LOG" 2>&1 &
-        fi
-    fi
+ echo "[$(date)] lite-ssh: begin"
+ WM=$(md5f "$BASE/dropbear.xz"); CM=""; [ -r "$RUN/.dropbear.md5" ]&&CM=$(cat "$RUN/.dropbear.md5" 2>/dev/null)
+ if [ ! -x "$RUN/dropbear" ]||[ -z "$WM" ]||[ "$CM" != "$WM" ]; then
+  xzcat "$BASE/dropbear.xz">"$RUN/dropbear.tmp"&&chmod 0755 "$RUN/dropbear.tmp"&&mv -f "$RUN/dropbear.tmp" "$RUN/dropbear"||exit 1
+  [ -n "$WM" ]&&printf '%s\n' "$WM">"$RUN/.dropbear.md5"
+ fi
+ [ -e "$RUN/dropbearkey" ]||ln -sf dropbear "$RUN/dropbearkey"
+ if [ ! -d /dev/pts ]; then
+  DEVTMP="/var/run/.zteplus-devtmp-$$"; mkdir -p "$DEVTMP" 2>/dev/null
+  if mount -t devtmpfs devtmpfs "$DEVTMP" 2>/dev/null; then sync_dev_nodes /dev "$DEVTMP"; [ -d "$DEVTMP/pts" ]||mkdir -p "$DEVTMP/pts" 2>/dev/null; mount -t devtmpfs devtmpfs /dev 2>/dev/null; umount "$DEVTMP" 2>/dev/null
+  else mount -t devtmpfs devtmpfs /dev 2>/dev/null; fi
+  rmdir "$DEVTMP" 2>/dev/null; [ -d /dev/pts ]||mkdir -p /dev/pts 2>/dev/null; mount -t devpts devpts /dev/pts 2>/dev/null
+ fi
+ if grep ' /dev devtmpfs ' /proc/mounts >/dev/null 2>&1&&{ [ ! -e /dev/boardcfg ]||[ ! -e /dev/switch_dev ]; }; then
+  ORIGROOT="/var/run/.zteplus-origroot-$$"; mkdir -p "$ORIGROOT" 2>/dev/null
+  mount -o bind / "$ORIGROOT" 2>/dev/null&&{ [ -d "$ORIGROOT/dev" ]&&sync_dev_nodes "$ORIGROOT/dev" /dev; umount "$ORIGROOT" 2>/dev/null; }
+  rmdir "$ORIGROOT" 2>/dev/null
+ fi
+ chmod 700 "$BASE" 2>/dev/null; chmod 600 "$BASE/authorized_keys" 2>/dev/null
+ [ -s "$BASE/host_ed25519" ]||{ "$RUN/dropbearkey" -t ed25519 -f "$BASE/host_ed25519" >/dev/null 2>>"$LOG"&&echo "dropbear: generated host_ed25519"; }
+ chmod 600 "$BASE/host_ed25519" 2>/dev/null
+ if lk; then
+  rm -f "$WTF"
+  if running; then
+   CUR=$(detect_lan_ip); OLD=$(cat "$IPF" 2>/dev/null)
+   if [ -n "$CUR" ]&&[ -n "$OLD" ]&&[ "$OLD" != "$CUR" ]; then echo "dropbear: rebind $OLD->$CUR"; stpl; start_dropbear "$CUR"; spw "$CUR"
+   else echo "dropbear: already running"; fi
+  else
+   W=0; LANIP=""; while [ "$W" -lt 60 ]; do LANIP=$(detect_lan_ip); [ -n "$LANIP" ]&&break; W=$((W+1)); sleep 1; done
+   if [ -n "$LANIP" ]; then start_dropbear "$LANIP"; spw "$LANIP"
+   else echo "$$">"$WTF" 2>/dev/null; echo "dropbear: defer wait-lan"; setsid /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 & fi
+  fi
+  ulk
+ else echo "dropbear: lock busy"; fi
 } >>"$LOG" 2>&1
+exit 0
 `
 
 const liteSSHStopScript = `#!/bin/sh
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
-PIDFILE=/var/run/dropbear-lite.pid
-
-is_lite_dropbear_pid() {
-    p="$1"
-    mode="$2"
-    case "$p" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && return 1
-    [ -r "/proc/$p/cmdline" ] || return 1
-    arg0=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | sed -n 1p)
-    if [ "$mode" = "pidfile" ]; then
-        case "$arg0" in
-            /tmp/zteplus-lite/bin/dropbear|*/dropbear|dropbear) return 0 ;;
-        esac
-    else
-        case "$arg0" in
-            /tmp/zteplus-lite/bin/dropbear) return 0 ;;
-        esac
-    fi
-    return 1
-}
-
-signal_lite_dropbear() {
-    sig="$1"
-    if [ -r "$PIDFILE" ]; then
-        pid=$(cat "$PIDFILE" 2>/dev/null)
-        is_lite_dropbear_pid "$pid" pidfile && kill "$sig" "$pid" 2>/dev/null || true
-    fi
-    for pid in $(pgrep -f '[/]tmp/zteplus-lite/bin/dropbear' 2>/dev/null); do
-        is_lite_dropbear_pid "$pid" exact && kill "$sig" "$pid" 2>/dev/null || true
-    done
-    for p in /proc/[0-9]*; do
-        pid=${p#/proc/}
-        is_lite_dropbear_pid "$pid" exact && kill "$sig" "$pid" 2>/dev/null || true
-    done
-}
-
-signal_lite_dropbear -TERM
-sleep 1
-signal_lite_dropbear -KILL
-rm -f "$PIDFILE"
+R=/var/run/dropbear-lite; PIDFILE=$R.pid; LK=$R.lock
+n=0;while ! mkdir "$LK" 2>/dev/null;do lp=$(cat "$LK/pid" 2>/dev/null);case "$lp" in ''|*[!0-9]*) ;; *) [ -d /proc ]&&[ ! -d "/proc/$lp" ]&&rm -rf "$LK" 2>/dev/null;; esac;n=$((n+1));[ "$n" -ge 10 ]&&break;sleep 1;done
+echo "$$">"$LK/pid" 2>/dev/null;rm -f $R-watch $R-wait $R-ip
+isdb(){ p="$1";m="$2";case "$p" in ''|*[!0-9]*) return 1;; esac;[ "$p" = "$$" ]||[ "$p" = "$PPID" ]&&return 1;[ -r "/proc/$p/cmdline" ]||return 1;a=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null|sed -n 1p);[ "$m" = "pidfile" ]&&{ case "$a" in /tmp/zteplus-lite/bin/dropbear|*/dropbear|dropbear) return 0;; esac;return 1; };case "$a" in /tmp/zteplus-lite/bin/dropbear) return 0;; esac;return 1; }
+sig(){ s="$1";[ -r "$PIDFILE" ]&&{ p=$(cat "$PIDFILE" 2>/dev/null);isdb "$p" pidfile&&kill "$s" "$p" 2>/dev/null||true; };for p in $(pgrep -f '[/]tmp/zteplus-lite/bin/dropbear' 2>/dev/null);do isdb "$p" exact&&kill "$s" "$p" 2>/dev/null||true;done;for d in /proc/[0-9]*;do p=${d#/proc/};isdb "$p" exact&&kill "$s" "$p" 2>/dev/null||true;done; }
+sig -TERM;sleep 1;sig -KILL;rm -f "$PIDFILE";rm -rf "$LK" 2>/dev/null
 `
 
 const liteBinStartScript = `#!/bin/sh
@@ -1609,7 +1480,8 @@ func sshParseAuthorizedKey(line string) (string, error) {
 // self-matches via the [/] trick, excludes $$ and $PPID, and never calls
 // broad `killall dropbear`.
 func stopLiteDropbearBody() string {
-	return `k() { for p in /proc/[0-9]*; do pid=${p#/proc/}; [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue; ` +
+	return `rm -f ` + liteDropbearWatchFile + ` ` + liteDropbearWaitFile + ` ` + liteDropbearIPFile + `; ` +
+		`k() { for p in /proc/[0-9]*; do pid=${p#/proc/}; [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue; ` +
 		`[ -r "$p/cmdline" ] || continue; arg0=$(tr "\000" "\n" < "$p/cmdline" 2>/dev/null | sed -n 1p); ` +
 		`case "$arg0" in [/]tmp/zteplus-lite/bin/dropbear) kill "$1" "$pid" 2>/dev/null || true ;; esac; done; }; ` +
 		`k -TERM; sleep 1; k -KILL; rm -f ` + liteDropbearPIDFile

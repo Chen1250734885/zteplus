@@ -226,6 +226,24 @@ DEVICE_PROFILES = [
         "lite_platform": False,
         "autostart_mode": "none",
     },
+    {
+        "id": "sr6105",
+        "display_name": "中兴晴天墙面路由 AX3000（ZXSLC SR6105）",
+        "model": "晴天 AX3000 / ZXSLC SR6105",
+        "board_type": "SR6105",
+        "aliases": ["晴天AX3000", "晴天墙面路由", "晴天墙面路由器"],
+        "shared_board_types": ["E1630"],
+        "keys": [("E2631Key13515211", "E2631Iv13515211")],
+        "declared_keys_only": True,
+        "chunk_size": 65536,
+        "firmware_min": "V1.0.0.6B5.8000",
+        "telnet_table": "TelnetCfg",
+        "port_control_table": "PortControl",
+        "port_control_server": "TELNET",
+        "no_plugin_platform": True,
+        "lite_platform": True,
+        "autostart_mode": "owdpts",
+    },
 ]
 
 _EXPLICIT_BOARD_RE = re.compile(r"\b(?:SR|E)\d{4}(?:[A-Z0-9]|_[A-Z0-9])*\b", re.ASCII)
@@ -245,6 +263,7 @@ def default_profiles():
         cp["keys"] = list(p["keys"])
         cp["aliases"] = list(p.get("aliases") or [])
         cp["shared_devinfo_models"] = list(p.get("shared_devinfo_models") or [])
+        cp["shared_board_types"] = list(p.get("shared_board_types") or [])
         out.append(cp)
     return out
 
@@ -258,6 +277,23 @@ def profile_by_id(profile_id):
         if p["id"].lower() == want:
             return p
     return None
+
+
+def profile_accepts_shared_board_type(profile, board_type):
+    """Return True if board_type contains only explicit board code(s) listed in
+    profile['shared_board_types']."""
+    if not profile:
+        return False
+    shared = [s.strip().upper() for s in (profile.get("shared_board_types") or []) if s and s.strip()]
+    if not shared:
+        return False
+    hay = (board_type or "").strip().upper()
+    if not hay:
+        return False
+    codes = _EXPLICIT_BOARD_RE.findall(hay)
+    if not codes:
+        return False
+    return all(code in shared for code in codes)
 
 
 def profile_by_board_or_model(model="", board_type=""):
@@ -299,8 +335,18 @@ def profile_by_board_or_model(model="", board_type=""):
 
     if board_upper:
         hit = _match_longest(board_upper, _board_tokens)
-        if hit is not None or _EXPLICIT_BOARD_RE.search(board_upper):
+        if hit is not None:
+            if model_upper:
+                model_hit = _match_longest(model_upper, _board_tokens)
+                if (
+                    model_hit is not None
+                    and model_hit["id"].lower() != hit["id"].lower()
+                    and profile_accepts_shared_board_type(model_hit, board_type)
+                ):
+                    return model_hit
             return hit
+        if _EXPLICIT_BOARD_RE.search(board_upper):
+            return None
     if model_upper:
         hit = _match_longest(model_upper, _board_tokens)
         if hit is not None or _EXPLICIT_BOARD_RE.search(model_upper):

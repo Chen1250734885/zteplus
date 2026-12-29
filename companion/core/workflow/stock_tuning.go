@@ -359,12 +359,16 @@ func AuthorizeStockTuning(ctx context.Context, req Request, deps Deps, opts Auth
 	detectedProfile := ""
 	if btOut, _, btCode, btErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
 		bt := strings.TrimSpace(btOut)
-		if matched, ok := ztecfg.ProfileByBoardOrModel("", bt); ok {
-			if !autoProfile && !strings.EqualFold(matched.ID, profile.ID) {
+		if autoProfile {
+			if matched, ok := probeTransportProfile(ctx, tr, bt); ok {
+				profile = matched
+				detectedProfile = matched.ID
+			}
+		} else if matched, ok := ztecfg.ProfileByBoardOrModel("", bt); ok {
+			if !profile.AcceptsBoardType(bt) {
 				return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，拒绝签发解锁凭证", profile.ID, bt, matched.ID)
 			}
-			profile = matched
-			detectedProfile = matched.ID
+			detectedProfile = profile.ID
 		}
 	}
 	if !profile.Capabilities().CanStockTuning {
@@ -548,7 +552,7 @@ func RollbackStockTuning(ctx context.Context, req Request, deps Deps, opts Rollb
 
 	if autoProfile {
 		if btOut, _, btCode, btErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
-			if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(btOut)); ok {
+			if matched, ok := probeTransportProfile(ctx, tr, strings.TrimSpace(btOut)); ok {
 				profile = matched
 			}
 		}

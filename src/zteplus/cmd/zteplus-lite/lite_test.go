@@ -3612,6 +3612,8 @@ func TestSR6110IdentityTempMemUUAndUI(t *testing.T) {
 		{"sr6211_devinfo_with_shared_board", "ZXSLC SR6211", "", "E3630V10a", "AX5400 Pro+ / ZXSLC SR6211"},
 		{"sr6211_boardtype_only", "", "ZTE ZX279132", "SR6211", "AX5400 Pro+ / ZXSLC SR6211"},
 		{"shared_e3630_board_not_sr6211", "", "ZTE ZX279132", "E3630V10a", "E3630V10a"},
+		{"sr6105_devinfo_with_shared_e1630", "ZXSLC SR6105", "ZTE ZX279128S", "E1630", "晴天 AX3000 / ZXSLC SR6105"},
+		{"sr6105_boardtype_only", "", "ZTE ZX279128S", "SR6105", "晴天 AX3000 / ZXSLC SR6105"},
 		{"e2631_devinfo_and_board", "ZXHN E2631", "ZTE ZX279128S", "E1630", "AX3000 / ZXHN E2631"},
 		{"e2631_boardtype_only", "", "ZTE ZX279128S", "E1630", "AX3000 / ZXHN E2631"},
 		{"unknown_devinfo", "ZXHN-TEST", "", "", "ZXHN-TEST"},

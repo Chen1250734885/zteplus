@@ -294,7 +294,7 @@ func runInstallPreflight(
 	if isAutoProfileID(req.ProfileID) {
 		matchedBoard := false
 		if out, _, code, err := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); err == nil && code == 0 {
-			if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(out)); ok {
+			if matched, ok := probeTransportProfile(ctx, tr, strings.TrimSpace(out)); ok {
 				profile = matched
 				matchedBoard = true
 			}

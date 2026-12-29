@@ -1526,10 +1526,14 @@ func verifyRestoreBackupIdentity(targetProfileID, liveBoardType, backupProfileID
 	if bt := strings.TrimSpace(liveBoardType); bt != "" {
 		if matched, ok := ztecfg.ProfileByBoardOrModel("", bt); ok {
 			if targetProfileID != "" && !strings.EqualFold(matched.ID, targetProfileID) {
-				return fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止导入配置备份（未改动路由器）", targetProfileID, bt, matched.ID)
+				if tp, found := ztecfg.ProfileByID(targetProfileID); !found || !tp.AcceptsBoardType(bt) {
+					return fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止导入配置备份（未改动路由器）", targetProfileID, bt, matched.ID)
+				}
 			}
 			if backupProfileID != "" && !strings.EqualFold(matched.ID, backupProfileID) && !(backupProfileFromKeyOnly && matched.AcceptsKey(backupContainerKey)) {
-				return fmt.Errorf("workflow: 所选 config.bin 属于机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止导入配置备份（未改动路由器）", backupProfileID, bt, matched.ID)
+				if bp, found := ztecfg.ProfileByID(backupProfileID); !found || !bp.AcceptsBoardType(bt) {
+					return fmt.Errorf("workflow: 所选 config.bin 属于机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止导入配置备份（未改动路由器）", backupProfileID, bt, matched.ID)
+				}
 			}
 		}
 	}

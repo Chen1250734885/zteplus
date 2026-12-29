@@ -1144,6 +1144,48 @@ class E2631TContainerRoundTripTests(unittest.TestCase):
             buf.getvalue(),
         )
 
+    def test_sr6105_profile_shared_key_and_e1630_disambiguation(self):
+        sr6105 = zte_cfg.profile_by_id("sr6105")
+        e2631 = zte_cfg.profile_by_id("e2631")
+        self.assertIsNotNone(sr6105)
+        self.assertEqual(sr6105["board_type"], "SR6105")
+        self.assertEqual(sr6105["shared_board_types"], ["E1630"])
+        self.assertEqual(sr6105["firmware_min"], "V1.0.0.6B5.8000")
+        self.assertEqual(zte_cfg._support_tier(sr6105), "lite_beta")
+        self.assertEqual(zte_cfg._autostart_mode(sr6105), "owdpts")
+        self.assertTrue(sr6105.get("declared_keys_only"))
+        self.assertEqual(sr6105["keys"], [("E2631Key13515211", "E2631Iv13515211")])
+
+        self.assertEqual(zte_cfg.profile_by_board_or_model("ZXSLC SR6105", "")["id"], "sr6105")
+        self.assertEqual(
+            zte_cfg.profile_by_board_or_model("ZXSLC SR6105", "type : E1630\n")["id"],
+            "sr6105",
+        )
+        self.assertEqual(zte_cfg.profile_by_board_or_model("", "type : E1630\n")["id"], "e2631")
+        self.assertEqual(zte_cfg.profile_by_board_or_model("ZXHN E2631", "type : E1630\n")["id"], "e2631")
+        self.assertEqual(zte_cfg.profile_by_board_or_model("ZXSLC SR7410", "type : E1630\n")["id"], "e2631")
+        self.assertTrue(zte_cfg.profile_accepts_shared_board_type(sr6105, "type : E1630\n"))
+        self.assertFalse(zte_cfg.profile_accepts_shared_board_type(sr6105, "E1630 / SR7410"))
+        self.assertTrue(zte_cfg.profile_accepts_key(sr6105, "E2631Key13515211"))
+        self.assertFalse(zte_cfg.profile_accepts_key(sr6105, "SR6105Key13515211"))
+        self.assertEqual(zte_cfg.profile_by_key("E2631Key13515211")["id"], "e2631")
+        self.assertTrue(zte_cfg.firmware_supported("V1.0.0.6B5.8000", sr6105["firmware_min"]))
+        self.assertFalse(zte_cfg.firmware_supported("V1.0.0.6B4.8000", sr6105["firmware_min"]))
+
+        key_str, iv_str = sr6105["keys"][0]
+        xml = SYNTHETIC_STOCK_XML.replace(
+            b"</DB>",
+            b'<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXSLC SR6105"/><DM name="Description" val="ZTE E2631"/><DM name="ProductClass" val="ZXSLC SR6105"/></Row></Tbl></DB>',
+        )
+        blob = zte_cfg.encode(xml, key_str, iv_str, sr6105["chunk_size"])
+        report, decoded_xml = zte_cfg.roundtrip_report(blob)
+        self.assertTrue(report["byte_identical"])
+        self.assertEqual(report["profile_id"], "sr6105")
+        self.assertEqual(report["support_tier"], "lite_beta")
+        self.assertEqual(report["autostart_mode"], "owdpts")
+        self.assertEqual(decoded_xml, xml)
+        self.assertTrue(zte_cfg.profile_accepts_key(e2631, key_str))
+
 
 if __name__ == "__main__":
     unittest.main()

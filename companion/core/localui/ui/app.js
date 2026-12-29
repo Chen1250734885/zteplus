@@ -939,7 +939,7 @@
     });
     autoOpt.textContent = autoModels.length
       ? "自动识别（推荐 · 支持 " + autoModels.join(" / ") + "）"
-      : "自动识别（推荐 · 支持 BE3600 Pro / BE5100 / BE5100 Pro+ / BE6800 Pro+ / BE7200 Pro+ / BE7200 Max / 星云 MAX / AX3000 / AX3000 Pro+ / AX5400 Pro+ / 巡天青春版 AX1500 / 巡天 AX3000T）";
+      : "自动识别（推荐 · 支持 BE3600 Pro / BE5100 / BE5100 Pro+ / BE6800 Pro+ / BE7200 Pro+ / BE7200 Max / 星云 MAX / AX3000 / 晴天 AX3000 / AX3000 Pro+ / AX5400 Pro+ / 巡天青春版 AX1500 / 巡天 AX3000T）";
     sel.appendChild(autoOpt);
     (Array.isArray(profiles) ? profiles : []).forEach(function (p) {
       if (!p || !p.id) { return; }
@@ -1842,7 +1842,7 @@
       if (rawSel === "sr6001t" || rawSel === "e2631t") {
         return defaultCapabilitiesForTier("tier1_config", rawSel);
       }
-      if (rawSel === "e2631" || rawSel === "sr6110" || rawSel === "sr6211") {
+      if (rawSel === "e2631" || rawSel === "sr6105" || rawSel === "sr6110" || rawSel === "sr6211") {
         return defaultCapabilitiesForTier("lite_beta", rawSel);
       }
       if (rawSel === "be5100" || rawSel === "sr7011" || rawSel === "sr7110" || rawSel === "sr7310" || rawSel === "sr7410" || rawSel === "sr7420" || rawSel === "sr1010") {

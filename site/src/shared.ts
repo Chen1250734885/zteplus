@@ -129,7 +129,7 @@ export const devices = hardware.map((row) => {
           : '完整版'
   const compatRow = compatRows.find((line) => new RegExp(`\\b${board}\\b`).test(line.split('|')[2] ?? '')) ?? ''
   const verified = !compatRow.includes('🟡')
-  const statusLabel = verified ? tier : `${tier} · 卸载待验`
+  const statusLabel = verified ? tier : compatRow.includes('卸载') ? `${tier} · 卸载待验` : `${tier} · 待验收`
   return {
     ...profile,
     name,

@@ -60,7 +60,7 @@ func setTelnet(ctx context.Context, req Request, deps Deps, enable bool, preBack
 	if tr, sshErr := deps.openSSH(ctx, req); sshErr == nil && tr != nil {
 		if isAutoProfileID(req.ProfileID) {
 			if btOut, _, btCode, btErr := tr.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
-				if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(btOut)); ok {
+				if matched, ok := probeTransportProfile(ctx, tr, strings.TrimSpace(btOut)); ok {
 					profile = matched
 				}
 			}
@@ -90,7 +90,7 @@ func setTelnet(ctx context.Context, req Request, deps Deps, enable bool, preBack
 					btOut, _, btCode, btErr = tr.Run(ctx, "cat /proc/capability/boardtype")
 				}
 				if btErr == nil && btCode == 0 {
-					if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(btOut)); ok {
+					if matched, ok := probeTransportProfile(ctx, tr, strings.TrimSpace(btOut)); ok {
 						profile = matched
 					}
 				}

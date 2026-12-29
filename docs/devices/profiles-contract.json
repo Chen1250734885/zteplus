@@ -126,6 +126,18 @@
       "min_firmware": "V1.0.0.8B6.8000",
       "support_tier": "tier1_config",
       "autostart": "none"
+    },
+    {
+      "id": "sr6105",
+      "board": "SR6105",
+      "aliases": [
+        "晴天AX3000",
+        "晴天墙面路由",
+        "晴天墙面路由器"
+      ],
+      "min_firmware": "V1.0.0.6B5.8000",
+      "support_tier": "lite_beta",
+      "autostart": "owdpts"
     }
   ]
 }

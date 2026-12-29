@@ -336,7 +336,7 @@ func setupSSH(ctx context.Context, req Request, deps Deps, opts SetupSSHOptions,
 
 	if isAutoProfileID(req.ProfileID) && (backup == nil || backup.ProfileID == "") {
 		if btOut, _, btCode, btErr := write.Run(ctx, "cat /proc/capability/boardtype 2>/dev/null"); btErr == nil && btCode == 0 {
-			if matched, ok := ztecfg.ProfileByBoardOrModel("", strings.TrimSpace(btOut)); ok {
+			if matched, ok := probeTransportProfile(ctx, write, strings.TrimSpace(btOut)); ok {
 				profile = matched
 				if matched.SupportsLitePlatform() {
 					return setupSSHLite(ctx, req, deps, opts, matched, backup, preflight, emit)
