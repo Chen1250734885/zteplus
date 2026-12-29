@@ -375,3 +375,146 @@ func TestLiteSSHFastPathUpgradesLegacyStartScriptMissingWatchLAN(t *testing.T) {
 		t.Fatalf("current liteSSHStartScript probe = (%q, rc=%d, err=%v), want ready", strings.TrimSpace(out), code, err)
 	}
 }
+
+func TestLiteSSHOnlyEmptyBinDirNotReportedAsPanelInstalled(t *testing.T) {
+	// 1) SSH-only upload must no longer pre-create /status/zteplus-lite/bin.
+	sh := newLiteFakeShell(4567)
+	if err := uploadLiteSSHTree(context.Background(), sh, "192.168.5.1", []byte("dropbear"), "ssh-ed25519 AAAA test", true); err != nil {
+		t.Fatalf("uploadLiteSSHTree: %v", err)
+	}
+	for _, cmd := range sh.seen {
+		if strings.Contains(cmd, "mkdir -p "+LiteBinDir) {
+			t.Fatalf("uploadLiteSSHTree must not create %s: seen=%q", LiteBinDir, cmd)
+		}
+	}
+
+	// 2) Real-shell check of litePanelResidueProbeCmd() for legacy routers that already
+	//    have an empty /status/zteplus-lite/bin directory left by older SSH-only setup.
+	shells := []string{"sh"}
+	if dashPath, err := exec.LookPath("dash"); err == nil && dashPath != "" {
+		shells = append(shells, dashPath)
+	}
+	baseCmd := litePanelResidueProbeCmd()
+	if framed := len(baseCmd) + 96; framed > 480 {
+		t.Fatalf("litePanelResidueProbeCmd framed length = %d, want <= 480", framed)
+	}
+	for _, shellBin := range shells {
+		for _, tc := range []struct {
+			name  string
+			setup func(t *testing.T, dir string)
+			want  string
+		}{
+			{
+				name:  "missing_lite_dir",
+				setup: func(t *testing.T, dir string) { _ = os.RemoveAll(dir) },
+				want:  "no",
+			},
+			{
+				name: "ssh_only_without_bin",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, "ssh"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "no",
+			},
+			{
+				name: "legacy_ssh_only_with_empty_bin_dir",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, "ssh"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "no",
+			},
+			{
+				name: "bin_contains_binary",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "bin", "zteplus-lite.xz"), []byte("xz"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+			{
+				name: "bin_contains_dotfile",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "bin", ".tmp"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+			{
+				name: "bin_contains_double_dot_file",
+				setup: func(t *testing.T, dir string) {
+					if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "bin", "..tmp"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+			{
+				name: "bin_is_symlink",
+				setup: func(t *testing.T, dir string) {
+					if err := os.Symlink("/nonexistent", filepath.Join(dir, "bin")); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+			{
+				name: "bin_is_regular_file",
+				setup: func(t *testing.T, dir string) {
+					if err := os.WriteFile(filepath.Join(dir, "bin"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+			{
+				name: "config_json_exists",
+				setup: func(t *testing.T, dir string) {
+					if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+				want: "yes",
+			},
+		} {
+			t.Run(filepath.Base(shellBin)+"/"+tc.name, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), "zteplus-lite")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				tc.setup(t, dir)
+				cmd := strings.Replace(baseCmd, LiteDir, shellQuote(dir), 1)
+				out, err := exec.Command(shellBin, "-c", cmd).CombinedOutput()
+				if err != nil {
+					t.Fatalf("%s -c failed: %v, out=%q", shellBin, err, string(out))
+				}
+				if got := strings.TrimSpace(string(out)); got != tc.want {
+					t.Fatalf("probe(%s) = %q, want %q (cmd=%s)", tc.name, got, tc.want, cmd)
+				}
+			})
+		}
+	}
+}

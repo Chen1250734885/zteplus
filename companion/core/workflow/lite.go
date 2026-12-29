@@ -2300,7 +2300,7 @@ func uploadLiteSSHTree(ctx context.Context, tr Transport, host string, dropbearX
 
 func uploadLiteSSHTreeTracked(ctx context.Context, tr Transport, host string, dropbearXZ []byte, authorizedLine string, replaceAllKeys bool, dropbearXZDone *bool) error {
 	ctx = withLiteHTTPPullState(ctx)
-	for _, dir := range []string{LiteDir, LiteSSHDir, LiteBinDir, LiteHookDir, LiteHookDir + "/bin"} {
+	for _, dir := range []string{LiteDir, LiteSSHDir, LiteHookDir, LiteHookDir + "/bin"} {
 		if out, errOut, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+dir, liteTelnetWriteTimeout); err != nil {
 			return err
 		} else if code != 0 {
@@ -3426,13 +3426,22 @@ var litePanelArtifactPaths = []string{
 }
 
 func litePanelResidueProbeCmd() string {
-	// Keep compact (< 250 B unframed, < 360 B framed) for E2631 BusyBox Telnet.
-	rels := make([]string, 0, len(litePanelArtifactPaths))
+	// Keep compact (< 384 B unframed, < 480 B framed) for E2631 BusyBox Telnet.
+	// Legacy SSH-only installs pre-created an empty /status/zteplus-lite/bin dir;
+	// treat bin as panel presence only when non-empty, symlinked, or non-directory.
+	rels := make([]string, 0, len(litePanelArtifactPaths)+2)
 	prefix := LiteDir + "/"
+	binRel := strings.TrimPrefix(LiteBinDir, prefix)
 	for _, p := range litePanelArtifactPaths {
-		rels = append(rels, strings.TrimPrefix(p, prefix))
+		rel := strings.TrimPrefix(p, prefix)
+		if rel == binRel {
+			continue
+		}
+		rels = append(rels, rel)
 	}
-	return "d=" + LiteDir + ";for p in " + strings.Join(rels, " ") + `;do [ -e "$d/$p" ]||[ -L "$d/$p" ]&&{ echo yes;exit 0;};done;echo no`
+	rels = append(rels, binRel+"/*", binRel+"/.[!.]*", binRel+"/..?*")
+	return "cd " + LiteDir + " 2>/dev/null||{ echo no;exit 0;};for p in " + strings.Join(rels, " ") +
+		`;do [ -e "$p" ]||[ -L "$p" ]&&{ echo yes;exit 0;};done;[ -L ` + binRel + ` ]||{ [ -e ` + binRel + ` ]&&[ ! -d ` + binRel + ` ];}&&echo yes||echo no`
 }
 
 func probeLitePanelInstalled(ctx context.Context, tr Transport) bool {
