@@ -177,16 +177,19 @@ func (u *upstream) ewmaMS() float64 { return float64(u.metrics.ewma.Load()) / 10
 
 // resolver owns the candidate list, the cache and the shared transports.
 type resolver struct {
-	strategy  string
-	upstreams []*upstream
-	stock     *upstream
-	cache     *Cache
-	now       func() time.Time
-	http      *http.Client
-	caFile    string
-	roots     *x509.CertPool
-	bootstrap func(context.Context, string) ([]string, error)
-	dialer    *net.Dialer
+	strategy   string
+	upstreams  []*upstream
+	stock      *upstream
+	cache      *Cache
+	now        func() time.Time
+	httpMu     sync.RWMutex
+	http       *http.Client
+	customHTTP bool
+	lastReset  time.Time
+	caFile     string
+	roots      *x509.CertPool
+	bootstrap  func(context.Context, string) ([]string, error)
+	dialer     *net.Dialer
 	// tlsSessions caches DoT session tickets so repeated handshakes skip a
 	// full ECDHE key exchange on the dual-core A53.
 	tlsSessions tls.ClientSessionCache
@@ -330,26 +333,68 @@ func (r *resolver) loadRoots() {
 // setup builds the shared HTTP transport.  It is called after the resolver is
 // installed so tests can inject an HTTPClient / Dialer first.
 func (r *resolver) setup() {
-	if r.http == nil {
-		dial := r.dialer
-		if dial == nil {
-			dial = &net.Dialer{Timeout: upstreamTimeout, KeepAlive: 30 * time.Second}
-		}
-		tr := &http.Transport{
-			Proxy:                 nil,
-			DialContext:           r.dialContext(dial),
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          4,
-			IdleConnTimeout:       60 * time.Second,
-			TLSHandshakeTimeout:   upstreamTimeout,
-			ResponseHeaderTimeout: upstreamTimeout,
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				RootCAs:            r.roots,
-				ClientSessionCache: r.tlsSessions,
-			},
-		}
-		r.http = &http.Client{Transport: tr, Timeout: upstreamTimeout}
+	if r.http != nil {
+		r.customHTTP = true
+		return
+	}
+	r.http = r.newHTTPClient()
+}
+
+func (r *resolver) newHTTPClient() *http.Client {
+	dial := r.dialer
+	if dial == nil {
+		dial = &net.Dialer{Timeout: upstreamTimeout, KeepAlive: 30 * time.Second}
+	}
+	tr := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           r.dialContext(dial),
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   upstreamTimeout,
+		ResponseHeaderTimeout: upstreamTimeout,
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			RootCAs:            r.roots,
+			ClientSessionCache: r.tlsSessions,
+		},
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 15 * time.Second,
+			PingTimeout:     3 * time.Second,
+		},
+	}
+	return &http.Client{Transport: tr, Timeout: upstreamTimeout}
+}
+
+func (r *resolver) getHTTPClient() *http.Client {
+	if r == nil {
+		return nil
+	}
+	r.httpMu.RLock()
+	c := r.http
+	r.httpMu.RUnlock()
+	return c
+}
+
+// resetTransport replaces the shared DoH transport so blackholed HTTP/2 TCP
+// connections (e.g. after an overnight PPPoE redial / WAN IP change) are
+// abandoned immediately instead of stalling subsequent streams.
+func (r *resolver) resetTransport(force bool) {
+	if r == nil || r.customHTTP {
+		return
+	}
+	r.httpMu.Lock()
+	now := r.now()
+	if !force && !r.lastReset.IsZero() && now.Sub(r.lastReset) < 5*time.Second {
+		r.httpMu.Unlock()
+		return
+	}
+	r.lastReset = now
+	old := r.http
+	r.http = r.newHTTPClient()
+	r.httpMu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
 	}
 }
 
@@ -382,8 +427,8 @@ func (r *resolver) dialContext(dial *net.Dialer) func(context.Context, string, s
 
 // Close releases idle connections (called when the config is replaced).
 func (r *resolver) Close() {
-	if r != nil && r.http != nil {
-		r.http.CloseIdleConnections()
+	if c := r.getHTTPClient(); c != nil {
+		c.CloseIdleConnections()
 	}
 }
 
@@ -672,6 +717,11 @@ func (r *resolver) attempt(ctx context.Context, u *upstream, query []byte, netwo
 			return nil, err
 		}
 		u.metrics.recordFailure(err, r.now())
+		if u.kind == kindDoH {
+			if fails := u.metrics.consecutiveFails.Load(); fails >= failThreshold && fails%failThreshold == 0 {
+				r.resetTransport(false)
+			}
+		}
 		return nil, err
 	}
 	if !validAnswer(resp) {
@@ -873,7 +923,8 @@ func writeFramed(conn net.Conn, query []byte) ([]byte, error) {
 }
 
 func (r *resolver) exchangeDoH(ctx context.Context, u *upstream, query []byte) ([]byte, error) {
-	if r.http == nil {
+	client := r.getHTTPClient()
+	if client == nil {
 		return nil, errors.New("dnsguard: DoH transport unavailable")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.url.String(), bytes.NewReader(query))
@@ -882,7 +933,7 @@ func (r *resolver) exchangeDoH(ctx context.Context, u *upstream, query []byte) (
 	}
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
-	resp, err := r.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

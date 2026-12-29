@@ -2010,6 +2010,9 @@ func (a *App) publishWANEvent(wan model.WANStatus) {
 	if !emit {
 		return
 	}
+	if a.dns != nil {
+		a.dns.ResetUpstreams()
+	}
 	if up {
 		a.maybeRetrySNTP(a.sntpParentCtx(), true)
 	}
@@ -2952,7 +2955,18 @@ func (a *App) Adblock() model.AdblockStatus { return a.adblockStatus(a.store.Get
 func (a *App) adblockStatus(cfg config.Config) model.AdblockStatus {
 	st := a.dns.Status(cfg.Adblock.Enabled)
 	st.SmartRunning = false
-	st.RealRunning = cfg.Adblock.Enabled && a.dns.Running()
+	running := a.dns.Running()
+	st.RealRunning = cfg.Adblock.Enabled && running
+	samples, failed, _ := a.dns.RecentOutcomes()
+	st.DNSState = dnsState(a.localDNSNeeded(cfg), a.safeMode.Load(), running, samples, failed)
+	// Keep the card consistent with the alert until we see a successful reply.
+	if samples == failed && (st.DNSState == "unknown" || st.DNSState == "errors") {
+		a.health.mu.Lock()
+		if a.health.active["dns_upstream_failed"] {
+			st.DNSState = "failed"
+		}
+		a.health.mu.Unlock()
+	}
 	st.CaptureActive = !a.safeMode.Load() && cfg.Adblock.Enabled && a.dnsCaptureActive() && st.RealRunning
 	st.AntiDOT = cfg.Dataplane.AntiDOT
 	st.QuicReject = cfg.Dataplane.QuicReject

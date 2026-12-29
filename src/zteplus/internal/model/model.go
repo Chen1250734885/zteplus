@@ -254,6 +254,7 @@ type AdblockStatus struct {
 	SmartRunning     bool       `json:"smart_running"`
 	RealRunning      bool       `json:"real_running"`
 	CaptureActive    bool       `json:"capture_active"`
+	DNSState         string     `json:"dns_state,omitempty"`
 	Enabled          bool       `json:"enabled"`
 	Paused           bool       `json:"paused"`
 	PausedUntil      *time.Time `json:"paused_until,omitempty"`
