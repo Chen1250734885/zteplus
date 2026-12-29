@@ -413,7 +413,7 @@ document.addEventListener("keydown", e => {
   el("gateHost").value = "192.168.8.1";
   ui.syncGatePasswordPlaceholder();
   assert.equal(el("gatePassword").required, true);
-  assert.equal(el("gatePassword").placeholder, "请输入路由器原厂后台密码");
+  assert.equal(el("gatePassword").placeholder, "打开 192.168.5.1 登录后台的密码（改过填新密码，非 Wi-Fi 密码）");
   ui.showGate("密码错误");
   assert.equal(el("gateHost").value, "192.168.8.1");
   assert.doesNotMatch(el("gate-hints").textContent, /切勿重复提交/);

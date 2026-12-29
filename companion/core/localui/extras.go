@@ -2,6 +2,7 @@ package localui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"zteplus-companion/core/workflow"
@@ -469,6 +471,18 @@ func (s *server) activeRouterProduct(last *workflow.InspectResult) string {
 	return "zteplus"
 }
 
+// Keep one signed manifest, scoped to the current UI session and source.
+// Replay it through CheckUpdates so signature and live version checks still run.
+type cachedManifest struct {
+	session chan struct{}
+	source  [3]string
+	at      time.Time
+	data    []byte
+	mirror  string
+}
+
+var updateManifest atomic.Pointer[cachedManifest]
+
 // handleUpdatesCheck performs a gentle, signed manifest check against GitHub
 // Releases (with configured mirror fallback) and reports whether a newer
 // version of zteplus-tool or the router zteplus daemon is available.
@@ -503,7 +517,21 @@ func (s *server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 	targetOS, targetArch := s.resolveToolTarget()
 	mirrorMode := firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("mirror_mode")), cfg.MirrorMode, "auto")
 	mirrorPrefix := firstNonEmpty(strings.TrimSpace(r.URL.Query().Get("mirror_prefix")), cfg.MirrorPrefix)
-	res, err := workflow.CheckUpdates(r.Context(), s.deps, workflow.UpdateCheckOptions{
+	deps := s.deps
+	entry := &cachedManifest{session: s.shutdownCh, source: [3]string{cfg.ManifestURL, mirrorMode, mirrorPrefix}, at: time.Now()}
+	cached := updateManifest.Load()
+	hit := r.URL.Query().Get("manual") != "1" && cached != nil && cached.session == entry.session &&
+		cached.source == entry.source && entry.at.Sub(cached.at) < 5*time.Minute
+	if hit {
+		deps.DownloadArtifact = func(context.Context, string, string) ([]byte, error) { return cached.data, nil }
+	} else if download := deps.DownloadArtifact; download != nil {
+		deps.DownloadArtifact = func(ctx context.Context, url, sha string) ([]byte, error) {
+			data, err := download(ctx, url, sha)
+			entry.data = data
+			return data, err
+		}
+	}
+	res, err := workflow.CheckUpdates(r.Context(), deps, workflow.UpdateCheckOptions{
 		ManifestURL:          cfg.ManifestURL,
 		MirrorMode:           mirrorMode,
 		MirrorPrefix:         mirrorPrefix,
@@ -521,6 +549,18 @@ func (s *server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 			"error":  workflow.Redact(err.Error()),
 		})
 		return
+	}
+	if hit {
+		res.UsedMirror = cached.mirror
+	} else {
+		// Custom sources can pass CheckUpdates without a signature.
+		var manifest struct {
+			Signature string `json:"manifest_signature"`
+		}
+		if json.Unmarshal(entry.data, &manifest) == nil && strings.TrimSpace(manifest.Signature) != "" {
+			entry.mirror = res.UsedMirror
+			updateManifest.CompareAndSwap(cached, entry)
+		}
 	}
 	if targetOS == "ios" || (targetOS == "android" && s.hooks.InstallAPK == nil) {
 		res.SelfUpdateSupported = false

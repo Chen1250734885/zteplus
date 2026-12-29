@@ -59,6 +59,7 @@ async function page(statuses, platform = "android") {
   const window = element("window");
   window.location = {search:"",protocol:"http:"};
   const calls = [], timers = [];
+  let manualResponse, installResponse;
   let inspection = {ok:true, data:disconnected};
   const count = path => calls.filter(p=>p===path).length;
   async function fetch(path, opts) {
@@ -72,13 +73,19 @@ async function page(statuses, platform = "android") {
     case "/api/backups": response.data = [{clean_stock:true, download_url:download}]; break;
     case "/api/connect": response.data = online; break;
     case "/api/inspect": response = inspection; break;
+    case "/api/updates/check?manual=1":
+      response.data = await manualResponse || {};
+      break;
     case "/api/updates/check?after_inspect=1":
     case "/api/updates/check":
       response.data = {current_router_version:"2.3.9", latest_version:"2.3.9",
         tool_update_available:count(path) === 1, router_update_available:false};
       break;
     case "/api/reconnect/close": assert.equal(JSON.parse(opts.body).receipt,"demo"); break;
-    case "/api/install": throw new Error("response dropped");
+    case "/api/install":
+      if (!installResponse) throw new Error("response dropped");
+      response = installResponse;
+      break;
     case "/api/stock-tuning/rollback":
       assert.equal(JSON.parse(opts.body).dry_run, true);
       response.data = {restored_count:1};
@@ -93,6 +100,7 @@ async function page(statuses, platform = "android") {
   document.fire("DOMContentLoaded");
   await tick();
   return {get, window, document, count, calls, setInspection(value){inspection=value;},
+    setManual(value){manualResponse=value;}, setInstall(value){installResponse=value;},
     async timer(delay) {
       const i = timers.findIndex(t=>t.delay===delay);
       assert.ok(i>=0,"missing timer "+delay);
@@ -131,13 +139,32 @@ async function page(statuses, platform = "android") {
   assert.equal(ios.get("btn-upgrade-router").hidden, true);
   ios.get("btn-about-check-update").fire();
   await tick();
-  assert.equal(ios.count("/api/updates/check"), 2);
+  assert.equal(ios.count("/api/updates/check?manual=1"), 1);
   assert.equal(ios.get("update-banner").hidden, true);
+  let finishManual;
+  ios.setManual(new Promise(resolve => { finishManual = resolve; }));
+  ios.get("btn-about-check-update").fire();
+  await tick();
   ios.setInspection({ok:true,data:online});
   ios.get("btn-inspect").fire();
   await tick();
   assert.equal(ios.count("/api/updates/check?after_inspect=1"), 1);
-  assert.equal(ios.count("/api/updates/check"), 2);
+  finishManual({router_update_available:true, latest_version:"2.3.9"});
+  await tick();
+  assert.match(ios.get("about-update-text").textContent, /路由器端 ZTEPlus v2\.3\.9 已是最新/);
+  assert.equal(ios.get("btn-upgrade-router").hidden, true);
+  ios.get("aboutAutoCheckUpdate").checked = false;
+  ios.setManual({router_update_available:true, latest_version:"2.3.9"});
+  ios.get("btn-about-check-update").fire();
+  await tick();
+  assert.equal(ios.get("btn-upgrade-router").hidden, false);
+  ios.setInstall({ok:true,data:{}});
+  ios.get("btn-upgrade-router").fire();
+  await tick();
+  assert.equal(ios.count("/api/install"), 1);
+  await ios.timer(500);
+  assert.equal(ios.count("/api/updates/check?after_inspect=1"), 2);
+  assert.equal(ios.get("update-banner").hidden, true);
 
   const gui = await page([{ok:true,running:false}]);
   const {get, count} = gui;

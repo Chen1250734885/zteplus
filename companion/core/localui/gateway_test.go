@@ -1092,7 +1092,7 @@ async function flush() {
   h2.el("gateHost").fire("input");
   assert.equal(h2.el("gatePassword").value, "");
   assert.equal(h2.el("gatePassword").required, true);
-  assert.equal(h2.el("gatePassword").placeholder, "请输入路由器原厂后台密码");
+  assert.equal(h2.el("gatePassword").placeholder, "打开 192.168.5.1 登录后台的密码（改过填新密码，非 Wi-Fi 密码）");
 
   h2.el("connect-form").fire("submit");
   await flush();

@@ -112,14 +112,14 @@ func DefaultDepsWithOptions(opts DepsOptions) workflow.Deps {
 }
 
 // ProbeConsoleHTTP verifies that the ZTEPlus console on host:port responds to
-// GET /api/v1/auth/state with HTTP 200 and a JSON object.
+// GET /api/v1/auth/state with HTTP 200 and a versioned auth state.
 func ProbeConsoleHTTP(ctx context.Context, host string, port int, timeout time.Duration) error {
 	_, err := ProbeConsoleVersion(ctx, host, port, timeout)
 	return err
 }
 
 // ProbeConsoleVersion verifies GET /api/v1/auth/state on host:port and returns
-// the running daemon's reported version string when present.
+// the running daemon's reported version string.
 func ProbeConsoleVersion(ctx context.Context, host string, port int, timeout time.Duration) (string, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -132,7 +132,8 @@ func ProbeConsoleVersion(ctx context.Context, host string, port int, timeout tim
 		return "", err
 	}
 	client := &http.Client{
-		Timeout: timeout,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Timeout:   timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -153,10 +154,13 @@ func ProbeConsoleVersion(ctx context.Context, host string, port int, timeout tim
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", fmt.Errorf("invalid JSON response: %w", err)
 	}
-	if v, ok := payload["version"].(string); ok {
-		return strings.TrimSpace(v), nil
+	version, _ := payload["version"].(string)
+	_, auth := payload["authenticated"].(bool)
+	_, setup := payload["setup_required"].(bool)
+	if strings.TrimSpace(version) == "" || (!auth && !setup) {
+		return "", errors.New("invalid ZTEPlus auth state")
 	}
-	return "", nil
+	return strings.TrimSpace(version), nil
 }
 
 // DefaultKeyPath prefers <workDir>/keys/zteplus_ed25519, then searches legacy

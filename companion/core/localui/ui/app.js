@@ -146,6 +146,7 @@
     lastUpdateCheckAt: "",
     lastUpdateAttemptAt: 0,
     checkingUpdates: false,
+    updateCheckSeq: 0,
     diagMarkdown: "",
     capabilities: {
       platform: "",
@@ -1336,7 +1337,7 @@
       pw.placeholder = "已保存加密密码（留空直接连接，或输入新密码）";
       pw.required = false;
     } else {
-      pw.placeholder = "请输入路由器原厂后台密码";
+      pw.placeholder = "打开 192.168.5.1 登录后台的密码（改过填新密码，非 Wi-Fi 密码）";
       pw.required = true;
     }
   }
@@ -3055,7 +3056,7 @@
     }).then(function (res) {
       if (res && res.ok && res.data) {
         renderStatus(res.data, res.reconnect);
-        if (!o.preserveFailure) { checkForUpdatesQuiet("inspect"); }
+        if (!o.preserveFailure) { checkForUpdatesQuiet(o.upgrade ? "upgrade" : "inspect"); }
         if (o.preserveFailure) {
           var d = res.data;
           var telOpen = !!(d.telnet && d.telnet.enabled);
@@ -3678,7 +3679,7 @@
         }
         var after = [refreshFiles(), refreshBackups(), discoverLocal(false)];
         if (shouldRefreshInspect && !res._noop) {
-          var inspectPromise = quietInspect(refreshDelay).then(function (checked) {
+          var inspectPromise = quietInspect(refreshDelay, { upgrade: kind === "upgrade-router" }).then(function (checked) {
             if (!lastInspectLoggedIn()) {
               var waitAdvice = checked
                 ? "设备正在重启或尚未恢复连接，工具箱会自动等待上线并重新检测…"
@@ -4685,6 +4686,8 @@
       }
       if (info.router_update_available) {
         lines.push("路由器端 " + routerName + " 可平滑升级至 " + latestRouter);
+      } else if (info.current_router_version) {
+        lines.push("路由器端 " + routerName + " v" + info.current_router_version.replace(/^v/i, "") + " 已是最新");
       }
       text.textContent = lines.join("；") + "。";
     } else {
@@ -4837,8 +4840,11 @@
 
   function checkForUpdatesQuiet(source) {
     var manual = source === "manual";
-    if (!manual && $("aboutAutoCheckUpdate") && !$("aboutAutoCheckUpdate").checked) { return Promise.resolve(); }
-    if (state.checkingUpdates) { return Promise.resolve(); }
+    var inspected = source === "inspect" || source === "upgrade";
+    var refreshBanner = inspected && state.updateInfo && state.updateInfo.router_update_available;
+    if (!manual && source !== "upgrade" && !refreshBanner && $("aboutAutoCheckUpdate") && !$("aboutAutoCheckUpdate").checked) { return Promise.resolve(); }
+    if (state.checkingUpdates && !inspected) { return Promise.resolve(); }
+    var seq = ++state.updateCheckSeq;
     state.checkingUpdates = true;
     state.lastUpdateAttemptAt = Date.now();
     var chkBtn = $("btn-about-check-update");
@@ -4846,9 +4852,10 @@
       chkBtn.disabled = true;
       chkBtn.textContent = "检查中…";
     }
-    return apiFetch("/api/updates/check" + (source === "inspect" ? "?after_inspect=1" : ""))
+    return apiFetch("/api/updates/check" + (manual ? "?manual=1" : inspected ? "?after_inspect=1" : ""))
       .then(function (resp) { return resp.json(); })
       .then(function (res) {
+        if (seq !== state.updateCheckSeq) { return; }
         if (res && res.ok && res.data) {
           state.updateStatus = res.data.status || ((res.data.tool_update_available || res.data.router_update_available) ? "update_available" : "up_to_date");
           state.lastUpdateCheckAt = new Date().toISOString();
@@ -4872,6 +4879,7 @@
         }
       })
       .catch(function (err) {
+        if (seq !== state.updateCheckSeq) { return; }
         state.updateStatus = "source_unreachable";
         if (manual) {
           var msg = (err && err.message) || "网络不可达";
@@ -4880,6 +4888,7 @@
         }
       })
       .then(function () {
+        if (seq !== state.updateCheckSeq) { return; }
         state.checkingUpdates = false;
         if (chkBtn) {
           chkBtn.disabled = false;

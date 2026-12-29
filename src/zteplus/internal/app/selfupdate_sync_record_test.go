@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -102,5 +103,33 @@ func TestSyncInstallRecordVersionPreservesFieldsAndSkipsMissing(t *testing.T) {
 	}
 	if filepath.Base(a.installRecordPath()) != "install-record.json" {
 		t.Fatalf("unexpected path: %s", a.installRecordPath())
+	}
+}
+
+func TestSyncInstallRecordBootSkipsCurrentELF(t *testing.T) {
+	a := newFeatureApp(t, nil, nil)
+	var state updateStateDisk
+	state.TargetVersion = currentReleaseVersion()
+	state.TargetELFSHA256 = "force-verification"
+	if err := a.writeUpdateStateDisk(state); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	a.opts.UpdateSelfExecutable = func() (string, error) {
+		calls++
+		return "", os.ErrNotExist
+	}
+	for _, version := range []string{"v" + state.TargetVersion, "0.0.0"} {
+		raw, _ := json.Marshal(map[string]string{"version": version})
+		if err := os.WriteFile(a.installRecordPath(), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.maybeStartUpdateConfirm(context.Background())
+		if version != "0.0.0" && calls != 0 {
+			t.Fatal("current install record triggered ELF verification")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("stale record: executable lookups = %d, want 1", calls)
 	}
 }

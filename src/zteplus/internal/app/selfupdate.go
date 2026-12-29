@@ -156,6 +156,22 @@ func (a *App) installRecordPath() string {
 	return filepath.Join(filepath.Dir(a.binDir), "install-record.json")
 }
 
+// Avoid hashing the running ELF on ordinary boots with an up-to-date record.
+func (a *App) installRecordNeedsVersionSync(want string) bool {
+	want = strings.TrimPrefix(strings.TrimSpace(want), "v")
+	path := a.installRecordPath()
+	st, ok := regularFile(path)
+	if want == "" || want == "未知版本" || !ok || st.Size() <= 0 || st.Size() > 64<<10 {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	var record struct {
+		Version *string `json:"version"`
+	}
+	return err == nil && json.Unmarshal(raw, &record) == nil && record.Version != nil &&
+		strings.TrimPrefix(strings.TrimSpace(*record.Version), "v") != want
+}
+
 // syncInstallRecordVersion keeps companion's install-record.json version in
 // sync after router-side OTA confirmation or rollback so desktop/mobile
 // toolboxes do not keep reporting stale router versions. Best-effort and
@@ -3707,12 +3723,14 @@ func (a *App) ConfirmUpdate(ctx context.Context) (outcomeValue server.UpdateResu
 	}
 	a.updatePendingFlag.Store(false)
 	if confirming {
-		a.syncInstallRecordVersion(currentReleaseVersion())
 		a.pluginTrialConfirmed()
 	}
 	var freed int64
 	if !state.Pending {
 		freed = a.reclaimUpdateBackupLocked()
+	}
+	if confirming {
+		a.syncInstallRecordVersion(currentReleaseVersion())
 	}
 	a.removeLegacyPreUpdateConfig()
 	return server.UpdateResult{OK: true, Pending: state.Pending, FreedBytes: freed, State: state.UpdateState}, nil
@@ -3850,11 +3868,14 @@ func (a *App) rollbackUpdate(ctx context.Context, reason string, expected *updat
 			oldPkgBakCopiedBytes = curPkgStat.Size()
 		}
 	}
-	defer func() {
+	removeOldBackup := func() {
 		if oldPkgBak != "" {
-			_ = os.Remove(oldPkgBak)
+			if os.Remove(oldPkgBak) == nil {
+				oldPkgBak = ""
+			}
 		}
-	}()
+	}
+	defer removeOldBackup()
 	restoreFlash := func() error {
 		var restoreErrs []error
 		if oldPkgBak != "" {
@@ -3913,6 +3934,7 @@ func (a *App) rollbackUpdate(ctx context.Context, reason string, expected *updat
 		return server.UpdateResult{}, err
 	}
 	rollbackCommitted = true
+	removeOldBackup()
 	a.syncInstallRecordVersion(state.PreviousVersion)
 	a.pluginHost.restarting.Store(true)
 	a.updatePendingFlag.Store(false)
@@ -3989,11 +4011,14 @@ func (a *App) rollbackUpdateDirectELF(cfg config.Config, reason string) (server.
 			oldBak = bak
 		}
 	}
-	defer func() {
+	removeOldBackup := func() {
 		if oldBak != "" {
-			_ = os.Remove(oldBak)
+			if os.Remove(oldBak) == nil {
+				oldBak = ""
+			}
 		}
-	}()
+	}
+	defer removeOldBackup()
 
 	_ = os.Remove(targetNew)
 	if err := linkFileAtomic(backupPath, targetNew); err != nil {
@@ -4061,6 +4086,7 @@ func (a *App) rollbackUpdateDirectELF(cfg config.Config, reason string) (server.
 		return server.UpdateResult{}, err
 	}
 	_ = os.Remove(filepath.Join(cfg.RuntimeDir, "bin", "zteplus.next"))
+	removeOldBackup()
 	a.syncInstallRecordVersion(state.PreviousVersion)
 	a.pluginHost.restarting.Store(true)
 	a.updatePendingFlag.Store(false)
@@ -4308,7 +4334,7 @@ func (a *App) maybeStartUpdateConfirm(ctx context.Context) {
 	if err != nil || !exists || !state.Pending {
 		if err == nil {
 			a.updatePendingFlag.Store(false)
-			if exists && !state.Pending && strings.TrimSpace(state.TargetVersion) != "" {
+			if exists && strings.TrimSpace(state.TargetVersion) != "" && a.installRecordNeedsVersionSync(currentReleaseVersion()) {
 				if vErr := a.verifyRunningUpdateBinary(state); vErr == nil {
 					a.syncInstallRecordVersion(currentReleaseVersion())
 				}
@@ -4531,10 +4557,10 @@ func (a *App) autoConfirmUpdate(ctx context.Context, delay time.Duration) {
 		return
 	}
 	a.updatePendingFlag.Store(false)
-	a.syncInstallRecordVersion(currentReleaseVersion())
 	a.pluginTrialConfirmed()
 	if freed := a.reclaimUpdateBackupLocked(); freed > 0 && a.log != nil {
 		a.log.Printf("update: auto-confirmed; reclaimed %d bytes of previous backup", freed)
 	}
+	a.syncInstallRecordVersion(currentReleaseVersion())
 	a.removeLegacyPreUpdateConfig()
 }

@@ -10,7 +10,7 @@ struct CompanionWebView: UIViewRepresentable {
     let onToast: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(allowedPort: allowedPort, onToast: onToast)
+        Coordinator(allowedPort: allowedPort, resumeSequence: resumeSequence, onToast: onToast)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -57,11 +57,12 @@ struct CompanionWebView: UIViewRepresentable {
 
         private var startup = BootstrapRetry()
         private var retryWorkItem: DispatchWorkItem?
-        private var lastResumeSequence: Int = 0
+        private var lastResumeSequence: Int
         private var activeDownloads: [ObjectIdentifier: (download: WKDownload, dirURL: URL?, fileURL: URL?)] = [:]
         private var pendingCleanupDirs: Set<URL> = []
 
-        init(allowedPort: Int, onToast: @escaping (String) -> Void) {
+        init(allowedPort: Int, resumeSequence: Int, onToast: @escaping (String) -> Void) {
+            self.lastResumeSequence = resumeSequence
             self.allowedPort = allowedPort
             self.onToast = onToast
         }
@@ -79,7 +80,7 @@ struct CompanionWebView: UIViewRepresentable {
         }
 
         func notifyResumeIfNeeded(_ sequence: Int, in webView: WKWebView) {
-            guard sequence > lastResumeSequence else { return }
+            guard sequence != lastResumeSequence else { return }
             lastResumeSequence = sequence
             guard let currentURL = webView.url,
                   NavigationPolicy.isAllowedLoopbackURL(currentURL, allowedPort: allowedPort) else {

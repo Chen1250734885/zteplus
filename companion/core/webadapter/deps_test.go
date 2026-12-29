@@ -78,6 +78,13 @@ func TestProbeConsoleHTTP(t *testing.T) {
 		t.Fatal("DefaultDeps().ProbeConsoleVersion is nil")
 	}
 
+	// A LAN probe must never invoke the desktop's default proxy policy.
+	previous := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) {
+		return nil, context.Canceled
+	}}
+	defer func() { http.DefaultTransport = previous }()
+
 	status := http.StatusOK
 	body := `{"setup_required":true,"authenticated":false,"version":"2.3.9"}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +112,23 @@ func TestProbeConsoleHTTP(t *testing.T) {
 	ver, err := ProbeConsoleVersion(context.Background(), host, port, 2*time.Second)
 	if err != nil || ver != "2.3.9" {
 		t.Fatalf("ProbeConsoleVersion(200 JSON) = (%q, %v), want (2.3.9, nil)", ver, err)
+	}
+
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"version":"2.3.9","authenticated":false}`, true},
+		{`{"version":"2.3.9","setup_required":false}`, true},
+		{`{"version":"2.3.9"}`, false},
+		{`{"version":"2.3.9","authenticated":"true"}`, false},
+		{`{"version":" ","setup_required":true}`, false},
+		{`{"authenticated":true}`, false},
+	} {
+		body = tc.body
+		if _, err := ProbeConsoleVersion(context.Background(), host, port, 2*time.Second); (err == nil) != tc.valid {
+			t.Fatalf("auth state %s: %v", body, err)
+		}
 	}
 
 	status = http.StatusServiceUnavailable

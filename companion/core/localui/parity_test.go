@@ -387,12 +387,31 @@ func TestUpdatesCheckPassesRouterProductForLiteAndFull(t *testing.T) {
 		ZTEPlus: workflow.PluginFact{ConsoleOpen: true, Version: "1.1.0"},
 	}
 	srv := setup(noLiteManifest, last, "", false)
+	downloads := 0
+	srv.deps.DownloadArtifact = func(context.Context, string, string) ([]byte, error) {
+		downloads++
+		return noLiteManifest, nil
+	}
 	if got := request(srv, "?after_inspect=1"); got.CurrentRouterVersion != "1.1.0" {
 		t.Fatalf("post-inspection check repeated the version probe: %+v", got)
 	}
 	res = request(srv, "")
 	if res.CurrentRouterVersion != "1.3.0" || res.RouterUpdateAvailable || !res.ToolUpdateAvailable {
 		t.Fatalf("after web OTA, expected only a tool update: %+v", res)
+	}
+	if downloads != 1 {
+		t.Fatalf("resume downloaded manifest %d times, want 1", downloads)
+	}
+	request(srv, "?manual=1")
+	if downloads != 2 {
+		t.Fatal("manual check reused cached manifest")
+	}
+	expired := *updateManifest.Load()
+	expired.at = time.Now().Add(-5 * time.Minute)
+	updateManifest.Store(&expired)
+	request(srv, "")
+	if downloads != 3 {
+		t.Fatal("expired manifest reused")
 	}
 	offline := func(context.Context, string, int, time.Duration) (string, error) {
 		return "", context.DeadlineExceeded
