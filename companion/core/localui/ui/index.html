@@ -107,6 +107,7 @@
             <option value="sr6001t">中兴巡天青春版 AX1500（ZXSLC SR6001_T · 仅基础工具箱）</option>
             <option value="e2631t">中兴巡天 AX3000T（ZXHN E2631_T · 仅基础工具箱）</option>
           </select>
+          <div id="gateProfileHint" class="muted" hidden></div>
         </div>
         <div class="field compact">
           <span>SSH 私钥</span>
@@ -710,6 +711,10 @@
     <h2 id="dialog-title">确认</h2>
     <p id="dialog-text" class="muted"></p>
     <div id="dialog-plan" class="plan-box" hidden></div>
+    <label id="dialog-ack-wrap" class="check dialog-ack" hidden>
+      <input id="dialog-ack" type="checkbox">
+      <span id="dialog-ack-text"></span>
+    </label>
     <div class="row end">
       <button id="dialog-cancel" value="cancel" class="ghost small" type="submit">取消</button>
       <button id="dialog-ok" value="ok" class="danger small" type="submit">确认</button>

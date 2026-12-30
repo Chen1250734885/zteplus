@@ -74,10 +74,11 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 	Emit(emit, StepBackup, TotalSteps, "登录成功", "", LevelInfo, 20)
 
 	webFirmware, serial := "", ""
-	webProfileID := ""
+	webModel, webProfileID := "", ""
 	profileMatchedByWeb := false
 	if info, infoErr := web.DeviceInfo(ctx); infoErr == nil {
 		serial = info.Serial
+		webModel = strings.TrimSpace(info.Model)
 		webFirmware = strings.TrimSpace(info.Firmware)
 		if matched, ok := ztecfg.ProfileByBoardOrModel(info.Model, ""); ok {
 			webProfileID = matched.ID
@@ -87,6 +88,8 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 			} else if !strings.EqualFold(matched.ID, profile.ID) {
 				return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器原厂页面报告机型为 %s（档案 %s），已中止备份", profile.ID, info.Model, matched.ID)
 			}
+		} else if autoProfile && ztecfg.HasExplicitBoardCode(webModel) {
+			return nil, fmt.Errorf("workflow: 路由器原厂页面报告未登记机型 %q，自动识别已中止备份；如确认同平台并愿自担风险尝试，请手动选择固定机型档案", webModel)
 		}
 	}
 

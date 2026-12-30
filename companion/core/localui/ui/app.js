@@ -160,6 +160,7 @@
     },
     pendingUpload: null,
     cookieAuthOK: true,
+    forceTryAckKey: "",
   };
 
   function $(id) { return document.getElementById(id); }
@@ -1496,6 +1497,7 @@
         if ($("gateProfile") && state.profile.profile_id) {
           $("gateProfile").value = state.profile.profile_id;
         }
+        syncGateProfileHint();
         $("rememberPassword").checked = state.profile.remember_password !== false;
         $("autoBackup").checked = state.profile.auto_backup !== false;
       }
@@ -1581,7 +1583,7 @@
     var pkgNote = $("preset-pkg-note");
     if (pkgNote) {
       if (!caps.can_install) {
-        pkgNote.textContent = TIER1_BLOCKED_REASON;
+        pkgNote.textContent = capabilityBlockedReason(caps);
       } else if (isLite) {
         var liteName = liteArtifactNameForCaps(caps);
         var hasLite = !!(($("zteplusXz") && $("zteplusXz").value.trim()) || defaultLitePackageForCaps(d, caps));
@@ -1598,7 +1600,7 @@
     var keyNote = $("preset-key-note");
     if (keyNote) {
       if (!caps.can_ssh) {
-        keyNote.textContent = TIER1_BLOCKED_REASON;
+        keyNote.textContent = capabilityBlockedReason(caps);
         keyNote.title = "";
       } else {
         var activeKey = $("sshKey").value.trim() || (d && d.default_key) || "";
@@ -1616,6 +1618,72 @@
 
   var TIER1_BLOCKED_REASON = "该机型不支持扩展空间与自启平台，仅支持基础模式（配置备份校验、开关 Telnet 与导入备份还原）";
   var LITE_BETA_BLOCKED_REASON = "轻量版暂不支持工具箱免配置重置面板密码；已知密码请在 :9099 内修改，忘记密码可在工具箱勾选「重置为默认配置」修复重装";
+  var UNREGISTERED_BLOCKED_REASON = "当前设备型号暂未登记适配，自动识别模式已停用写入操作；可导出脱敏排障报告提交适配，或由熟悉硬件的玩家在登录页高级选项手动固定同平台档案后自担风险尝试";
+
+  function isUnregisteredAuto(data) {
+    return !!(data && data.unregistered && !data.profile_id);
+  }
+
+  function isUnregisteredPinned(data) {
+    return !!(data && data.unregistered && data.profile_id);
+  }
+
+  function syncGateProfileHint() {
+    var hint = $("gateProfileHint");
+    var sel = $("gateProfile");
+    if (!hint || !sel) { return; }
+    var val = sel.value || "auto";
+    if (val === "auto") {
+      hint.hidden = true;
+      hint.textContent = "";
+      return;
+    }
+    hint.textContent = "已手动固定机型档案；如对未登记设备强行套用，存在配置/分区不兼容风险，操作需自行承担后果。";
+    hint.hidden = false;
+  }
+
+  function forceTrySessionKey(data) {
+    if (!data) { return ""; }
+    return String(data.host || "") + "|" + String(data.model || "") + "|" + String(data.profile_id || "");
+  }
+
+  function confirmForceTryIfNeeded(actionKind) {
+    var data = state.lastInspect;
+    if (!isUnregisteredPinned(data)) {
+      return Promise.resolve(true);
+    }
+    var key = forceTrySessionKey(data);
+    if (key && state.forceTryAckKey === key) {
+      return Promise.resolve(true);
+    }
+    var profMeta = findProfileMeta(data.profile_id);
+    var profName = (profMeta && profMeta.display_name) ? profMeta.display_name : data.profile_id;
+    var reported = data.model ? String(data.model) : "未识别型号";
+    return confirmDialog(
+      "未登记机型强行套用风险提示与免责声明",
+      "检测到路由器上报型号「" + reported + "」不在「" + profName + "」的已登记适配范围内。\n继续执行属于实验性强行套用，请确认你已了解该设备的芯片、分区布局与风险。",
+      true,
+      {
+        kind: "list",
+        tone: "warn",
+        heading: "风险与免责须知",
+        items: [
+          "设备上报型号：" + reported + "（未登记适配）",
+          "当前强行套用档案：" + profName + "（" + data.profile_id + "）",
+          "底层安全兜底：写入前仍会强制校验原厂 config.bin 解码与往返冷备，密钥不符会自动中止",
+          "免责声明：不同机型在内存、闪存分区或自启机制上可能不兼容，强行写入可能导致配置异常、功能失效或需要重置路由器，继续操作即表示你愿自行承担全部风险与后果",
+        ],
+      },
+      false,
+      "已知晓风险，继续操作",
+      "我已知晓该机型未登记适配，强行套用存在风险，愿意自行承担全部后果"
+    ).then(function (ok) {
+      if (ok && key) {
+        state.forceTryAckKey = key;
+      }
+      return ok;
+    });
+  }
 
   var ACTION_CAPABILITY = {
     "quick-full": "can_install",
@@ -1773,6 +1841,7 @@
   }
 
   function capabilityBlockedReason(caps) {
+    if (caps && caps.tier === "unregistered") { return UNREGISTERED_BLOCKED_REASON; }
     return (caps && caps.tier === "lite_beta") ? LITE_BETA_BLOCKED_REASON : TIER1_BLOCKED_REASON;
   }
 
@@ -1811,6 +1880,22 @@
   }
 
   function resolveEffectiveCapabilities(data) {
+    if (isUnregisteredAuto(data)) {
+      return {
+        tier: "unregistered",
+        can_plugin_rescue: false,
+        can_ssh: false,
+        can_manage_ssh_keys: false,
+        ssh_authorized_keys_path: "",
+        can_install: false,
+        install_product: "",
+        lite_artifact_name: "",
+        can_reset_panel_password: false,
+        can_stock_tuning: false,
+        can_lock_upgrade: false,
+        can_restore_standard: false,
+      };
+    }
     if (data && typeof data === "object") {
       if (data.capabilities && typeof data.capabilities === "object") {
         return normalizeCapabilities(data.capabilities);
@@ -1899,7 +1984,7 @@
       descEl.textContent = isLite
         ? "在 /status/zteplus-lite 隔离目录安装轻量增强控制台，不修改原厂系统分区。"
         : (caps && !caps.can_install
-          ? TIER1_BLOCKED_REASON
+          ? capabilityBlockedReason(caps)
           : "在路由器扩展空间安装增强控制台，不修改原厂系统分区。");
     }
     var zteInput = $("zteplusXz");
@@ -2085,11 +2170,26 @@
       }
     }
 
+    var backupBtn = $("btn-backup");
+    if (backupBtn) {
+      if (caps.tier === "unregistered") {
+        backupBtn.disabled = true;
+        backupBtn.title = UNREGISTERED_BLOCKED_REASON;
+      } else if (!state.busy) {
+        backupBtn.disabled = false;
+        backupBtn.title = "";
+      }
+    }
+
     var fullBtns = document.querySelectorAll('button[data-action="restore-full"]');
     var cleanStock = loggedIn && !zteInstalled && !zteRunning && !sshOpen && !sshAuthed && !telnetOpen;
     for (var f = 0; f < fullBtns.length; f++) {
       var fb = fullBtns[f];
-      if (cleanStock && !restoreCfgVal) {
+      if (caps.tier === "unregistered") {
+        fb.disabled = true;
+        fb.textContent = "彻底恢复原厂（会重启）";
+        fb.title = UNREGISTERED_BLOCKED_REASON;
+      } else if (cleanStock && !restoreCfgVal) {
         fb.disabled = true;
         fb.textContent = "彻底恢复原厂（当前已是原厂）";
         fb.title = "当前已是原厂状态；如需导入旧备份，请展开上方选择文件";
@@ -2103,7 +2203,10 @@
     var telnetOnBtn = $("btn-telnet-on");
     var telnetOffBtn = $("btn-telnet-off");
     if (telnetOnBtn) {
-      if (telnetKnown && telnetOpen) {
+      if (caps.tier === "unregistered") {
+        telnetOnBtn.disabled = true;
+        telnetOnBtn.title = UNREGISTERED_BLOCKED_REASON;
+      } else if (telnetKnown && telnetOpen) {
         telnetOnBtn.disabled = true;
         telnetOnBtn.title = "Telnet 当前已开启";
       } else {
@@ -2112,7 +2215,10 @@
       }
     }
     if (telnetOffBtn) {
-      if (telnetKnown && !telnetOpen) {
+      if (caps.tier === "unregistered") {
+        telnetOffBtn.disabled = true;
+        telnetOffBtn.title = UNREGISTERED_BLOCKED_REASON;
+      } else if (telnetKnown && !telnetOpen) {
         telnetOffBtn.disabled = true;
         telnetOffBtn.title = "Telnet 当前已关闭";
       } else {
@@ -2201,6 +2307,26 @@
       pill.textContent = "待核对";
       title.textContent = "尚未登录原厂管理页或 SSH";
       text.textContent = "请核对设备、管理地址和登录信息后再检测。端口状态不能证明设备已恢复原厂。";
+      return;
+    }
+
+    if (isUnregisteredAuto(data)) {
+      box.hidden = false;
+      box.className = "guide warn";
+      pill.textContent = "未登记机型";
+      title.textContent = data.model ? ("当前设备「" + data.model + "」暂未登记适配") : "当前设备暂未登记适配";
+      text.textContent = "自动识别已停止套用默认机型，避免误写配置。可点击顶部「排障报告」导出脱敏信息提交适配；熟悉硬件且确认同平台的玩家，可在连接页「高级选项 → 路由器机型档案」手动指定固定机型后自担风险尝试。";
+      return;
+    }
+
+    if (isUnregisteredPinned(data)) {
+      var pinnedMeta = findProfileMeta(data.profile_id);
+      var pinnedLabel = (pinnedMeta && pinnedMeta.display_name) ? pinnedMeta.display_name : data.profile_id;
+      box.hidden = false;
+      box.className = "guide warn";
+      pill.textContent = "强行套用（风险自负）";
+      title.textContent = "正在强行套用 " + pinnedLabel;
+      text.textContent = "设备上报型号「" + (data.model || "未知") + "」未登记在该档案范围内。工具箱写入前仍会强制校验原厂 config.bin 解码与往返冷备，但不同机型的分区、内存与自启机制可能不兼容，继续操作需自行承担风险。";
       return;
     }
 
@@ -2516,9 +2642,21 @@
     var profilePill = $("profile-pill");
     var profMeta = findProfileMeta(data.profile_id);
     if (profilePill) {
-      if (data.profile_id) {
+      if (isUnregisteredAuto(data)) {
+        profilePill.className = "tag warn";
+        profilePill.textContent = data.model ? ("未登记机型 · " + data.model) : "未登记机型";
+        profilePill.title = "当前设备型号尚未登记适配，自动识别未套用其他机型档案";
+        profilePill.hidden = false;
+      } else if (isUnregisteredPinned(data)) {
+        var forcedLabel = (profMeta && profMeta.display_name) ? profMeta.display_name : data.profile_id;
+        profilePill.className = "tag warn";
+        profilePill.textContent = "未登记机型 · 强行套用 " + forcedLabel;
+        profilePill.title = "已手动固定档案 " + data.profile_id + " 强行尝试（风险自负）";
+        profilePill.hidden = false;
+      } else if (data.profile_id) {
         var pinned = !!(state.profile && state.profile.profile_pinned);
         var profLabel = (profMeta && profMeta.display_name) ? profMeta.display_name : data.profile_id;
+        profilePill.className = "tag info";
         profilePill.textContent = profLabel + " · " + (pinned ? "手动" : "自动识别");
         profilePill.title = "当前机型档案：" + data.profile_id + (profMeta && profMeta.firmware_min ? ("（最低支持固件 " + profMeta.firmware_min + "）") : "");
         profilePill.hidden = false;
@@ -3046,6 +3184,7 @@
       $("connect-form").hidden = true;
     }
     appendLog("正在验证路由器原厂密码并检测状态…");
+    state.forceTryAckKey = "";
 
     return post("/api/connect", {
       host: host,
@@ -3281,6 +3420,11 @@
 
   function runRescue(action, item, originalHost) {
     if (state.busy) { return; }
+    if (action !== "status" && isUnregisteredAuto(state.lastInspect)) {
+      setRunBadge("未登记机型", "warn");
+      appendLog("提示: " + UNREGISTERED_BLOCKED_REASON);
+      return Promise.resolve();
+    }
     var host = $("gateHost").value.trim();
     var profile = state.connected ? ((state.lastInspect || {}).profile_id || ($("gateProfile") && $("gateProfile").value)) : ($("gateProfile") && $("gateProfile").value);
     if (!profile || profile === "auto") { profile = (state.profile || {}).active_profile_id || ""; }
@@ -3303,7 +3447,11 @@
     };
     var message = messages[action];
     setBusy(true);
-    var proceed = action === "status" ? Promise.resolve(true) : confirmDialog(message[0], message[1], action === "remove" || action === "disable-all");
+    var forceGate = action === "status" ? Promise.resolve(true) : confirmForceTryIfNeeded("plugins-" + action);
+    var proceed = forceGate.then(function (ackOK) {
+      if (!ackOK) { return false; }
+      return action === "status" ? true : confirmDialog(message[0], message[1], action === "remove" || action === "disable-all");
+    });
     return proceed.then(function (ok) {
       if (!ok) { return null; }
       $("rescue-items").textContent = "";
@@ -3324,6 +3472,11 @@
   function runAction(kind) {
     if (kind.indexOf("plugins-") === 0) { return runRescue(kind.slice(8)); }
     if (state.busy) { return Promise.resolve(); }
+    if (isUnregisteredAuto(state.lastInspect)) {
+      setRunBadge("未登记机型", "warn");
+      appendLog("提示: " + UNREGISTERED_BLOCKED_REASON);
+      return Promise.resolve();
+    }
     if (state.lastInspect && state.lastInspect.ssh && state.lastInspect.ssh.host_key_changed &&
       (kind === "quick-full" || kind === "quick-ssh" || kind === "install" || kind === "ssh" || kind === "upgrade-router")) {
       showToast("路由器 SSH 主机指纹已变更，请先点击「信任新主机指纹」", "warn");
@@ -3344,6 +3497,19 @@
       if ($("restoreConfig")) { $("restoreConfig").focus(); }
       return Promise.resolve();
     }
+    if (isUnregisteredPinned(state.lastInspect) && kind !== "backup") {
+      return confirmForceTryIfNeeded(kind).then(function (ackOK) {
+        if (!ackOK) {
+          appendLog("强行套用未登记机型：已取消");
+          return null;
+        }
+        return runActionAfterForceTry(kind, effCaps);
+      });
+    }
+    return runActionAfterForceTry(kind, effCaps);
+  }
+
+  function runActionAfterForceTry(kind, effCaps) {
     resetRun();
     setBusy(true);
     var start = saveConfig(true);
@@ -4122,7 +4288,7 @@
     box.hidden = false;
   }
 
-  function confirmDialog(title, text, danger, plan, infoOnly, okLabel) {
+  function confirmDialog(title, text, danger, plan, infoOnly, okLabel, ackText) {
     var dialog = $("confirm-dialog");
     if (dialog.open) { return Promise.resolve(false); }
     // Android Back / Esc may close the dialog without changing returnValue.
@@ -4132,15 +4298,39 @@
     renderPlanBox(plan || null);
     var cancelBtn = $("dialog-cancel");
     var okBtn = $("dialog-ok");
+    var ackWrap = $("dialog-ack-wrap");
+    var ackBox = $("dialog-ack");
+    var ackSpan = $("dialog-ack-text");
+    var requireAck = !infoOnly && !!ackText && !!ackWrap && !!ackBox;
     if (cancelBtn) { cancelBtn.hidden = !!infoOnly; }
     if (okBtn) {
       var defaultLabel = infoOnly ? "知道了" : ((plan && plan.will_reboot) ? "确认执行（会重启）" : "确认执行");
       okBtn.textContent = okLabel || defaultLabel;
       okBtn.className = infoOnly ? "primary small" : (danger ? "danger small" : "primary small");
+      okBtn.disabled = requireAck;
+    }
+    function syncAck() {
+      if (okBtn && requireAck) {
+        okBtn.disabled = !ackBox.checked;
+      }
+    }
+    if (ackWrap && ackBox) {
+      ackWrap.hidden = !requireAck;
+      ackBox.checked = false;
+      if (ackSpan) { ackSpan.textContent = requireAck ? String(ackText) : ""; }
+      if (requireAck) {
+        ackBox.addEventListener("change", syncAck);
+      }
     }
     return new Promise(function (resolve) {
       function done() {
         dialog.removeEventListener("close", done);
+        if (ackBox && requireAck) {
+          ackBox.removeEventListener("change", syncAck);
+          ackBox.checked = false;
+        }
+        if (ackWrap) { ackWrap.hidden = true; }
+        if (okBtn) { okBtn.disabled = false; }
         renderPlanBox(null);
         resolve(dialog.returnValue === "ok");
       }
@@ -4553,6 +4743,7 @@
           syncGatePasswordPlaceholder();
         }
         if ($("gateProfile")) { $("gateProfile").value = p.profile_id || "auto"; }
+        syncGateProfileHint();
         if (p.effective_work_dir) {
           if ($("gateWorkDir")) { $("gateWorkDir").placeholder = "默认 " + p.effective_work_dir; }
         }
@@ -5546,6 +5737,8 @@
     }
     if ($("gateProfile")) {
       $("gateProfile").addEventListener("change", function () {
+        state.forceTryAckKey = "";
+        syncGateProfileHint();
         var sel = $("gateProfile").value || "auto";
         var targetData = sel === "auto" ? state.lastInspect : null;
         applyTier1ControlState(targetData);

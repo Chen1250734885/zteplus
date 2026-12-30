@@ -1299,7 +1299,8 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if current != nil && review == nil {
 		existingBackupDir, existingBackupAt, hasBackup = filepath.Dir(current.ConfigBinPath), current.CreatedAt, true
 	}
-	if autoBackup && !hasBackup && review == nil {
+	skipUnregisteredAutoBackup := !pinned && res.Unregistered && ztecfg.HasExplicitBoardCode(res.Model)
+	if autoBackup && !hasBackup && review == nil && !skipUnregisteredAutoBackup {
 		EnsureDataDirNotice(effectiveWD)
 		autoTitle := "首次连接自动备份路由器配置"
 		if res.ZTEPlus.Installed || res.ZTEPlus.ConsoleOpen || res.SSH.Open {
@@ -1487,6 +1488,13 @@ func (s *server) handlePluginRescue(w http.ResponseWriter, r *http.Request) {
 		}
 		req.ProfileID = body.Profile
 	}
+	if body.Action != workflow.PluginStatus {
+		if err := s.unregisteredAutoError(req); err != nil {
+			opErr = err
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	res, err := workflow.RescueSelection(r.Context(), req, s.deps, body.Action, body.ID, body.ETag, emit)
 	if err != nil {
 		opErr = err
@@ -1515,7 +1523,13 @@ func (s *server) handlePanelPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { done(opErr) }()
-	res, err := workflow.ResetPanelPassword(r.Context(), s.requestFromConfig(), s.deps, workflow.ResetPanelPasswordOptions{
+	req := s.requestFromConfig()
+	if err := s.unregisteredAutoError(req); err != nil {
+		opErr = err
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := workflow.ResetPanelPassword(r.Context(), req, s.deps, workflow.ResetPanelPasswordOptions{
 		NewPassword: body.NewPassword,
 		Clear:       body.Clear,
 	}, emit)
@@ -2054,7 +2068,7 @@ func (s *server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		// local backup on disk: it can predate a full restore or reinstall and
 		// contradict the live router probe.
 	}
-	if res != nil && !cfg.ProfilePinned && res.ProfileID != "" {
+	if res != nil && !cfg.ProfilePinned && (res.ProfileID != "" || res.Unregistered) {
 		s.mu.Lock()
 		if !s.cfg.ProfilePinned {
 			s.cfg.ProfileID = res.ProfileID
@@ -2074,6 +2088,11 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { done(opErr) }()
 	req := s.requestFromConfig()
+	if err := s.unregisteredAutoError(req); err != nil {
+		opErr = err
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	EnsureDataDirNotice(req.WorkDir)
 	res, err := workflow.BackupStock(r.Context(), req, s.deps, emit)
 	if err != nil {
@@ -2094,6 +2113,30 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": res})
+}
+
+func (s *server) unregisteredAutoError(req workflow.Request) error {
+	if strings.TrimSpace(req.ProfileID) != "" {
+		return nil
+	}
+	ins := s.getLastInspect()
+	if ins == nil || !ins.Unregistered || ins.ProfileID != "" {
+		return nil
+	}
+	if !strings.EqualFold(ins.Host, req.HostOrDefault()) {
+		return nil
+	}
+	if label := strings.TrimSpace(ins.Model); label != "" {
+		return fmt.Errorf("当前设备型号「%s」暂未登记适配，自动识别模式已拦截操作；如确认同平台并愿自担风险尝试，请在「高级选项 → 路由器机型档案」手动指定固定机型", label)
+	}
+	return errors.New("当前设备暂未登记适配，自动识别模式已拦截操作；如确认同平台并愿自担风险尝试，请在「高级选项 → 路由器机型档案」手动指定固定机型")
+}
+
+func (s *server) beginChangeError(req workflow.Request, action string) error {
+	if err := s.unregisteredAutoError(req); err != nil {
+		return err
+	}
+	return beginChangeError(req, action)
 }
 
 func beginChangeError(req workflow.Request, action string) error {
@@ -2131,7 +2174,7 @@ func (s *server) handleTelnet(w http.ResponseWriter, r *http.Request) {
 	req := s.requestFromConfig()
 	receipt, ok := s.beginChange(w, req, action)
 	if !ok {
-		opErr = beginChangeError(req, action)
+		opErr = s.beginChangeError(req, action)
 		return
 	}
 	EnsureDataDirNotice(req.WorkDir)
@@ -2181,7 +2224,7 @@ func (s *server) handleSSH(w http.ResponseWriter, r *http.Request) {
 	req := s.requestFromConfig()
 	receipt, ok := s.beginChange(w, req, "ssh")
 	if !ok {
-		opErr = beginChangeError(req, "ssh")
+		opErr = s.beginChangeError(req, "ssh")
 		return
 	}
 	if body.ResetHostKey || body.TrustNewHostKey {
@@ -2242,7 +2285,7 @@ func (s *server) handleLockUpgrade(w http.ResponseWriter, r *http.Request) {
 	req := s.requestFromConfig()
 	receipt, ok := s.beginChange(w, req, "upgrade-lock")
 	if !ok {
-		opErr = beginChangeError(req, "upgrade-lock")
+		opErr = s.beginChangeError(req, "upgrade-lock")
 		return
 	}
 	res, err := workflow.LockUpgradeSwitches(r.Context(), req, s.deps, emit)
@@ -2287,7 +2330,7 @@ func (s *server) handleStockTuningAuthorize(w http.ResponseWriter, r *http.Reque
 	req := s.requestFromConfig()
 	receipt, ok := s.beginChange(w, req, "authorize")
 	if !ok {
-		opErr = beginChangeError(req, "authorize")
+		opErr = s.beginChangeError(req, "authorize")
 		return
 	}
 	res, err := workflow.AuthorizeStockTuning(r.Context(), req, s.deps, workflow.AuthorizeStockTuningOptions{
@@ -2335,7 +2378,7 @@ func (s *server) handleStockTuningRollback(w http.ResponseWriter, r *http.Reques
 	if !dryRun {
 		receipt, ok = s.beginChange(w, req, "rollback")
 		if !ok {
-			opErr = beginChangeError(req, "rollback")
+			opErr = s.beginChangeError(req, "rollback")
 			return
 		}
 	}
@@ -2417,7 +2460,7 @@ func (s *server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	req := s.requestFromConfig()
 	receipt, ok := s.beginChange(w, req, "install")
 	if !ok {
-		opErr = beginChangeError(req, "install")
+		opErr = s.beginChangeError(req, "install")
 		return
 	}
 	if body.ResetHostKey || body.TrustNewHostKey {
@@ -2518,7 +2561,7 @@ func (s *server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	receipt, ok := s.beginChange(w, req, "restore-"+string(opts.Tier))
 	if !ok {
-		opErr = beginChangeError(req, "restore-"+string(opts.Tier))
+		opErr = s.beginChangeError(req, "restore-"+string(opts.Tier))
 		return
 	}
 	res, err := workflow.RestoreStock(r.Context(), req, s.deps, opts, emit)

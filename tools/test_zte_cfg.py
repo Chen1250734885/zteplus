@@ -149,6 +149,10 @@ class DeviceProfileRegistryTests(unittest.TestCase):
         for model, board in (
             ("BE5100Pro+", ""), ("SR7100A", ""), ("BE5100", "SR7115"),
             ("BE5100 Pro+ / ZXSLC SR7115", ""), ("", "SR7100A"), ("XBE5100", ""),
+            ("ZXHN E1630", ""), ("ZXHN E3630", ""), ("ZXHN E2633", ""),
+            ("ZXSLC SR1000", ""), ("BE3600 Pro+", ""), ("BE3600Pro+", ""),
+            ("星云 BE3600 Pro+", ""), ("中兴 AX3000 Pro", ""),
+            ("中兴晴天 BE5100", ""), ("中兴晴天 BE5100 Pro+", ""),
         ):
             with self.subTest(model=model, board=board):
                 self.assertIsNone(zte_cfg.profile_by_board_or_model(model, board))

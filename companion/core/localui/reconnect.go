@@ -81,6 +81,10 @@ func (s *server) changePath() string {
 // Any leftover marker from a previous run is atomically replaced; active
 // concurrency is already guarded by s.setRunning(true).
 func (s *server) beginChange(w http.ResponseWriter, req workflow.Request, action string) (string, bool) {
+	if err := s.unregisteredAutoError(req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return "", false
+	}
 	// A pinned profile can reject an unsupported operation before any
 	// possible mutation. Avoid turning that validation error into a marker.
 	if p, ok := ztecfg.ProfileByID(req.ProfileID); ok && req.ProfileID != "" {

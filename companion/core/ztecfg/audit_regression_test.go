@@ -29,6 +29,18 @@ func TestAuditProfileMetadataAndBoundaries(t *testing.T) {
 		{"BE5100", "SR7115"},
 		{"", "SR7100A"},
 		{"", "SR7115"},
+		{"ZXHN E1630", ""},
+		{"ZXHN E3630", ""},
+		{"ZXHN E2633", ""},
+		{"ZXSLC SR1000", ""},
+		{"ZXSLC SR1001", ""},
+		{"BE3600 Pro+", ""},
+		{"BE3600Pro+", ""},
+		{"星云 BE3600 Pro+", ""},
+		{"BE3600 Pro+ 领航版", ""},
+		{"中兴 AX3000 Pro", ""},
+		{"中兴晴天 BE5100", ""},
+		{"中兴晴天 BE5100 Pro+", ""},
 	} {
 		if got, found := ProfileByBoardOrModel(tc.model, tc.boardType); found {
 			t.Errorf("ProfileByBoardOrModel(%q, %q) matched %q, want no match", tc.model, tc.boardType, got.ID)
