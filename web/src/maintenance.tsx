@@ -88,8 +88,39 @@ type UpdateStatus = {
   auto_check?: boolean
   auto_update?: boolean
   auto_update_time?: string
+  auto_update_interval_days?: number
   prefer_direct?: boolean
   reclaimable_bytes: number
+}
+
+const AUTO_UPDATE_TIP_DISMISSED_KEY = 'zteplus_auto_update_tip_dismissed'
+
+const autoUpdateIntervalOptions = [
+  { value: '1', label: '每天' },
+  { value: '3', label: '每 3 天' },
+  { value: '7', label: '每周日' },
+]
+
+function formatAutoUpdateCadence(days?: number) {
+  if (days === 3) return '每 3 天'
+  if (days === 7) return '每周日'
+  return '每天'
+}
+
+function readAutoUpdateTipDismissed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(AUTO_UPDATE_TIP_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persistAutoUpdateTipDismissed() {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(AUTO_UPDATE_TIP_DISMISSED_KEY, '1')
+  } catch {
+    /* ignore storage quota / private mode restrictions */
+  }
 }
 
 const autoUpdateTimeOptions = Array.from({ length: 24 }, (_, h) => {
@@ -219,6 +250,7 @@ export function UpdateCard() {
   const [uploadElapsedSec, setUploadElapsedSec] = useState(0)
   const [restarting, setRestarting] = useState(false)
   const [dialog, setDialog] = useState<'offline' | 'confirm' | 'rollback' | 'cleanup'>()
+  const [autoTipDismissed, setAutoTipDismissed] = useState(readAutoUpdateTipDismissed)
   const mounted = useRef(true)
   const autoChecked = useRef(false)
   const prevStatusPending = useRef(status.update_pending)
@@ -391,6 +423,7 @@ export function UpdateCard() {
     auto_check?: boolean
     auto_update?: boolean
     auto_update_time?: string
+    auto_update_interval_days?: number
     prefer_direct?: boolean
     manifest_url?: string
   }) {
@@ -598,10 +631,18 @@ export function UpdateCard() {
   const autoCheck = onlineEnabled && data?.auto_check !== false
   const autoUpdate = onlineEnabled && autoCheck && !!data?.auto_update
   const autoUpdateTime = data?.auto_update_time || '04:00'
+  const autoUpdateDays = data?.auto_update_interval_days === 3 || data?.auto_update_interval_days === 7 ? data.auto_update_interval_days : 1
+  const autoUpdateCadence = formatAutoUpdateCadence(autoUpdateDays)
   const timeOptions = autoUpdateTimeOptions.some((o) => o.value === autoUpdateTime)
     ? autoUpdateTimeOptions
     : [{ value: autoUpdateTime, label: `${autoUpdateTime}（自定义时段）` }, ...autoUpdateTimeOptions]
   const preferDirect = !!data?.prefer_direct
+  const showAutoUpdateTip = !!data && onlineEnabled && !autoUpdate && !autoTipDismissed
+
+  function dismissAutoUpdateTip() {
+    persistAutoUpdateTipDismissed()
+    setAutoTipDismissed(true)
+  }
   const version = data?.version || status.version
   const commit = buildCommit(version, data?.build || status.build)
   const checkView = resolveUpdateCheckState(
@@ -803,6 +844,39 @@ export function UpdateCard() {
             </div>
           )}
 
+          {showAutoUpdateTip && (
+            <div class="notice" role="status">
+              <div class="shrink">
+                <b>推荐开启定时自动升级</b>
+                <small>
+                  默认在 {autoUpdateCadence} {autoUpdateTime} 低峰时段静默安装官方签名新版（可改周期与时段），仅切进程 2–5 秒、不重启路由器、异常自动回退。
+                </small>
+              </div>
+              <div class="actions">
+                <Button
+                  kind="primary"
+                  busy={busyOp === 'settings'}
+                  disabled={controlsBusy}
+                  onClick={() =>
+                    runOp(
+                      'settings',
+                      async () => {
+                        await saveUpdateSettings({ auto_update: true })
+                        dismissAutoUpdateTip()
+                      },
+                      `已开启定时自动升级（${autoUpdateCadence} ${autoUpdateTime}）`,
+                    )
+                  }
+                >
+                  一键开启（{autoUpdateTime}）
+                </Button>
+                <Button kind="ghost" disabled={controlsBusy} onClick={dismissAutoUpdateTip}>
+                  不再提醒
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div class="update-grid">
             <div class="stack tight">
               <Toggle
@@ -838,14 +912,28 @@ export function UpdateCard() {
                     'settings',
                     () => saveUpdateSettings({ auto_update: e.currentTarget.checked }),
                     e.currentTarget.checked
-                      ? `已开启定时自动升级（每日 ${autoUpdateTime}）`
+                      ? `已开启定时自动升级（${autoUpdateCadence} ${autoUpdateTime}）`
                       : '已关闭定时自动升级，保持手动确认更新',
                   )
                 }
               />
               {autoUpdate && (
                 <div class="row wrap" style={{ alignItems: 'center', gap: '10px' }}>
-                  <small class="muted">维护时段（路由器本地时间）</small>
+                  <small class="muted">维护周期与时段（路由器本地时间）</small>
+                  <Select
+                    aria-label="自动升级周期"
+                    options={autoUpdateIntervalOptions}
+                    value={String(autoUpdateDays)}
+                    disabled={controlsBusy}
+                    onChange={(next) => {
+                      const days = Number(next)
+                      runOp(
+                        'settings',
+                        () => saveUpdateSettings({ auto_update_interval_days: days }),
+                        `自动升级周期已设为${formatAutoUpdateCadence(days)}`,
+                      )
+                    }}
+                  />
                   <Select
                     aria-label="自动升级维护时段"
                     options={timeOptions}
@@ -855,7 +943,7 @@ export function UpdateCard() {
                       runOp(
                         'settings',
                         () => saveUpdateSettings({ auto_update_time: next }),
-                        `自动升级时段已设为每日 ${next}`,
+                        `自动升级时段已设为 ${next}`,
                       )
                     }
                   />
@@ -879,7 +967,7 @@ export function UpdateCard() {
                 {!onlineEnabled
                   ? '已彻底关闭系统在线检测与下载，仅保留「本地更新包」手动更新；上方直连偏好仍会作用于插件市场。'
                   : autoUpdate
-                    ? `每天 ${autoUpdateTime} 起的 1 小时窗口内静默下载并原地重启 ZTEPlus 进程（约 2–5 秒，不重启路由器），仅安装官方签名版，失败自动回退。`
+                    ? `${autoUpdateCadence} ${autoUpdateTime} 起的 1 小时窗口内静默下载并原地重启 ZTEPlus 进程（约 2–5 秒，不重启路由器），仅安装官方签名版，失败自动回退。`
                     : autoCheck
                       ? '每天后台轻量检查一次，进入本页时也会自动检查最新状态；未开启定时自动升级时，下载与安装均需手动确认。优先直连同时作用于系统更新与插件市场。'
                       : '已关闭自动检查，仅在你点击「检查更新」时联网查询。优先直连同时作用于系统更新与插件市场。'}
@@ -890,7 +978,7 @@ export function UpdateCard() {
                 rows={[
                   ['当前版本', `v${version}`],
                   ['更新方式', onlineEnabled ? '在线检测 / 本地 .xz 包' : '仅本地 .xz 包'],
-                  ['自动升级', autoUpdate ? `已开启（每日 ${autoUpdateTime}）` : '未开启（手动确认）'],
+                  ['自动升级', autoUpdate ? `已开启（${autoUpdateCadence} ${autoUpdateTime}）` : '未开启（手动确认）'],
                   ['下载偏好', preferDirect ? '优先直连 GitHub' : '自动加速（官方镜像优先）'],
                   [
                     '旧版备份',

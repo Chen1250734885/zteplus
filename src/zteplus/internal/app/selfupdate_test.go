@@ -4854,28 +4854,51 @@ func TestSelfUpdateFastFailoverAndPreferDirect(t *testing.T) {
 func TestAutoUpdateWindowAndRollbackMatching(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 
-	// Normal 04:00–04:59 window.
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 3, 59, 59, 0, loc), "04:00"); ok || key != "" {
+	// Normal 04:00–04:59 daily window.
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 3, 59, 59, 0, loc), "04:00", 1); ok || key != "" {
 		t.Fatalf("03:59:59 should be outside 04:00 window: key=%q ok=%v", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 0, 0, 0, loc), "04:00"); !ok || key != "2026-12-30T04:00" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 0, 0, 0, loc), "04:00", 1); !ok || key != "2026-12-30T04:00" {
 		t.Fatalf("04:00:00 window = (%q, %v)", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 59, 59, 0, loc), "04:00"); !ok || key != "2026-12-30T04:00" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 59, 59, 0, loc), "04:00", 1); !ok || key != "2026-12-30T04:00" {
 		t.Fatalf("04:59:59 window = (%q, %v)", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 5, 0, 0, 0, loc), "04:00"); ok || key != "" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 5, 0, 0, 0, loc), "04:00", 1); ok || key != "" {
 		t.Fatalf("05:00:00 should be outside 04:00 window: key=%q ok=%v", key, ok)
 	}
 
 	// Midnight wrap: 23:30–00:29 uses the same window key across midnight.
-	k1, ok1 := autoUpdateWindowKey(time.Date(2026, 12, 30, 23, 45, 0, 0, loc), "23:30")
-	k2, ok2 := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 15, 0, 0, loc), "23:30")
+	k1, ok1 := autoUpdateWindowKey(time.Date(2026, 12, 30, 23, 45, 0, 0, loc), "23:30", 1)
+	k2, ok2 := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 15, 0, 0, loc), "23:30", 1)
 	if !ok1 || !ok2 || k1 != "2026-12-30T23:30" || k1 != k2 {
 		t.Fatalf("midnight wrap mismatch: (%q,%v) vs (%q,%v)", k1, ok1, k2, ok2)
 	}
-	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 30, 0, 0, loc), "23:30"); ok {
+	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 30, 0, 0, loc), "23:30", 1); ok {
 		t.Fatal("00:30 should be outside 23:30 window")
+	}
+
+	// Weekly (7 days = Sunday) and 3-day cadence matching.
+	// 2026-12-27 is Sunday; 2026-12-28 is Monday.
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 27, 4, 15, 0, 0, loc), "04:00", 7); !ok || key != "2026-12-27T04:00" {
+		t.Fatalf("Sunday weekly window = (%q, %v)", key, ok)
+	}
+	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 4, 15, 0, 0, loc), "04:00", 7); ok {
+		t.Fatal("Monday must not match weekly Sunday window")
+	}
+	// Sunday 23:30 midnight wrap still matches at Monday 00:15.
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 0, 15, 0, 0, loc), "23:30", 7); !ok || key != "2026-12-27T23:30" {
+		t.Fatalf("Sunday midnight wrap weekly window = (%q, %v)", key, ok)
+	}
+	// Every-3-days matches exactly 1 out of any 3 consecutive days.
+	hits3 := 0
+	for day := 27; day <= 29; day++ {
+		if _, ok := autoUpdateWindowKey(time.Date(2026, 12, day, 4, 15, 0, 0, loc), "04:00", 3); ok {
+			hits3++
+		}
+	}
+	if hits3 != 1 {
+		t.Fatalf("3-day cadence hits across 3 consecutive days = %d, want 1", hits3)
 	}
 
 	// Rollback matching blocks unconfirmed rollbacks by SHA or version, but
@@ -4904,15 +4927,20 @@ func TestUpdateSettingsAutoUpdateCouplingAndValidation(t *testing.T) {
 	a := newFeatureApp(t, nil, nil)
 
 	st := a.UpdateStatus()
-	if st.AutoUpdate || st.AutoUpdateTime != config.DefaultAutoUpdateTime {
+	if st.AutoUpdate || st.AutoUpdateTime != config.DefaultAutoUpdateTime || st.AutoUpdateIntervalDays != config.DefaultAutoUpdateIntervalDays {
 		t.Fatalf("unexpected defaults: %+v", st)
 	}
 
-	// Invalid time format must be rejected without mutating config.
+	// Invalid time format or cadence must be rejected without mutating config.
 	if _, err := a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{
 		AutoUpdateTime: new("25:00"),
 	}); err == nil {
 		t.Fatal("expected error for invalid auto_update_time")
+	}
+	if _, err := a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{
+		AutoUpdateIntervalDays: new(5),
+	}); err == nil {
+		t.Fatal("expected error for invalid auto_update_interval_days")
 	}
 
 	// Disable online updates first, then turning on auto_update re-enables online + auto_check.
@@ -4924,10 +4952,11 @@ func TestUpdateSettingsAutoUpdateCouplingAndValidation(t *testing.T) {
 	}
 
 	st, err = a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{
-		AutoUpdate:     new(true),
-		AutoUpdateTime: new("03:15"),
+		AutoUpdate:             new(true),
+		AutoUpdateTime:         new("03:15"),
+		AutoUpdateIntervalDays: new(7),
 	})
-	if err != nil || !st.OnlineEnabled || !st.AutoCheck || !st.AutoUpdate || st.AutoUpdateTime != "03:15" {
+	if err != nil || !st.OnlineEnabled || !st.AutoCheck || !st.AutoUpdate || st.AutoUpdateTime != "03:15" || st.AutoUpdateIntervalDays != 7 {
 		t.Fatalf("enable auto_update failed: st=%+v err=%v", st, err)
 	}
 
@@ -4939,12 +4968,14 @@ func TestUpdateSettingsAutoUpdateCouplingAndValidation(t *testing.T) {
 		t.Fatalf("disable auto_check should disable auto_update: st=%+v err=%v", st, err)
 	}
 
-	// Resetting to default 04:00 clears explicit config override.
+	// Resetting to defaults (04:00 / daily) clears explicit config overrides.
 	st, err = a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{
-		AutoUpdateTime: new("04:00"),
+		AutoUpdateTime:         new("04:00"),
+		AutoUpdateIntervalDays: new(1),
 	})
-	if err != nil || st.AutoUpdateTime != "04:00" || a.Store().Get().Update.AutoUpdateTime != "" {
-		t.Fatalf("default auto_update_time normalize failed: st=%+v cfg=%q err=%v", st, a.Store().Get().Update.AutoUpdateTime, err)
+	if err != nil || st.AutoUpdateTime != "04:00" || st.AutoUpdateIntervalDays != 1 ||
+		a.Store().Get().Update.AutoUpdateTime != "" || a.Store().Get().Update.AutoUpdateIntervalDays != 0 {
+		t.Fatalf("default auto_update normalize failed: st=%+v cfg=%+v err=%v", st, a.Store().Get().Update, err)
 	}
 }
 

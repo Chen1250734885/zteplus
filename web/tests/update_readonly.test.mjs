@@ -491,12 +491,17 @@ test('UpdateCard and OnboardingWizard expose scheduled auto-update opt-in withou
   const maintenanceSrc = readFileSync(new URL('../src/maintenance.tsx', import.meta.url), 'utf8')
   assert.equal(maintenanceSrc.includes('auto_update'), true)
   assert.equal(maintenanceSrc.includes('auto_update_time'), true)
+  assert.equal(maintenanceSrc.includes('auto_update_interval_days'), true)
   assert.equal(maintenanceSrc.includes('定时自动升级（仅官方签名新版）'), true)
+  assert.equal(maintenanceSrc.includes('自动升级周期'), true)
   assert.equal(maintenanceSrc.includes('自动升级维护时段'), true)
+  assert.equal(maintenanceSrc.includes('不再提醒'), true)
+  assert.equal(maintenanceSrc.includes('zteplus_auto_update_tip_dismissed'), true)
 
   const onboardingSrc = readFileSync(new URL('../src/onboarding.tsx', import.meta.url), 'utf8')
   assert.equal(onboardingSrc.includes('auto_update'), true)
   assert.equal(onboardingSrc.includes('定时自动升级官方签名新版'), true)
+  assert.equal(onboardingSrc.includes('zteplus_auto_update_tip_dismissed'), true)
   // Closing step 1 with the X button must not silently mutate auto_update.
   assert.equal(onboardingSrc.includes("finish('/', false)"), true)
 })

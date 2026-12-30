@@ -666,17 +666,34 @@ const DefaultUpdateManifestURL = "https://github.com/MiohalationM/zteplus/releas
 // scheduled auto-update window ("04:00" = 04:00–04:59 router local time).
 const DefaultAutoUpdateTime = "04:00"
 
+// DefaultAutoUpdateIntervalDays is the default schedule cadence in days (1 = daily).
+const DefaultAutoUpdateIntervalDays = 1
+
 // UpdateConfig configures ZTEPlus's own signed release manifest.  All fields
 // are optional; older configurations keep working with the zero value.
 type UpdateConfig struct {
-	OnlineEnabled     *bool  `json:"online_enabled,omitempty"`
-	AutoCheck         *bool  `json:"auto_check,omitempty"`
-	AutoUpdate        *bool  `json:"auto_update,omitempty"`
-	AutoUpdateTime    string `json:"auto_update_time,omitempty"`
-	PreferDirect      *bool  `json:"prefer_direct,omitempty"`
-	ManifestURL       string `json:"manifest_url,omitempty"`
-	PublicKeyPath     string `json:"public_key_path,omitempty"`
-	ReleasePubkeyPath string `json:"release_pubkey_path,omitempty"`
+	OnlineEnabled          *bool  `json:"online_enabled,omitempty"`
+	AutoCheck              *bool  `json:"auto_check,omitempty"`
+	AutoUpdate             *bool  `json:"auto_update,omitempty"`
+	AutoUpdateTime         string `json:"auto_update_time,omitempty"`
+	AutoUpdateIntervalDays int    `json:"auto_update_interval_days,omitempty"`
+	PreferDirect           *bool  `json:"prefer_direct,omitempty"`
+	ManifestURL            string `json:"manifest_url,omitempty"`
+	PublicKeyPath          string `json:"public_key_path,omitempty"`
+	ReleasePubkeyPath      string `json:"release_pubkey_path,omitempty"`
+}
+
+// ValidateAutoUpdateIntervalDays accepts 0 (default daily), 1 (daily), 3 (every
+// 3 days), or 7 (weekly on Sunday) and returns the effective interval in days.
+func ValidateAutoUpdateIntervalDays(days int) (int, error) {
+	switch days {
+	case 0, 1:
+		return 1, nil
+	case 3, 7:
+		return days, nil
+	default:
+		return 0, fmt.Errorf("自动升级周期无效 (%d)，仅支持 1（每天）、3（每 3 天）或 7（每周日）", days)
+	}
 }
 
 // ParseAutoUpdateTime validates a local 24-hour "HH:MM" schedule string.
@@ -724,6 +741,14 @@ func (u UpdateConfig) EffectiveAutoUpdateTime() string {
 		return norm
 	}
 	return DefaultAutoUpdateTime
+}
+
+// EffectiveAutoUpdateIntervalDays returns the validated cadence (1, 3, or 7).
+func (u UpdateConfig) EffectiveAutoUpdateIntervalDays() int {
+	if d, err := ValidateAutoUpdateIntervalDays(u.AutoUpdateIntervalDays); err == nil {
+		return d
+	}
+	return DefaultAutoUpdateIntervalDays
 }
 
 // PreferDirectOrDefault reports whether online updates and marketplace
@@ -1045,6 +1070,9 @@ func (c *Config) Validate() error {
 		if _, _, _, err := ParseAutoUpdateTime(c.Update.AutoUpdateTime); err != nil {
 			return err
 		}
+	}
+	if _, err := ValidateAutoUpdateIntervalDays(c.Update.AutoUpdateIntervalDays); err != nil {
+		return err
 	}
 	return nil
 }

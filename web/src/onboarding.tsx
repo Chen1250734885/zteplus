@@ -220,15 +220,20 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
   }
 
   async function finish(dest = '/', saveAutoUpdate = true) {
-    if (
-      saveAutoUpdate &&
-      updateInfo.data?.online_enabled !== false &&
-      autoUpdate !== !!updateInfo.data?.auto_update
-    ) {
-      try {
-        await api('/system/update', 'PATCH', { auto_update: autoUpdate })
-      } catch {
-        /* best-effort: never block completing onboarding */
+    if (saveAutoUpdate && updateInfo.data?.online_enabled !== false) {
+      if (autoUpdate !== !!updateInfo.data?.auto_update) {
+        try {
+          await api('/system/update', 'PATCH', { auto_update: autoUpdate })
+        } catch {
+          /* best-effort: never block completing onboarding */
+        }
+      }
+      if (!autoUpdate && autoUpdateTouched.current) {
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('zteplus_auto_update_tip_dismissed', '1')
+        } catch {
+          /* ignore private-mode storage errors */
+        }
       }
     }
     await api('/system/onboarding', 'POST', { action: 'complete' })
@@ -364,7 +369,7 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
                 }}
               />
               <small class="muted">
-                仅原地切换 ZTEPlus 进程约 2–5 秒、不重启路由器、异常自动回退；随时可在「系统与维护」关闭或自定义维护时段。
+                仅原地切换 ZTEPlus 进程约 2–5 秒、不重启路由器、异常自动回退；随时可在「系统与维护」关闭或自定义周期（每天 / 每 3 天 / 每周日）与维护时段。
               </small>
             </div>
           )}

@@ -4351,12 +4351,13 @@ func (a *App) UpdateStatus() server.UpdateStatus {
 	out := server.UpdateStatus{
 		Version: currentReleaseVersion(), Build: buildStamp,
 		PackagePath: pkgPath, ManifestURL: cfg.Update.ManifestURL,
-		DefaultManifestURL: config.DefaultUpdateManifestURL,
-		OnlineEnabled:      cfg.Update.OnlineEnabledOrDefault(),
-		AutoCheck:          cfg.Update.AutoCheckOrDefault(),
-		AutoUpdate:         cfg.Update.AutoUpdateOrDefault(),
-		AutoUpdateTime:     cfg.Update.EffectiveAutoUpdateTime(),
-		PreferDirect:       cfg.Update.PreferDirectOrDefault(),
+		DefaultManifestURL:     config.DefaultUpdateManifestURL,
+		OnlineEnabled:          cfg.Update.OnlineEnabledOrDefault(),
+		AutoCheck:              cfg.Update.AutoCheckOrDefault(),
+		AutoUpdate:             cfg.Update.AutoUpdateOrDefault(),
+		AutoUpdateTime:         cfg.Update.EffectiveAutoUpdateTime(),
+		AutoUpdateIntervalDays: cfg.Update.EffectiveAutoUpdateIntervalDays(),
+		PreferDirect:           cfg.Update.PreferDirectOrDefault(),
 	}
 	curInfo, hasCur := regularFile(out.PackagePath)
 	if hasCur {
@@ -4436,6 +4437,14 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 		}
 		normalizedAutoTime = norm
 	}
+	var normalizedAutoDays int
+	if patch.AutoUpdateIntervalDays != nil {
+		days, err := config.ValidateAutoUpdateIntervalDays(*patch.AutoUpdateIntervalDays)
+		if err != nil {
+			return server.UpdateStatus{}, err
+		}
+		normalizedAutoDays = days
+	}
 	manifestChanged := false
 	if err := a.store.Update(func(c *config.Config) error {
 		if patch.OnlineEnabled != nil {
@@ -4478,6 +4487,13 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 				c.Update.AutoUpdateTime = normalizedAutoTime
 			}
 		}
+		if patch.AutoUpdateIntervalDays != nil {
+			if normalizedAutoDays == config.DefaultAutoUpdateIntervalDays {
+				c.Update.AutoUpdateIntervalDays = 0
+			} else {
+				c.Update.AutoUpdateIntervalDays = normalizedAutoDays
+			}
+		}
 		if patch.PreferDirect != nil {
 			v := *patch.PreferDirect
 			if v {
@@ -4511,7 +4527,7 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 		a.updateLastCheckErr = ""
 		a.updateMu.Unlock()
 	}
-	if patch.AutoUpdate != nil || patch.AutoUpdateTime != nil {
+	if patch.AutoUpdate != nil || patch.AutoUpdateTime != nil || patch.AutoUpdateIntervalDays != nil {
 		a.updateMu.Lock()
 		a.autoUpdateLastWindow = ""
 		a.updateMu.Unlock()
@@ -4519,7 +4535,22 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 	return a.UpdateStatus(), nil
 }
 
-func autoUpdateWindowKey(now time.Time, hhmm string) (string, bool) {
+func autoUpdateDayMatches(start time.Time, intervalDays int) bool {
+	switch intervalDays {
+	case 0, 1:
+		return true
+	case 7:
+		return start.Weekday() == time.Sunday
+	case 3:
+		y, mo, d := start.Date()
+		civilDay := time.Date(y, mo, d, 0, 0, 0, 0, time.UTC).Unix() / 86400
+		return civilDay%3 == 0
+	default:
+		return true
+	}
+}
+
+func autoUpdateWindowKey(now time.Time, hhmm string, intervalDays int) (string, bool) {
 	h, m, _, err := config.ParseAutoUpdateTime(hhmm)
 	if err != nil {
 		return "", false
@@ -4529,6 +4560,9 @@ func autoUpdateWindowKey(now time.Time, hhmm string) (string, bool) {
 	for _, dayOffset := range []int{0, -1} {
 		start := time.Date(y, mo, d+dayOffset, h, m, 0, 0, loc)
 		if !now.Before(start) && now.Before(start.Add(autoUpdateWindowDuration)) {
+			if !autoUpdateDayMatches(start, intervalDays) {
+				return "", false
+			}
 			return start.Format("2006-01-02T15:04"), true
 		}
 	}
@@ -4563,7 +4597,7 @@ func (a *App) maybeRunAutoUpdate(ctx context.Context) {
 	if a.telemetryClockSuspect() {
 		return
 	}
-	windowKey, inWindow := autoUpdateWindowKey(a.now(), cfg.Update.EffectiveAutoUpdateTime())
+	windowKey, inWindow := autoUpdateWindowKey(a.now(), cfg.Update.EffectiveAutoUpdateTime(), cfg.Update.EffectiveAutoUpdateIntervalDays())
 	if !inWindow {
 		return
 	}

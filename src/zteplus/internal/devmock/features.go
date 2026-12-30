@@ -84,14 +84,15 @@ func (b *Backend) UpdateStatus() server.UpdateStatus {
 		PackagePath: "/Plugin/zteplus/bin/zteplus.xz", PackageExists: true,
 		PackageSHA256: b.updatePkgSHA, PackageSize: b.updatePkgSize,
 		State: b.updateState, Pending: b.updateState.Pending,
-		ManifestURL:        b.cfg.Update.ManifestURL,
-		DefaultManifestURL: config.DefaultUpdateManifestURL,
-		OnlineEnabled:      b.cfg.Update.OnlineEnabledOrDefault(),
-		AutoCheck:          b.cfg.Update.AutoCheckOrDefault(),
-		AutoUpdate:         b.cfg.Update.AutoUpdateOrDefault(),
-		AutoUpdateTime:     b.cfg.Update.EffectiveAutoUpdateTime(),
-		PreferDirect:       b.cfg.Update.PreferDirectOrDefault(),
-		CheckState:         checkState,
+		ManifestURL:            b.cfg.Update.ManifestURL,
+		DefaultManifestURL:     config.DefaultUpdateManifestURL,
+		OnlineEnabled:          b.cfg.Update.OnlineEnabledOrDefault(),
+		AutoCheck:              b.cfg.Update.AutoCheckOrDefault(),
+		AutoUpdate:             b.cfg.Update.AutoUpdateOrDefault(),
+		AutoUpdateTime:         b.cfg.Update.EffectiveAutoUpdateTime(),
+		AutoUpdateIntervalDays: b.cfg.Update.EffectiveAutoUpdateIntervalDays(),
+		PreferDirect:           b.cfg.Update.PreferDirectOrDefault(),
+		CheckState:             checkState,
 	}
 	if b.updateBackup != nil && b.updateBackup.Exists {
 		cp := *b.updateBackup
@@ -131,6 +132,18 @@ func (b *Backend) UpdateSettings(_ context.Context, patch server.UpdateSettingsP
 			b.cfg.Update.AutoUpdateTime = ""
 		} else {
 			b.cfg.Update.AutoUpdateTime = norm
+		}
+	}
+	if patch.AutoUpdateIntervalDays != nil {
+		days, err := config.ValidateAutoUpdateIntervalDays(*patch.AutoUpdateIntervalDays)
+		if err != nil {
+			b.mu.Unlock()
+			return server.UpdateStatus{}, err
+		}
+		if days == config.DefaultAutoUpdateIntervalDays {
+			b.cfg.Update.AutoUpdateIntervalDays = 0
+		} else {
+			b.cfg.Update.AutoUpdateIntervalDays = days
 		}
 	}
 	if patch.OnlineEnabled != nil {

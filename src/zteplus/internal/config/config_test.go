@@ -400,6 +400,23 @@ func TestAutoUpdateConfigDefaultsValidateAndClone(t *testing.T) {
 	if got := c.Update.EffectiveAutoUpdateTime(); got != DefaultAutoUpdateTime {
 		t.Fatalf("default auto_update_time = %q, want %q", got, DefaultAutoUpdateTime)
 	}
+	if got := c.Update.EffectiveAutoUpdateIntervalDays(); got != DefaultAutoUpdateIntervalDays {
+		t.Fatalf("default auto_update_interval_days = %d, want %d", got, DefaultAutoUpdateIntervalDays)
+	}
+	for _, validDays := range []int{0, 1, 3, 7} {
+		b := Default()
+		b.Update.AutoUpdateIntervalDays = validDays
+		if err := b.Validate(); err != nil {
+			t.Fatalf("auto_update_interval_days=%d rejected: %v", validDays, err)
+		}
+	}
+	for _, badDays := range []int{-1, 2, 5, 14} {
+		b := Default()
+		b.Update.AutoUpdateIntervalDays = badDays
+		if err := b.Validate(); err == nil {
+			t.Fatalf("auto_update_interval_days=%d accepted", badDays)
+		}
+	}
 
 	// Valid HH:MM values normalize and pass validation.
 	for _, tc := range []struct {
