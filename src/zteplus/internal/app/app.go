@@ -709,6 +709,14 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		hw := a.hw
 		a.hwMu.Unlock()
 		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
+		if a.mon.Switch != nil {
+			if port := strings.TrimSpace(cfg.Dataplane.WanPort); port != "" && a.mon.Switch.SetWANPort(port) {
+				a.devs.SetWANPort(port)
+				a.log.Printf("dataplane: WAN port accounting pinned to %s", port)
+			} else if port != "" {
+				a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", port)
+			}
+		}
 		a.links.Switch = a.mon.Switch
 		if a.mon.Switch != nil {
 			go a.mon.Switch.WatchPortSpeeds(daemonCtx)

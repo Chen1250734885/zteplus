@@ -131,6 +131,30 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 	return s
 }
 
+// SetWANPort rebinds which physical switch port is accounted as WAN. The old
+// WAN port returns to the LAN mask and the new one leaves it, so device
+// attribution follows the override. It only accepts ports already present in
+// the switch mapping and must be called before sampling starts.
+func (s *SwitchStats) SetWANPort(name string) bool {
+	if s == nil || s.wan == "" {
+		return false
+	}
+	n, ok := ethIndex(name)
+	if !ok {
+		return false
+	}
+	if name == s.wan {
+		return true
+	}
+	if s.lan&(1<<n) == 0 {
+		return false
+	}
+	s.lan &^= 1 << n
+	s.lan |= 1 << s.wanPort
+	s.wan, s.wanPort = name, n
+	return true
+}
+
 // Throttle the command fallback independently per missing, stalled, or
 // repeatedly failing port when running in cache mode without a direct reader.
 func (s *SwitchStats) readSample(iface string, now time.Time, healthy bool) (netCounters, bool) {

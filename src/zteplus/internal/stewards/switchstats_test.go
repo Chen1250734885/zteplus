@@ -394,3 +394,92 @@ func TestSwitchToDualWAN(t *testing.T) {
 		t.Fatalf("logical baseline leaked into single WAN: %+v", got)
 	}
 }
+
+func TestSwitchSetWANPortRemapsMask(t *testing.T) {
+	sw := switchPorts([]hwprofile.EthPort{
+		{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+	}, newCmdFake())
+	if !sw.SetWANPort("eth4") {
+		t.Fatal("SetWANPort rejected mapped LAN port")
+	}
+	if sw.wan != "eth4" || sw.wanPort != 4 || sw.lan&(1<<4) != 0 || sw.lan&(1<<0) == 0 {
+		t.Fatalf("remapped switch = wan=%q port=%d lan=%#x", sw.wan, sw.wanPort, sw.lan)
+	}
+	if sw.lan&(1<<3) == 0 {
+		t.Fatal("unrelated LAN port dropped from mask")
+	}
+	if !sw.SetWANPort("eth4") {
+		t.Fatal("idempotent SetWANPort rejected same port")
+	}
+	for _, bad := range []string{"", "eth9", "wlan0", "eth03"} {
+		if sw.SetWANPort(bad) {
+			t.Fatalf("accepted invalid or unmapped port %q", bad)
+		}
+	}
+	// A port that is neither WAN nor in the LAN mask is unknown.
+	sw2 := switchPorts([]hwprofile.EthPort{{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}}, nil)
+	if sw2.SetWANPort("eth2") || sw2.wan != "eth0" {
+		t.Fatalf("unknown port changed mapping: %+v", sw2)
+	}
+	var nilStats *SwitchStats
+	if nilStats.SetWANPort("eth4") {
+		t.Fatal("nil SwitchStats accepted a port")
+	}
+}
+
+func TestSwitchRemappedWANUsesNewPortCounters(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	proc := &fakeProc{files: map[string]string{}}
+	mon := NewMonitor(proc, "", func() time.Time { return now }, nil)
+	cmd := fakeLinkCmd{out: map[string]string{}}
+	// hwprofile maps eth0 as WAN, but the user's cable plugs the ONT into eth4.
+	sw := switchPorts([]hwprofile.EthPort{
+		{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+	}, cmd)
+	if !sw.SetWANPort("eth4") {
+		t.Fatal("SetWANPort failed")
+	}
+	mon.Switch = sw
+	links := LinkMeter{Switch: sw}
+	devs := []model.Device{
+		{MAC: "02:00:00:00:00:03", Online: true, Interface: "eth3"},
+		{MAC: "02:00:00:00:00:04", Online: true, Interface: "eth0"},
+	}
+	ports := map[string]int{"eth3": 1, "eth0": 1}
+	sample := func(rx, tx uint64) {
+		proc.set("/proc/net/dev", netdevLine(rx, tx)+"eth0: 0 0 0 0 0 0 0 0 0\neth3: 100 0 0 0 0 0 0 0 200\n")
+		mon.Tick()
+		links.update(devs, ports, nil, ParseNetDev([]byte(proc.files["/proc/net/dev"])), now)
+	}
+	cmd.out["/bin/switchtst -gpstatics 0"] = switchOutput(0, 9_000_000_000, 20_000_000)
+	cmd.out["/bin/switchtst -gpstatics 3"] = switchOutput(3, 15_000_000, 8_000_000_000)
+	cmd.out["/bin/switchtst -gpstatics 4"] = switchOutput(4, 1_000_000, 5_000_000)
+	sample(1_000_000_000, 10_000_000)
+	now = now.Add(2 * time.Second)
+	// Only eth4 (the real ONT port) moves: 100 MB in / 2 MB out over 2s
+	// => 400 Mbps down, 8 Mbps up. eth0 stays frozen.
+	cmd.out["/bin/switchtst -gpstatics 0"] = switchOutput(0, 9_000_000_000, 20_000_000)
+	cmd.out["/bin/switchtst -gpstatics 4"] = switchOutput(4, 101_000_000, 7_000_000)
+	// eth3 (the LAN port) also moves a little: 10 MB in / 1 MB out.
+	cmd.out["/bin/switchtst -gpstatics 3"] = switchOutput(3, 25_000_000, 8_001_000_000)
+	sample(1_200_000_000, 12_000_000)
+	if w := mon.WAN(); w.Iface != "ppp0" || w.RxBps != 400_000_000 || w.TxBps != 8_000_000 {
+		t.Fatalf("remapped WAN %s: rx=%d tx=%d", w.Iface, w.RxBps, w.TxBps)
+	}
+	for _, d := range devs {
+		if d.RateSource != "port" {
+			t.Fatalf("device %s not measured by port: %+v", d.Interface, d)
+		}
+	}
+	// Port counters: device Rx comes from the port TX delta (4 Mbps), Tx from
+	// the port RX delta (40 Mbps).
+	if devs[0].RxBps != 4_000_000 || devs[0].TxBps != 40_000_000 {
+		t.Fatalf("eth3 device %+v", devs[0])
+	}
+	if !links.isLANPort("eth0") || links.isLANPort("eth4") {
+		t.Fatalf("LAN mask not remapped: eth0=%v eth4=%v", links.isLANPort("eth0"), links.isLANPort("eth4"))
+	}
+	if devs[1].RxBps != 0 || devs[1].TxBps != 0 {
+		t.Fatalf("former WAN port still attributed as device: %+v", devs[1])
+	}
+}
