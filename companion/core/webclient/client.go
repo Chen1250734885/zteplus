@@ -534,9 +534,15 @@ func (c *Client) DownloadConfig(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("webclient: config download returned HTTP %d", resp.status)
 	}
 	if len(resp.body) < 8 || !bytes.Equal(resp.body[0:4], []byte{0x01, 0x02, 0x03, 0x04}) {
+		trimmed := bytes.TrimSpace(resp.body)
+		lower := strings.ToLower(string(trimmed[:min(len(trimmed), 64)]))
+		if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") ||
+			strings.HasPrefix(lower, "<head") || strings.HasPrefix(lower, "<body") || strings.HasPrefix(lower, "<script") {
+			return nil, fmt.Errorf("%w: 路由器返回了 HTML 网页而非配置备份（请关闭浏览器/中兴 App 中的后台页面、确认非 Mesh 子路由且已完成首次配网、关闭代理/VPN 并核对路由器 IP）", ErrUnexpectedPayload)
+		}
 		head := resp.body
-		if len(head) > 64 {
-			head = head[:64]
+		if len(head) > 16 {
+			head = head[:16]
 		}
 		return nil, fmt.Errorf("%w: head=%x", ErrUnexpectedPayload, head)
 	}

@@ -421,14 +421,25 @@ func TestDownloadConfig(t *testing.T) {
 
 func TestDownloadConfigRejectsNonType4(t *testing.T) {
 	f := newFakeRouter(t, "pw")
-	f.downloadRaw = []byte("<html>not a config</html>")
+	f.downloadRaw = []byte(`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><html>not a config</html>`)
 	c, _ := startFake(t, f)
 	ctx := context.Background()
 	if err := c.Login(ctx, "pw"); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-	if _, err := c.DownloadConfig(ctx); !errors.Is(err, ErrUnexpectedPayload) {
+	_, err := c.DownloadConfig(ctx)
+	if !errors.Is(err, ErrUnexpectedPayload) {
 		t.Fatalf("error = %v, want ErrUnexpectedPayload", err)
+	}
+	if !strings.Contains(err.Error(), "HTML 网页") || strings.Contains(err.Error(), "head=") {
+		t.Fatalf("HTML response should emit human-readable hint instead of hex dump: %v", err)
+	}
+
+	// Non-HTML binary noise still falls back to a short hex head preview.
+	f.downloadRaw = bytes.Repeat([]byte{0xde, 0xad}, 32)
+	_, err = c.DownloadConfig(ctx)
+	if !errors.Is(err, ErrUnexpectedPayload) || !strings.Contains(err.Error(), "head=dead") {
+		t.Fatalf("binary mismatch error = %v, want ErrUnexpectedPayload with short hex head", err)
 	}
 }
 
