@@ -105,16 +105,20 @@ type UpdateStatus struct {
 	DefaultManifestURL string            `json:"default_manifest_url"`
 	OnlineEnabled      bool              `json:"online_enabled"`
 	AutoCheck          bool              `json:"auto_check"`
+	AutoUpdate         bool              `json:"auto_update"`
+	AutoUpdateTime     string            `json:"auto_update_time"`
 	PreferDirect       bool              `json:"prefer_direct"`
 	ReclaimableBytes   int64             `json:"reclaimable_bytes"`
 }
 
 // UpdateSettingsPatch is the PATCH /api/v1/system/update body.
 type UpdateSettingsPatch struct {
-	OnlineEnabled *bool   `json:"online_enabled,omitempty"`
-	AutoCheck     *bool   `json:"auto_check,omitempty"`
-	PreferDirect  *bool   `json:"prefer_direct,omitempty"`
-	ManifestURL   *string `json:"manifest_url,omitempty"`
+	OnlineEnabled  *bool   `json:"online_enabled,omitempty"`
+	AutoCheck      *bool   `json:"auto_check,omitempty"`
+	AutoUpdate     *bool   `json:"auto_update,omitempty"`
+	AutoUpdateTime *string `json:"auto_update_time,omitempty"`
+	PreferDirect   *bool   `json:"prefer_direct,omitempty"`
+	ManifestURL    *string `json:"manifest_url,omitempty"`
 }
 
 // UpdatePreviewRequest accepts either an uploaded archive (Data/Action

@@ -88,6 +88,8 @@ func (b *Backend) UpdateStatus() server.UpdateStatus {
 		DefaultManifestURL: config.DefaultUpdateManifestURL,
 		OnlineEnabled:      b.cfg.Update.OnlineEnabledOrDefault(),
 		AutoCheck:          b.cfg.Update.AutoCheckOrDefault(),
+		AutoUpdate:         b.cfg.Update.AutoUpdateOrDefault(),
+		AutoUpdateTime:     b.cfg.Update.EffectiveAutoUpdateTime(),
 		PreferDirect:       b.cfg.Update.PreferDirectOrDefault(),
 		CheckState:         checkState,
 	}
@@ -119,12 +121,25 @@ func (b *Backend) UpdateSettings(_ context.Context, patch server.UpdateSettingsP
 		}
 		b.cfg.Update.ManifestURL = u
 	}
+	if patch.AutoUpdateTime != nil {
+		_, _, norm, err := config.ParseAutoUpdateTime(*patch.AutoUpdateTime)
+		if err != nil {
+			b.mu.Unlock()
+			return server.UpdateStatus{}, err
+		}
+		if norm == config.DefaultAutoUpdateTime {
+			b.cfg.Update.AutoUpdateTime = ""
+		} else {
+			b.cfg.Update.AutoUpdateTime = norm
+		}
+	}
 	if patch.OnlineEnabled != nil {
 		v := *patch.OnlineEnabled
 		b.cfg.Update.OnlineEnabled = &v
 		if !v {
 			f := false
 			b.cfg.Update.AutoCheck = &f
+			b.cfg.Update.AutoUpdate = nil
 			b.updateLastCheck = nil
 		}
 	}
@@ -134,6 +149,22 @@ func (b *Backend) UpdateSettings(_ context.Context, patch server.UpdateSettingsP
 		if v && !b.cfg.Update.OnlineEnabledOrDefault() {
 			t := true
 			b.cfg.Update.OnlineEnabled = &t
+		}
+		if !v {
+			b.cfg.Update.AutoUpdate = nil
+		}
+	}
+	if patch.AutoUpdate != nil {
+		if *patch.AutoUpdate {
+			b.cfg.Update.AutoUpdate = new(true)
+			if !b.cfg.Update.OnlineEnabledOrDefault() {
+				b.cfg.Update.OnlineEnabled = new(true)
+			}
+			if !b.cfg.Update.AutoCheckOrDefault() {
+				b.cfg.Update.AutoCheck = new(true)
+			}
+		} else {
+			b.cfg.Update.AutoUpdate = nil
 		}
 	}
 	if patch.PreferDirect != nil {

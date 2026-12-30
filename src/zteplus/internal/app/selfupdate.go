@@ -49,6 +49,8 @@ const (
 	defaultUpdateAutoConfirm = 35 * time.Second
 	defaultUpdateCheckDelay  = 2 * time.Minute
 	defaultUpdateCheckPeriod = 24 * time.Hour
+	defaultAutoUpdateTick    = 10 * time.Minute
+	autoUpdateWindowDuration = time.Hour
 	maxUpdateRedirects       = 3
 	updateTmpfsHeadroomBytes = 4 << 20 // 4 MiB tmpfs headroom
 	// The runtime tmpfs cap (32/96/128 MiB; 64 MiB on older init.sh) is self-imposed by init.sh. When an
@@ -2820,6 +2822,28 @@ func (a *App) cleanupPendingUpdateToken(token string, now time.Time) {
 	}
 }
 
+func (a *App) discardPendingUpdateToken(token string) {
+	if strings.TrimSpace(token) == "" {
+		return
+	}
+	a.updateMu.Lock()
+	var stalePkg, staleBin string
+	if p := a.updatePending; p != nil && p.token == token {
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		stalePkg, staleBin = p.pkgPath, p.binPath
+		a.updatePending = nil
+	}
+	a.updateMu.Unlock()
+	if stalePkg != "" {
+		_ = os.Remove(stalePkg)
+	}
+	if staleBin != "" {
+		_ = os.Remove(staleBin)
+	}
+}
+
 func validateUpdateBinary(path string) (string, int64, error) {
 	st, ok := regularFile(path)
 	if !ok || st.Size() <= 0 || st.Size() > maxSelfUpdateBinary {
@@ -4330,6 +4354,8 @@ func (a *App) UpdateStatus() server.UpdateStatus {
 		DefaultManifestURL: config.DefaultUpdateManifestURL,
 		OnlineEnabled:      cfg.Update.OnlineEnabledOrDefault(),
 		AutoCheck:          cfg.Update.AutoCheckOrDefault(),
+		AutoUpdate:         cfg.Update.AutoUpdateOrDefault(),
+		AutoUpdateTime:     cfg.Update.EffectiveAutoUpdateTime(),
 		PreferDirect:       cfg.Update.PreferDirectOrDefault(),
 	}
 	curInfo, hasCur := regularFile(out.PackagePath)
@@ -4402,6 +4428,14 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 			}
 		}
 	}
+	var normalizedAutoTime string
+	if patch.AutoUpdateTime != nil {
+		_, _, norm, err := config.ParseAutoUpdateTime(*patch.AutoUpdateTime)
+		if err != nil {
+			return server.UpdateStatus{}, err
+		}
+		normalizedAutoTime = norm
+	}
 	manifestChanged := false
 	if err := a.store.Update(func(c *config.Config) error {
 		if patch.OnlineEnabled != nil {
@@ -4410,6 +4444,7 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 			if !v {
 				f := false
 				c.Update.AutoCheck = &f
+				c.Update.AutoUpdate = nil
 			}
 		}
 		if patch.AutoCheck != nil {
@@ -4418,6 +4453,29 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 			if v && !c.Update.OnlineEnabledOrDefault() {
 				t := true
 				c.Update.OnlineEnabled = &t
+			}
+			if !v {
+				c.Update.AutoUpdate = nil
+			}
+		}
+		if patch.AutoUpdate != nil {
+			if *patch.AutoUpdate {
+				c.Update.AutoUpdate = new(true)
+				if !c.Update.OnlineEnabledOrDefault() {
+					c.Update.OnlineEnabled = new(true)
+				}
+				if !c.Update.AutoCheckOrDefault() {
+					c.Update.AutoCheck = new(true)
+				}
+			} else {
+				c.Update.AutoUpdate = nil
+			}
+		}
+		if patch.AutoUpdateTime != nil {
+			if normalizedAutoTime == config.DefaultAutoUpdateTime {
+				c.Update.AutoUpdateTime = ""
+			} else {
+				c.Update.AutoUpdateTime = normalizedAutoTime
 			}
 		}
 		if patch.PreferDirect != nil {
@@ -4453,7 +4511,154 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 		a.updateLastCheckErr = ""
 		a.updateMu.Unlock()
 	}
+	if patch.AutoUpdate != nil || patch.AutoUpdateTime != nil {
+		a.updateMu.Lock()
+		a.autoUpdateLastWindow = ""
+		a.updateMu.Unlock()
+	}
 	return a.UpdateStatus(), nil
+}
+
+func autoUpdateWindowKey(now time.Time, hhmm string) (string, bool) {
+	h, m, _, err := config.ParseAutoUpdateTime(hhmm)
+	if err != nil {
+		return "", false
+	}
+	loc := now.Location()
+	y, mo, d := now.Date()
+	for _, dayOffset := range []int{0, -1} {
+		start := time.Date(y, mo, d+dayOffset, h, m, 0, 0, loc)
+		if !now.Before(start) && now.Before(start.Add(autoUpdateWindowDuration)) {
+			return start.Format("2006-01-02T15:04"), true
+		}
+	}
+	return "", false
+}
+
+func updateVersionMatchesRollback(state server.UpdateState, sha256Hex, version string) bool {
+	if strings.TrimSpace(state.LastRollbackReason) == "" || strings.TrimSpace(state.ConfirmedAt) != "" {
+		return false
+	}
+	if want := strings.TrimSpace(state.TargetSHA256); want != "" && strings.TrimSpace(sha256Hex) != "" {
+		if strings.EqualFold(want, strings.TrimSpace(sha256Hex)) {
+			return true
+		}
+	}
+	if want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(state.TargetVersion)), "v"); want != "" && want != "未知版本" {
+		if got := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "v"); got != "" && got == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) maybeRunAutoUpdate(ctx context.Context) {
+	if ctx.Err() != nil || a.UpdatePending() || a.safeMode.Load() {
+		return
+	}
+	cfg := a.store.Get()
+	if !cfg.Update.AutoUpdateOrDefault() {
+		return
+	}
+	if a.telemetryClockSuspect() {
+		return
+	}
+	windowKey, inWindow := autoUpdateWindowKey(a.now(), cfg.Update.EffectiveAutoUpdateTime())
+	if !inWindow {
+		return
+	}
+
+	a.updateMu.Lock()
+	if a.updateRestartHook == nil || a.autoUpdateRunning || a.autoUpdateLastWindow == windowKey || a.updatePending != nil {
+		a.updateMu.Unlock()
+		return
+	}
+	a.autoUpdateRunning = true
+	a.autoUpdateLastWindow = windowKey
+	a.updateMu.Unlock()
+	defer func() {
+		a.updateMu.Lock()
+		a.autoUpdateRunning = false
+		a.updateMu.Unlock()
+	}()
+
+	state, hasState, stateErr := a.readUpdateState()
+	if stateErr != nil || (hasState && state.Pending) {
+		return
+	}
+
+	checkCtx, checkCancel := context.WithTimeout(ctx, 25*time.Second)
+	check, err := a.CheckUpdate(checkCtx, "")
+	checkCancel()
+	if err != nil {
+		if a.log != nil && ctx.Err() == nil {
+			a.log.Printf("update: auto-update check failed: %v", err)
+		}
+		return
+	}
+	if !check.HasUpdate || check.Comparison <= 0 {
+		return
+	}
+	if hasState && updateVersionMatchesRollback(state, check.SHA256, check.LatestVersion) {
+		if a.log != nil {
+			a.log.Printf("update: auto-update skipped %s (previously rolled back: %s)", check.LatestVersion, state.LastRollbackReason)
+		}
+		return
+	}
+
+	dlCtx, dlCancel := context.WithTimeout(ctx, 4*time.Minute)
+	preview, err := a.PreviewUpdate(dlCtx, server.UpdatePreviewRequest{Action: "fetch"})
+	dlCancel()
+	if err != nil {
+		if a.log != nil && ctx.Err() == nil {
+			a.log.Printf("update: auto-update preview failed: %v", err)
+		}
+		return
+	}
+	if !preview.Signed {
+		a.discardPendingUpdateToken(preview.Confirm)
+		if a.log != nil {
+			a.log.Printf("update: auto-update rejected unsigned package %s (signature_state=%s)", preview.Version, preview.SignatureState)
+		}
+		return
+	}
+	if strings.TrimSpace(preview.Version) == "" || compareReleaseVersions(preview.Version, currentReleaseVersion()) <= 0 {
+		a.discardPendingUpdateToken(preview.Confirm)
+		return
+	}
+	if hasState && updateVersionMatchesRollback(state, preview.PackageSHA256, preview.Version) {
+		a.discardPendingUpdateToken(preview.Confirm)
+		if a.log != nil {
+			a.log.Printf("update: auto-update skipped %s (package matches rolled-back release)", preview.Version)
+		}
+		return
+	}
+	if !a.store.Get().Update.AutoUpdateOrDefault() || ctx.Err() != nil {
+		a.discardPendingUpdateToken(preview.Confirm)
+		return
+	}
+
+	applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
+	res, err := a.ApplyUpdate(applyCtx, preview.Confirm)
+	applyCancel()
+	if err != nil {
+		a.discardPendingUpdateToken(preview.Confirm)
+		if a.log != nil && ctx.Err() == nil {
+			a.log.Printf("update: auto-update apply failed: %v", err)
+		}
+		return
+	}
+	if res.Restart {
+		a.updateMu.Lock()
+		restartHook := a.updateRestartHook
+		a.updateMu.Unlock()
+		if restartHook != nil {
+			if a.log != nil {
+				a.log.Printf("update: auto-update staged %s; relaunching daemon", preview.Version)
+			}
+			restartHook()
+		}
+	}
 }
 
 func (a *App) maybeStartUpdateCheck(ctx context.Context) {
@@ -4464,6 +4669,10 @@ func (a *App) maybeStartUpdateCheck(ctx context.Context) {
 	period := a.opts.UpdateCheckInterval
 	if period <= 0 {
 		period = defaultUpdateCheckPeriod
+	}
+	autoTick := a.opts.AutoUpdateTickInterval
+	if autoTick <= 0 {
+		autoTick = defaultAutoUpdateTick
 	}
 	go func() {
 		timer := time.NewTimer(delay)
@@ -4488,14 +4697,19 @@ func (a *App) maybeStartUpdateCheck(ctx context.Context) {
 			}
 		}
 		runOnce()
+		a.maybeRunAutoUpdate(ctx)
 		tk := time.NewTicker(period)
 		defer tk.Stop()
+		autoTk := time.NewTicker(autoTick)
+		defer autoTk.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
 				runOnce()
+			case <-autoTk.C:
+				a.maybeRunAutoUpdate(ctx)
 			}
 		}
 	}()

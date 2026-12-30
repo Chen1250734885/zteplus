@@ -662,15 +662,41 @@ func (a AIConfig) AllowWriteEnabled() bool {
 // DefaultUpdateManifestURL points to the official ZTEPlus GitHub Release manifest.
 const DefaultUpdateManifestURL = "https://github.com/MiohalationM/zteplus/releases/latest/download/manifest.json"
 
+// DefaultAutoUpdateTime is the default local wall-clock start of the 1-hour
+// scheduled auto-update window ("04:00" = 04:00–04:59 router local time).
+const DefaultAutoUpdateTime = "04:00"
+
 // UpdateConfig configures ZTEPlus's own signed release manifest.  All fields
 // are optional; older configurations keep working with the zero value.
 type UpdateConfig struct {
 	OnlineEnabled     *bool  `json:"online_enabled,omitempty"`
 	AutoCheck         *bool  `json:"auto_check,omitempty"`
+	AutoUpdate        *bool  `json:"auto_update,omitempty"`
+	AutoUpdateTime    string `json:"auto_update_time,omitempty"`
 	PreferDirect      *bool  `json:"prefer_direct,omitempty"`
 	ManifestURL       string `json:"manifest_url,omitempty"`
 	PublicKeyPath     string `json:"public_key_path,omitempty"`
 	ReleasePubkeyPath string `json:"release_pubkey_path,omitempty"`
+}
+
+// ParseAutoUpdateTime validates a local 24-hour "HH:MM" schedule string.
+// Empty input returns the default 04:00 window start.
+func ParseAutoUpdateTime(raw string) (hour, minute int, normalized string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 4, 0, DefaultAutoUpdateTime, nil
+	}
+	if len(s) != 5 || s[2] != ':' ||
+		s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' ||
+		s[3] < '0' || s[3] > '9' || s[4] < '0' || s[4] > '9' {
+		return 0, 0, "", fmt.Errorf("自动升级时间格式无效 %q，请使用 HH:MM（如 04:00）", raw)
+	}
+	hour = int(s[0]-'0')*10 + int(s[1]-'0')
+	minute = int(s[3]-'0')*10 + int(s[4]-'0')
+	if hour > 23 || minute > 59 {
+		return 0, 0, "", fmt.Errorf("自动升级时间超出范围 %q，需在 00:00 至 23:59 之间", raw)
+	}
+	return hour, minute, fmt.Sprintf("%02d:%02d", hour, minute), nil
 }
 
 // OnlineEnabledOrDefault reports whether online update checks/downloads are
@@ -680,10 +706,24 @@ func (u UpdateConfig) OnlineEnabledOrDefault() bool {
 }
 
 // AutoCheckOrDefault reports whether periodic background version checks are
-// enabled (default true when online updates are enabled).  Background checks
-// are read-only in memory and never auto-install.
+// enabled (default true when online updates are enabled).
 func (u UpdateConfig) AutoCheckOrDefault() bool {
 	return u.OnlineEnabledOrDefault() && (u.AutoCheck == nil || *u.AutoCheck)
+}
+
+// AutoUpdateOrDefault reports whether scheduled unattended installation of
+// official Ed25519-signed releases is enabled (default false; strictly opt-in).
+func (u UpdateConfig) AutoUpdateOrDefault() bool {
+	return u.AutoCheckOrDefault() && u.AutoUpdate != nil && *u.AutoUpdate
+}
+
+// EffectiveAutoUpdateTime returns the validated local "HH:MM" start time of
+// the daily 1-hour auto-update window, falling back to DefaultAutoUpdateTime.
+func (u UpdateConfig) EffectiveAutoUpdateTime() string {
+	if _, _, norm, err := ParseAutoUpdateTime(u.AutoUpdateTime); err == nil {
+		return norm
+	}
+	return DefaultAutoUpdateTime
 }
 
 // PreferDirectOrDefault reports whether online updates and marketplace
@@ -1001,6 +1041,11 @@ func (c *Config) Validate() error {
 	if err := c.validateAI(); err != nil {
 		return err
 	}
+	if strings.TrimSpace(c.Update.AutoUpdateTime) != "" {
+		if _, _, _, err := ParseAutoUpdateTime(c.Update.AutoUpdateTime); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1094,6 +1139,9 @@ func (c Config) Clone() Config {
 	if c.Update.AutoCheck != nil {
 		v := *c.Update.AutoCheck
 		c.Update.AutoCheck = &v
+	}
+	if c.Update.AutoUpdate != nil {
+		c.Update.AutoUpdate = new(*c.Update.AutoUpdate)
 	}
 	if c.Update.PreferDirect != nil {
 		c.Update.PreferDirect = new(*c.Update.PreferDirect)

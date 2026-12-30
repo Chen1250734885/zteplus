@@ -78,6 +78,7 @@ type Options struct {
 	UpdateHealthCheck       func(context.Context) error
 	UpdateCheckInitialDelay time.Duration
 	UpdateCheckInterval     time.Duration
+	AutoUpdateTickInterval  time.Duration
 	FreeSpace               func(string) (int64, error)
 	RuntimeFreeSpace        func(string) (int64, error)
 	// RuntimeTmpfsGrow/MemAvailable let tests fake the temporary tmpfs cap
@@ -249,19 +250,21 @@ type App struct {
 
 	// Shared scratch peaks. Never block waiting for this lock: a slow
 	// upload can own it before entering the plugin lifecycle lock.
-	packageWork         sync.Mutex
-	updateOpMu          sync.Mutex
-	updateMu            sync.Mutex
-	updatePending       *updatePending
-	updatePendingFlag   atomic.Bool
-	updateLastCheck     *server.UpdateCheck
-	updateLastCheckErr  string
-	updateTmpfsGrowNote string
-	updateCheckGen      uint64
-	updateCheckCancel   context.CancelFunc
-	updateHealthCheck   func(context.Context) error
-	updateRestartHook   func()
-	updateStopHook      func()
+	packageWork          sync.Mutex
+	updateOpMu           sync.Mutex
+	updateMu             sync.Mutex
+	updatePending        *updatePending
+	updatePendingFlag    atomic.Bool
+	updateLastCheck      *server.UpdateCheck
+	updateLastCheckErr   string
+	updateTmpfsGrowNote  string
+	updateCheckGen       uint64
+	updateCheckCancel    context.CancelFunc
+	updateHealthCheck    func(context.Context) error
+	updateRestartHook    func()
+	updateStopHook       func()
+	autoUpdateRunning    bool
+	autoUpdateLastWindow string
 
 	dpEngineFailed atomic.Bool
 	dpEngineErrMu  sync.RWMutex

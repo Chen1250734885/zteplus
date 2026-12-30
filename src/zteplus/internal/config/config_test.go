@@ -391,3 +391,67 @@ func TestCustomWAN2RequiresRunnableDomestic(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoUpdateConfigDefaultsValidateAndClone(t *testing.T) {
+	c := Default()
+	if c.Update.AutoUpdateOrDefault() {
+		t.Fatal("auto_update must default to disabled (strictly opt-in)")
+	}
+	if got := c.Update.EffectiveAutoUpdateTime(); got != DefaultAutoUpdateTime {
+		t.Fatalf("default auto_update_time = %q, want %q", got, DefaultAutoUpdateTime)
+	}
+
+	// Valid HH:MM values normalize and pass validation.
+	for _, tc := range []struct {
+		raw          string
+		wantH, wantM int
+		wantNorm     string
+	}{
+		{"", 4, 0, "04:00"},
+		{"00:00", 0, 0, "00:00"},
+		{" 03:30 ", 3, 30, "03:30"},
+		{"23:59", 23, 59, "23:59"},
+	} {
+		h, m, norm, err := ParseAutoUpdateTime(tc.raw)
+		if err != nil || h != tc.wantH || m != tc.wantM || norm != tc.wantNorm {
+			t.Fatalf("ParseAutoUpdateTime(%q) = (%d,%d,%q,%v)", tc.raw, h, m, norm, err)
+		}
+	}
+
+	// Invalid HH:MM values are rejected both by parser and Config.Validate.
+	for _, bad := range []string{"4:00", "24:00", "04:60", "ab:cd", "04:00:00", "-1:00"} {
+		if _, _, _, err := ParseAutoUpdateTime(bad); err == nil {
+			t.Fatalf("ParseAutoUpdateTime(%q) unexpectedly accepted", bad)
+		}
+		b := Default()
+		b.Update.AutoUpdateTime = bad
+		if err := b.Validate(); err == nil {
+			t.Fatalf("Config.Validate accepted invalid auto_update_time %q", bad)
+		}
+	}
+
+	// AutoUpdateOrDefault stays false when online_enabled or auto_check is disabled.
+	c.Update.AutoUpdate = new(true)
+	if !c.Update.AutoUpdateOrDefault() {
+		t.Fatal("expected AutoUpdateOrDefault=true when online and auto_check default enabled")
+	}
+	c.Update.AutoCheck = new(false)
+	if c.Update.AutoUpdateOrDefault() {
+		t.Fatal("expected AutoUpdateOrDefault=false when auto_check=false")
+	}
+	c.Update.AutoCheck = nil
+	c.Update.OnlineEnabled = new(false)
+	if c.Update.AutoUpdateOrDefault() {
+		t.Fatal("expected AutoUpdateOrDefault=false when online_enabled=false")
+	}
+
+	// Clone isolates Update.AutoUpdate pointer.
+	c.Update.OnlineEnabled = nil
+	c.Update.AutoUpdate = new(true)
+	c.Update.AutoUpdateTime = "02:30"
+	clone := c.Clone()
+	*clone.Update.AutoUpdate = false
+	if !c.Update.AutoUpdateOrDefault() {
+		t.Fatal("cloning Update.AutoUpdate mutated original")
+	}
+}

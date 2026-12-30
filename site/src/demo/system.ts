@@ -176,6 +176,8 @@ const update = {
   pending: false,
   online_enabled: true,
   auto_check: false,
+  auto_update: false,
+  auto_update_time: '04:00',
   prefer_direct: false,
   manifest_url: 'https://github.com/MiohalationM/zteplus/releases/latest',
   reclaimable_bytes: 0,
@@ -623,7 +625,39 @@ export function system(req: RequestData) {
     case '/system/backup/plugin-recipes':
       return method === 'DELETE' ? { ok: true } : { recipes: [] }
     case '/system/update':
-      return Object.assign(update, body)
+      if (method === 'PATCH') {
+        if (body.online_enabled === false) {
+          update.online_enabled = false
+          update.auto_check = false
+          update.auto_update = false
+        } else if (body.online_enabled === true) {
+          update.online_enabled = true
+        }
+        if (body.auto_check === false) {
+          update.auto_check = false
+          update.auto_update = false
+        } else if (body.auto_check === true) {
+          update.online_enabled = true
+          update.auto_check = true
+        }
+        if (body.auto_update === true) {
+          update.online_enabled = true
+          update.auto_check = true
+          update.auto_update = true
+        } else if (body.auto_update === false) {
+          update.auto_update = false
+        }
+        if (typeof body.auto_update_time === 'string' && body.auto_update_time) {
+          update.auto_update_time = body.auto_update_time
+        }
+        if (typeof body.prefer_direct === 'boolean') {
+          update.prefer_direct = body.prefer_direct
+        }
+        if (typeof body.manifest_url === 'string') {
+          update.manifest_url = body.manifest_url
+        }
+      }
+      return update
     case '/system/update/progress':
       return { active: false, downloaded_bytes: 0, total_bytes: 0 }
     case '/system/update/cancel':
