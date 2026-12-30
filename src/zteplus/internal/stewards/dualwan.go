@@ -309,7 +309,7 @@ func (m *Monitor) defaultRouteLocked(nets map[string]netCounters, all map[string
 // resolveWANSlotsLocked discovers all independent logical WAN interfaces without
 // double-counting layered devices (e.g. ppp0 over nbif0/eth0, ppp1 over nbif1/eth1).
 // Returns nil when single-WAN mode applies so callers preserve legacy behavior.
-func (m *Monitor) resolveWANSlotsLocked(nets map[string]netCounters, meta DualWANMeta) []wanSlot {
+func (m *Monitor) resolveWANSlotsLocked(nets map[string]netCounters, meta DualWANMeta, roles portRoles) []wanSlot {
 	if m.pinnedIface != "" {
 		return nil
 	}
@@ -346,7 +346,7 @@ func (m *Monitor) resolveWANSlotsLocked(nets map[string]netCounters, meta DualWA
 			wan1Proto = "DHCP"
 		}
 	default:
-		wan1Iface = m.detectWANLocked(nets)
+		wan1Iface = m.detectWANLocked(nets, roles)
 		if wan1Proto == "" && strings.HasPrefix(wan1Iface, "ppp") {
 			wan1Proto = "PPPoE"
 		}

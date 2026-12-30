@@ -115,7 +115,7 @@ func LimitsForTier(t Tier) TierLimits {
 type EthPort struct {
 	Name         string `json:"name"`
 	MaxSpeedMbps int    `json:"max_speed_mbps"`
-	Role         string `json:"role"` // "wan" | "lan"
+	Role         string `json:"role"` // "wan" | "lan" | "unknown"
 	LinkUp       bool   `json:"link_up"`
 }
 
@@ -161,6 +161,7 @@ type Profile struct {
 
 	// An inferred eth0 role is useful for display, never for hardware accounting.
 	ExplicitWANPort bool `json:"-"`
+	factoryWAN      string
 }
 
 // EffectiveCoreMemoryMB resolves the effective service cgroup memory cap.
@@ -429,7 +430,7 @@ func Probe(ctx context.Context, fs FSReader, cmd CmdRunner) Profile {
 	return p
 }
 
-// RefreshDynamic updates mutable runtime indicators (Ethernet link carrier and
+// RefreshDynamic updates mutable runtime indicators (Ethernet roles, carrier and
 // attached USB devices / Samba state) in place without re-reading static info.
 func RefreshDynamic(ctx context.Context, p *Profile, fs FSReader, cmd CmdRunner) {
 	if p == nil {
@@ -437,6 +438,9 @@ func RefreshDynamic(ctx context.Context, p *Profile, fs FSReader, cmd CmdRunner)
 	}
 	if fs == nil {
 		fs = OSReader{}
+	}
+	if p.UsesBridgePorts() {
+		p.refreshBridgePorts(fs)
 	}
 	for i := range p.Ports {
 		dir := filepath.Join("/sys/class/net", p.Ports[i].Name)

@@ -421,6 +421,65 @@ func TestProbeSR7420ProPorts(t *testing.T) {
 	}
 }
 
+func TestRefreshSR7420WANRole(t *testing.T) {
+	const brif = "/sys/class/net/br0/brif"
+	const ports = "eth0 2500M\neth1 2500M\neth2 2500M\neth3 2500M\neth4 10G\n"
+	f := &fakeFS{
+		files: map[string]string{
+			"/proc/capability/boardtype":   "type: SR7420\n",
+			"/proc/capability/ethernetmac": ports + "wan_lport: 0\n",
+		},
+		dirs:  map[string][]string{brif: {"wlan0", "eth1", "eth2", "eth3", "eth4"}},
+		stats: map[string]bool{"/sys/class/net/eth0": true, "/sys/class/net/eth4": true},
+	}
+	ctx := context.Background()
+	p := Probe(ctx, f, nil)
+	if !p.EnableLiveWAN(f, "br0", "") {
+		t.Fatal("expected live port roles")
+	}
+	if len(p.Ports) != 5 || p.Ports[0].Role != "wan" || p.Ports[4].Role != "lan" {
+		t.Fatalf("factory layout: %+v", p.Ports)
+	}
+	f.dirs[brif] = []string{"eth3", "wlan4", "eth0", "eth1", "eth2"}
+	RefreshDynamic(ctx, &p, f, nil)
+	if p.Ports[0].Role != "lan" || p.Ports[4].Role != "wan" || p.Ports[4].MaxSpeedMbps != 10000 || p.Ports[4].LinkUp {
+		t.Fatalf("unplugged SFP+ WAN: %+v", p.Ports)
+	}
+	f.dirs[brif] = append(f.dirs[brif], "eth4")
+	RefreshDynamic(ctx, &p, f, nil)
+	for _, port := range p.Ports {
+		if port.Role != "lan" {
+			t.Fatalf("bridged port still marked as WAN in AP mode: %+v", p.Ports)
+		}
+	}
+	f.dirs[brif] = []string{"eth1", "eth2", "eth3", "eth4"}
+	RefreshDynamic(ctx, &p, f, nil)
+	if p.Ports[0].Role != "wan" || p.Ports[4].Role != "lan" {
+		t.Fatalf("return to routed mode: %+v", p.Ports)
+	}
+}
+
+func TestBridgePortScope(t *testing.T) {
+	const ports = "eth0 2500M\neth1 2500M\neth2 2500M\neth3 2500M\neth4 10G\n"
+	for _, tc := range []struct{ board, rows string }{
+		{"SR7100", ports + "wan_lport: 0\n"},
+		{"SR7410", ports + "wan_lport: 0\n"},
+		{"SR7420", ports},
+		{"SR7420", ports + "wan_lport: 0\nwan_lport: 0\n"},
+		{"SR7420", ports + "eth4 10G\nwan_lport: 0\n"},
+		{"SR7420", "eth0 2500M\neth1 2500M\neth2 2500M\neth4 10G\nwan_lport: 0\n"},
+	} {
+		f := &fakeFS{
+			files: map[string]string{"/proc/capability/boardtype": "type: " + tc.board, "/proc/capability/ethernetmac": tc.rows},
+			dirs:  map[string][]string{"/sys/class/net/br0/brif": {"eth0", "eth1", "eth2", "eth3"}},
+			stats: map[string]bool{"/sys/class/net/eth4": true},
+		}
+		if p := Probe(context.Background(), f, nil); p.EnableLiveWAN(f, "br0", "") || p.Ports[0].Role != "wan" {
+			t.Fatalf("unverified inventory changed: %+v", p.Ports)
+		}
+	}
+}
+
 func TestProbeSR1010WiredOnly5x25GAndUSB3(t *testing.T) {
 	fs := &fakeFS{
 		files: map[string]string{

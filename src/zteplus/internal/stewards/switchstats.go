@@ -28,14 +28,69 @@ func isVerifiedSwitchtstSHA256(sum string) bool {
 // SwitchStats reads the physical port counters, including hardware-forwarded
 // packets. The WAN and device samplers share the mapping and stock cache.
 type SwitchStats struct {
+	portRoles
+	roleMu      sync.Mutex // protects bridge snapshots shared by the two samplers
 	cmd         CommandRunner
-	wan         string
-	wanPort     byte
-	lan         uint16 // One bit per physical LAN port.
+	bridge      hwprofile.FSReader
 	direct      portReader
 	cache       *portCache
 	failMu      sync.Mutex
 	failRetryAt [9]time.Time
+}
+
+type portRoles struct {
+	wan        string
+	wanPort    byte
+	lan        uint16 // One bit per logical ethN.
+	bridged    bool   // LAN membership confirmed from br0, not factory defaults.
+	generation [9]uint32
+}
+
+type portIdentity struct {
+	name       string
+	generation uint32
+}
+
+func (p *portRoles) identity(name string) portIdentity {
+	id := portIdentity{name: name}
+	if n, ok := ethIndex(name); ok {
+		id.generation = p.generation[n]
+	}
+	return id
+}
+
+var defaultPortRoles = portRoles{wan: "eth0", lan: 0x1fe} // legacy eth1..eth8
+
+func rolesForWAN(name string) portRoles {
+	if name == "" {
+		return defaultPortRoles
+	}
+	roles := portRoles{wan: name, lan: 0x1ff}
+	if n, ok := ethIndex(name); ok {
+		roles.wanPort = n
+		roles.lan &^= 1 << n
+	}
+	return roles
+}
+
+func (s *SwitchStats) rolesOrDefault(wan string) portRoles {
+	if s == nil {
+		return rolesForWAN(wan)
+	}
+	return s.roles()
+}
+
+func (p *portRoles) isLANPort(name string) bool {
+	n, ok := ethIndex(name)
+	return ok && p.lan&(1<<n) != 0
+}
+
+func (p *portRoles) inBridge(name string) bool {
+	return p.bridged && p.isLANPort(name)
+}
+
+func (s *SwitchStats) hasCounters() bool {
+	return s != nil && (s.direct != nil || s.cmd != nil)
 }
 
 // verifiedSwitchBoards strictly allowlists router models whose switch port
@@ -50,15 +105,15 @@ var verifiedSwitchBoards = map[string]bool{
 
 // NewZTESwitchStats enables hardware switch stats only for real-device-verified
 // models with a usable fast counter source (either the verified read-only ioctl
-// reader or /proc/laninfo/portspeed cache). If neither fast source is available,
-// return nil rather than repeatedly forking /bin/switchtst in hot 2s/5s loops.
+// reader or /proc/laninfo/portspeed cache). With no fast source, keep only
+// independently detected bridge roles, never a command in the sampling loops.
 func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
 	if !verifiedSwitchBoards[hw.BoardType] || !hw.ExplicitWANPort || cmd == nil {
 		return nil
 	}
-	s := probeSwitch(hw.Ports, cmd, nativeSwitchReader())
-	if s == nil {
-		return nil
+	s := probeProfileSwitch(hw, cmd, nativeSwitchReader(), hwprofile.OSReader{})
+	if !s.hasCounters() {
+		return s
 	}
 	var pf portFile
 	c := new(portCache)
@@ -71,9 +126,53 @@ func NewZTESwitchStats(hw hwprofile.Profile, cmd CommandRunner) *SwitchStats {
 	}
 	pf.close()
 	if s.direct == nil && s.cache == nil {
-		return nil
+		return bridgeOnly(s.bridge)
 	}
 	return s
+}
+
+// Physical roles are useful even when accounting must use netdev. A nil
+// command runner makes it impossible to poll switchtst in this mode.
+func bridgeOnly(fs hwprofile.FSReader) *SwitchStats {
+	if fs == nil {
+		return nil
+	}
+	return &SwitchStats{bridge: fs}
+}
+
+func probeProfileSwitch(hw hwprofile.Profile, cmd CommandRunner, direct portReader, fs hwprofile.FSReader) *SwitchStats {
+	dynamic := hw.UsesBridgePorts()
+	s := probeSwitch(hw.SwitchProbePorts(), cmd, direct)
+	if dynamic {
+		if s == nil {
+			return bridgeOnly(fs)
+		}
+		s.bridge = fs
+	}
+	return s
+}
+
+// Return a snapshot by value. A socket can leave and rejoin br0 between
+// device samples. Invalidate only that socket's baseline if either loop
+// observed the intervening role, even if its name and counters survived.
+func (s *SwitchStats) roles() portRoles {
+	if s == nil {
+		return defaultPortRoles
+	}
+	s.roleMu.Lock()
+	defer s.roleMu.Unlock()
+	if s.bridge != nil {
+		wan, lan := hwprofile.BridgePorts(s.bridge)
+		changed := lan ^ s.lan
+		for i := range s.generation {
+			if changed&(1<<i) != 0 {
+				s.generation[i]++
+			}
+		}
+		s.wan, s.lan, s.bridged = wan, lan, true
+		s.wanPort, _ = ethIndex(wan)
+	}
+	return s.portRoles
 }
 
 func probeSwitch(ports []hwprofile.EthPort, cmd CommandRunner, direct portReader) *SwitchStats {
@@ -136,7 +235,12 @@ func switchPorts(ports []hwprofile.EthPort, cmd CommandRunner) *SwitchStats {
 // attribution follows the override. It only accepts ports already present in
 // the switch mapping and must be called before sampling starts.
 func (s *SwitchStats) SetWANPort(name string) bool {
-	if s == nil || s.wan == "" {
+	if s == nil {
+		return false
+	}
+	s.roleMu.Lock()
+	defer s.roleMu.Unlock()
+	if s.wan == "" {
 		return false
 	}
 	n, ok := ethIndex(name)
@@ -144,6 +248,8 @@ func (s *SwitchStats) SetWANPort(name string) bool {
 		return false
 	}
 	if name == s.wan {
+		s.bridge = nil
+		s.bridged = false
 		return true
 	}
 	if s.lan&(1<<n) == 0 {
@@ -152,6 +258,8 @@ func (s *SwitchStats) SetWANPort(name string) bool {
 	s.lan &^= 1 << n
 	s.lan |= 1 << s.wanPort
 	s.wan, s.wanPort = name, n
+	s.bridge = nil
+	s.bridged = false
 	return true
 }
 
@@ -161,13 +269,14 @@ func (s *SwitchStats) Mapping() (string, []string) {
 	if s == nil {
 		return "", nil
 	}
+	roles := s.roles()
 	var lan []string
 	for i := byte(0); i <= 8; i++ {
-		if s.lan&(1<<i) != 0 {
+		if roles.lan&(1<<i) != 0 {
 			lan = append(lan, "eth"+strconv.Itoa(int(i)))
 		}
 	}
-	return s.wan, lan
+	return roles.wan, lan
 }
 
 // Throttle the command fallback independently per missing, stalled, or
