@@ -88,6 +88,7 @@ func (b *Backend) UpdateStatus() server.UpdateStatus {
 		DefaultManifestURL: config.DefaultUpdateManifestURL,
 		OnlineEnabled:      b.cfg.Update.OnlineEnabledOrDefault(),
 		AutoCheck:          b.cfg.Update.AutoCheckOrDefault(),
+		PreferDirect:       b.cfg.Update.PreferDirectOrDefault(),
 		CheckState:         checkState,
 	}
 	if b.updateBackup != nil && b.updateBackup.Exists {
@@ -133,6 +134,12 @@ func (b *Backend) UpdateSettings(_ context.Context, patch server.UpdateSettingsP
 		if v && !b.cfg.Update.OnlineEnabledOrDefault() {
 			t := true
 			b.cfg.Update.OnlineEnabled = &t
+		}
+	}
+	if patch.PreferDirect != nil {
+		b.cfg.Update.PreferDirect = nil
+		if *patch.PreferDirect {
+			b.cfg.Update.PreferDirect = new(true)
 		}
 	}
 	b.mu.Unlock()

@@ -4889,3 +4889,166 @@ func TestMarketAPIMirrorFirstAndFallback(t *testing.T) {
 		}
 	})
 }
+
+type fakePreferDirectBackend struct {
+	Backend
+	preferDirect bool
+}
+
+func (f fakePreferDirectBackend) PreferDirectGitHub() bool { return f.preferDirect }
+
+func TestMarketPreferDirectOrderAndFallback(t *testing.T) {
+	origAPI := marketAPIMirrorBase
+	origCDN := marketOfficialCDNBase
+	origCNB := marketOfficialCNBBase
+	origGL := marketOfficialGitLabBase
+	origMirrors := marketMirrorPrefixes
+	marketAPIMirrorBase = "https://dl.zteplus.org"
+	marketOfficialCDNBase = ""
+	marketOfficialCNBBase = ""
+	marketOfficialGitLabBase = ""
+	marketMirrorPrefixes = []string{"https://mirror.example.test/"}
+	t.Cleanup(func() {
+		marketAPIMirrorBase = origAPI
+		marketOfficialCDNBase = origCDN
+		marketOfficialCNBBase = origCNB
+		marketOfficialGitLabBase = origGL
+		marketMirrorPrefixes = origMirrors
+	})
+
+	// Server.marketCtx wires prefer_direct from Backend.
+	srvDirect := &Server{be: fakePreferDirectBackend{preferDirect: true}}
+	if !marketPreferDirect(srvDirect.marketCtx(t.Context())) {
+		t.Fatal("Server.marketCtx did not propagate PreferDirectGitHub=true")
+	}
+	srvAuto := &Server{be: fakePreferDirectBackend{preferDirect: false}}
+	if marketPreferDirect(srvAuto.marketCtx(t.Context())) {
+		t.Fatal("Server.marketCtx unexpectedly enabled PreferDirectGitHub")
+	}
+
+	ctx := withMarketPreferDirect(t.Context(), true)
+
+	t.Run("discard_partial_direct_response_before_mirror", func(t *testing.T) {
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			body := `{"tag_name":"v2.0.0","assets":[]}`
+			if req.URL.Host == "api.github.com" {
+				body = `{"name":"stale","tag_name":123}`
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})}
+		rel, err := fetchMarketRelease(ctx, c, "MiohalationM/zteplus-plugin-ddns", nil)
+		if err != nil || rel.Tag != "v2.0.0" || rel.Name != "" {
+			t.Fatalf("fallback mixed metadata from two sources: rel=%+v err=%v", rel, err)
+		}
+	})
+
+	// 1. Metadata API: direct api.github.com wins with 0 mirror hits; falls back to API mirror when direct fails.
+	t.Run("metadata_direct_first_and_fallback", func(t *testing.T) {
+		var failDirect atomic.Bool
+		var hosts []string
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			hosts = append(hosts, req.URL.Host)
+			switch req.URL.Host {
+			case "api.github.com":
+				if failDirect.Load() {
+					return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("bad gateway")), Request: req}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v2.0.0","assets":[]}`)), Request: req}, nil
+			case "dl.zteplus.org":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v2.0.0","assets":[]}`)), Request: req}, nil
+			default:
+				return nil, fmt.Errorf("unexpected host %s", req.URL.Host)
+			}
+		})}
+		rel, err := fetchMarketRelease(ctx, c, "MiohalationM/zteplus-plugin-ddns", nil)
+		if err != nil || rel.Tag != "v2.0.0" {
+			t.Fatalf("direct metadata failed: rel=%+v err=%v", rel, err)
+		}
+		if strings.Join(hosts, ",") != "api.github.com" {
+			t.Fatalf("hosts=%v want [api.github.com]", hosts)
+		}
+
+		hosts = nil
+		failDirect.Store(true)
+		rel2, err := fetchMarketRelease(ctx, c, "MiohalationM/zteplus-plugin-ddns", nil)
+		if err != nil || rel2.Tag != "v2.0.0" {
+			t.Fatalf("fallback metadata failed: rel=%+v err=%v", rel2, err)
+		}
+		if strings.Join(hosts, ",") != "api.github.com,dl.zteplus.org" {
+			t.Fatalf("fallback hosts=%v want [api.github.com dl.zteplus.org]", hosts)
+		}
+	})
+
+	// 2. Asset download & pubkey fetch: direct GitHub first, falls back to SHA-256-verified mirror when direct fails.
+	t.Run("asset_and_pubkey_direct_first_and_fallback", func(t *testing.T) {
+		pkgBytes, keyText := makeMarketDemoRPKG(t)
+		pkgHex := sha256HexBytes(pkgBytes)
+		pubBytes := []byte(keyText)
+		pubHex := sha256HexBytes(pubBytes)
+
+		pkgURL := "https://github.com/a/demo/releases/download/v1.0.0/demo.rpkg"
+		pubURL := "https://github.com/a/demo/releases/download/v1.0.0/demo.pub"
+		pkgAsset := marketAsset{ID: 101, Name: "demo.rpkg", Size: int64(len(pkgBytes)), downloadURL: pkgURL, sha256Hex: pkgHex}
+		pubAsset := marketAsset{ID: 102, Name: "demo.pub", Size: int64(len(pubBytes)), downloadURL: pubURL, sha256Hex: pubHex}
+
+		var failDirect atomic.Bool
+		var seen []string
+		c := &http.Client{Transport: marketTransport(func(req *http.Request) (*http.Response, error) {
+			seen = append(seen, req.URL.Host)
+			switch req.URL.String() {
+			case "https://api.github.com/repos/a/demo/releases/assets/101":
+				if failDirect.Load() {
+					return nil, errors.New("direct unreachable")
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: int64(len(pkgBytes)), Body: io.NopCloser(bytes.NewReader(pkgBytes)), Request: req}, nil
+			case "https://mirror.example.test/" + pkgURL:
+				return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: int64(len(pkgBytes)), Body: io.NopCloser(bytes.NewReader(pkgBytes)), Request: req}, nil
+			case "https://api.github.com/repos/a/demo/releases/assets/102":
+				if failDirect.Load() {
+					return nil, errors.New("direct unreachable")
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: int64(len(pubBytes)), Body: io.NopCloser(bytes.NewReader(pubBytes)), Request: req}, nil
+			case "https://mirror.example.test/" + pubURL:
+				return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: int64(len(pubBytes)), Body: io.NopCloser(bytes.NewReader(pubBytes)), Request: req}, nil
+			default:
+				return nil, fmt.Errorf("unexpected URL %s", req.URL.String())
+			}
+		})}
+
+		// Direct healthy.
+		tmp1, err := os.CreateTemp(t.TempDir(), "direct-*.rpkg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tmp1.Close()
+		if n, err := downloadMarketAssetWithMirrors(ctx, c, "a/demo", pkgAsset, tmp1, true, nil); err != nil || n != int64(len(pkgBytes)) {
+			t.Fatalf("direct asset download failed: n=%d err=%v", n, err)
+		}
+		var cache1 marketCache
+		if _, err := fetchMarketPubKey(ctx, c, "a/demo", pubAsset, &cache1, nil); err != nil {
+			t.Fatalf("direct pubkey fetch failed: %v", err)
+		}
+		if strings.Join(seen, ",") != "api.github.com,api.github.com" {
+			t.Fatalf("healthy seen=%v want [api.github.com api.github.com]", seen)
+		}
+
+		// Direct fails -> falls back to mirror.
+		seen = nil
+		failDirect.Store(true)
+		tmp2, err := os.CreateTemp(t.TempDir(), "fallback-*.rpkg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tmp2.Close()
+		if n, err := downloadMarketAssetWithMirrors(ctx, c, "a/demo", pkgAsset, tmp2, true, nil); err != nil || n != int64(len(pkgBytes)) {
+			t.Fatalf("fallback asset download failed: n=%d err=%v", n, err)
+		}
+		var cache2 marketCache
+		if _, err := fetchMarketPubKey(ctx, c, "a/demo", pubAsset, &cache2, nil); err != nil {
+			t.Fatalf("fallback pubkey fetch failed: %v", err)
+		}
+		if strings.Join(seen, ",") != "api.github.com,mirror.example.test,api.github.com,mirror.example.test" {
+			t.Fatalf("fallback seen=%v", seen)
+		}
+	})
+}

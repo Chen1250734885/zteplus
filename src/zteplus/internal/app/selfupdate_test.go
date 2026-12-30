@@ -4356,3 +4356,497 @@ func TestDirectOfficialMirrorManifestRequiresSignature(t *testing.T) {
 		}
 	}
 }
+
+type slowDripBody struct {
+	data      []byte
+	off       int
+	chunkSize int
+	delay     time.Duration
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (b *slowDripBody) Read(p []byte) (int, error) {
+	if b.off >= len(b.data) {
+		return 0, io.EOF
+	}
+	if b.off > 0 && b.delay > 0 {
+		timer := time.NewTimer(b.delay)
+		select {
+		case <-b.closed:
+			timer.Stop()
+			return 0, errors.New("closed")
+		case <-timer.C:
+		}
+	}
+	select {
+	case <-b.closed:
+		return 0, errors.New("closed")
+	default:
+	}
+	n := b.chunkSize
+	if n <= 0 {
+		n = 64
+	}
+	if rem := len(b.data) - b.off; n > rem {
+		n = rem
+	}
+	if n > len(p) {
+		n = len(p)
+	}
+	copy(p[:n], b.data[b.off:b.off+n])
+	b.off += n
+	return n, nil
+}
+
+func (b *slowDripBody) Close() error {
+	b.closeOnce.Do(func() { close(b.closed) })
+	return nil
+}
+
+func TestSelfUpdateFastFailoverAndPreferDirect(t *testing.T) {
+	const (
+		officialManifestURL = config.DefaultUpdateManifestURL
+		officialPkgURL      = "https://github.com/MiohalationM/zteplus/releases/download/v9.23.0/zteplus.xz"
+		cdnManifestURL      = "https://dl.zteplus.org/latest/manifest.json"
+		cdnPkgURL           = "https://dl.zteplus.org/v9.23.0/zteplus.xz"
+		communityMirror     = "https://mirror.example.test/"
+	)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "release.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pkg, _ := testSizedBinaryPackage("-fast-failover-v923", 4<<10)
+	pkgSUM := util.SHA256Hex(pkg)
+	signedMan := makeSignedTestManifest(priv, "9.23.0", officialPkgURL, pkg)
+	rawSignedMan := mustJSONBytes(t, signedMan)
+
+	newApp := func(t *testing.T, rt updateRoundTripFunc) *App {
+		t.Helper()
+		a := newFeatureApp(t, nil, func(o *Options) {
+			o.UpdateHTTPClient = &http.Client{Transport: rt}
+			o.UpdateURLValidator = func(raw string) error {
+				if strings.HasPrefix(raw, "https://github.com/") ||
+					strings.HasPrefix(raw, defaultOfficialUpdateCDNBase) ||
+					strings.HasPrefix(raw, communityMirror) {
+					return nil
+				}
+				return errors.New("unexpected URL: " + raw)
+			}
+		})
+		if err := a.Store().Update(func(c *config.Config) error {
+			c.Update.PublicKeyPath = keyFile
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	t.Run("direct_policy_failure_cannot_be_hidden_by_mirror", func(t *testing.T) {
+		origHedge := updateMirrorHedgeDelay
+		updateMirrorHedgeDelay = 10 * time.Millisecond
+		t.Cleanup(func() { updateMirrorHedgeDelay = origHedge })
+		a := newApp(t, func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() == officialManifestURL {
+				// Make the direct rejection arrive just after the mirror result.
+				<-req.Context().Done()
+				return nil, feedPolicyError{"direct policy rejection"}
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(rawSignedMan)), Request: req}, nil
+		})
+		_, _, err := a.fetchVerifiedManifestHedged(t.Context(), officialManifestURL, keyFile, []string{"", defaultOfficialUpdateCDNBase})
+		if !errors.Is(err, errFeedPolicy) {
+			t.Fatalf("expected direct policy rejection, got %v", err)
+		}
+	})
+
+	t.Run("chunked_download_near_end_uses_manifest_size", func(t *testing.T) {
+		origGrace := updatePackageSlowGrace
+		updatePackageSlowGrace = time.Millisecond
+		t.Cleanup(func() { updatePackageSlowGrace = origGrace })
+		body := &slowDripBody{data: []byte("test"), chunkSize: 2, delay: 20 * time.Millisecond, closed: make(chan struct{})}
+		a := newApp(t, func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: body, ContentLength: -1, Request: req}, nil
+		})
+		cand := updateMirrorCandidate{url: officialPkgURL}
+		n, err := a.fetchPackageCandidateWithMeta(t.Context(), cand, 1024, 4, true, io.Discard)
+		if err != nil || n != 4 {
+			t.Fatalf("near-complete chunked download restarted: n=%d err=%v", n, err)
+		}
+	})
+
+	// 1. Default mode: stalled dl.zteplus.org manifest hedges to direct GitHub quickly,
+	//    cancels the stalled CDN request, AND stage 2 package download starts with direct
+	//    GitHub immediately instead of re-trying the CDN that just lost.
+	t.Run("default_stalled_cdn_hedges_to_direct_and_skips_cdn_for_package", func(t *testing.T) {
+		origMirrors := updateMirrorPrefixes
+		origHedge := updateMirrorHedgeDelay
+		updateMirrorPrefixes = []string{defaultOfficialUpdateCDNBase, communityMirror}
+		updateMirrorHedgeDelay = 40 * time.Millisecond
+		t.Cleanup(func() {
+			updateMirrorPrefixes = origMirrors
+			updateMirrorHedgeDelay = origHedge
+		})
+
+		cdnCanceled := make(chan struct{})
+		var cancelOnce sync.Once
+		var mu sync.Mutex
+		var pkgHits []string
+
+		a := newApp(t, func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case cdnManifestURL:
+				select {
+				case <-req.Context().Done():
+					cancelOnce.Do(func() { close(cdnCanceled) })
+					return nil, req.Context().Err()
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("cdn stall timeout")
+				}
+			case officialManifestURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawSignedMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawSignedMan)),
+					Request:       req,
+				}, nil
+			case officialPkgURL:
+				mu.Lock()
+				pkgHits = append(pkgHits, "direct")
+				mu.Unlock()
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          io.NopCloser(bytes.NewReader(pkg)),
+					Request:       req,
+				}, nil
+			case cdnPkgURL:
+				mu.Lock()
+				pkgHits = append(pkgHits, "cdn")
+				mu.Unlock()
+				return nil, errors.New("cdn pkg should not be tried before winning direct")
+			default:
+				t.Errorf("unexpected URL: %s", req.URL.String())
+				return nil, errors.New("unexpected URL")
+			}
+		})
+
+		start := time.Now()
+		prev, err := a.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("PreviewUpdate failed: %v", err)
+		}
+		if prev.PackageSHA256 != pkgSUM || !prev.Signed {
+			t.Fatalf("unexpected preview: %+v", prev)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("hedged PreviewUpdate took %v, expected fast hedge", elapsed)
+		}
+		select {
+		case <-cdnCanceled:
+		case <-time.After(time.Second):
+			t.Fatal("stalled CDN manifest request was not canceled after direct won")
+		}
+		mu.Lock()
+		gotPkgHits := strings.Join(pkgHits, ",")
+		mu.Unlock()
+		if gotPkgHits != "direct" {
+			t.Fatalf("stage 2 package hits = %q, want %q (must not re-try losing CDN)", gotPkgHits, "direct")
+		}
+	})
+
+	// 2. PreferDirect switch tries direct GitHub first (0 mirror hits when healthy),
+	//    still falls back to signed mirrors when direct fails, and round-trips through settings.
+	t.Run("prefer_direct_hits_github_first_and_falls_back_to_mirrors", func(t *testing.T) {
+		origMirrors := updateMirrorPrefixes
+		updateMirrorPrefixes = []string{defaultOfficialUpdateCDNBase, communityMirror}
+		t.Cleanup(func() { updateMirrorPrefixes = origMirrors })
+
+		var failDirect atomic.Bool
+		var mu sync.Mutex
+		var hits []string
+		record := func(u string) {
+			mu.Lock()
+			hits = append(hits, u)
+			mu.Unlock()
+		}
+
+		a := newApp(t, func(req *http.Request) (*http.Response, error) {
+			u := req.URL.String()
+			record(u)
+			switch u {
+			case officialManifestURL:
+				if failDirect.Load() {
+					return nil, errors.New("direct github unreachable")
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawSignedMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawSignedMan)),
+					Request:       req,
+				}, nil
+			case officialPkgURL:
+				if failDirect.Load() {
+					return nil, errors.New("direct github unreachable")
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          io.NopCloser(bytes.NewReader(pkg)),
+					Request:       req,
+				}, nil
+			case cdnManifestURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawSignedMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawSignedMan)),
+					Request:       req,
+				}, nil
+			case cdnPkgURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          io.NopCloser(bytes.NewReader(pkg)),
+					Request:       req,
+				}, nil
+			default:
+				return nil, errors.New("unexpected URL: " + u)
+			}
+		})
+
+		if a.UpdateStatus().PreferDirect || a.PreferDirectGitHub() {
+			t.Fatal("PreferDirect must default to false")
+		}
+		on := true
+		st, err := a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{PreferDirect: &on})
+		if err != nil || !st.PreferDirect || !a.PreferDirectGitHub() {
+			t.Fatalf("UpdateSettings(PreferDirect=true): st=%+v err=%v", st, err)
+		}
+
+		// Direct healthy -> zero mirror requests.
+		prev, err := a.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		if err != nil || prev.PackageSHA256 != pkgSUM {
+			t.Fatalf("prefer_direct healthy fetch failed: prev=%+v err=%v", prev, err)
+		}
+		mu.Lock()
+		gotHealthy := strings.Join(hits, ",")
+		hits = nil
+		mu.Unlock()
+		if gotHealthy != officialManifestURL+","+officialPkgURL {
+			t.Fatalf("prefer_direct healthy hits = %q, want direct-only", gotHealthy)
+		}
+
+		// Direct unavailable -> falls back cleanly to signed official CDN.
+		failDirect.Store(true)
+		prev2, err := a.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		if err != nil || prev2.PackageSHA256 != pkgSUM {
+			t.Fatalf("prefer_direct fallback fetch failed: prev=%+v err=%v", prev2, err)
+		}
+		mu.Lock()
+		gotFallback := strings.Join(hits, ",")
+		mu.Unlock()
+		wantFallback := strings.Join([]string{officialManifestURL, cdnManifestURL, cdnPkgURL}, ",")
+		if gotFallback != wantFallback {
+			t.Fatalf("prefer_direct fallback hits = %q, want %q", gotFallback, wantFallback)
+		}
+
+		// Turning off clears config pointer cleanly.
+		off := false
+		stOff, err := a.UpdateSettings(t.Context(), server.UpdateSettingsPatch{PreferDirect: &off})
+		if err != nil || stOff.PreferDirect || a.PreferDirectGitHub() || a.Store().Get().Update.PreferDirect != nil {
+			t.Fatalf("UpdateSettings(PreferDirect=false) did not reset cleanly: st=%+v cfg=%+v err=%v", stOff, a.Store().Get().Update, err)
+		}
+	})
+
+	// 3. Non-final candidates switch away quickly on hung headers or trickle-slow speed,
+	//    while the final fallback candidate never aborts a steady slow download.
+	t.Run("fallback_first_byte_timeout_and_slow_speed_switch", func(t *testing.T) {
+		origMirrors := updateMirrorPrefixes
+		origFirstByte := updatePackageFallbackFirstByte
+		origSlowGrace := updatePackageSlowGrace
+		origMinSpeed := updatePackageMinSpeedBps
+		origMinRem := updatePackageSlowMinRemaining
+		updateMirrorPrefixes = []string{defaultOfficialUpdateCDNBase}
+		updatePackageFallbackFirstByte = 70 * time.Millisecond
+		updatePackageSlowGrace = 100 * time.Millisecond
+		updatePackageMinSpeedBps = 256 << 10
+		updatePackageSlowMinRemaining = 64
+		t.Cleanup(func() {
+			updateMirrorPrefixes = origMirrors
+			updatePackageFallbackFirstByte = origFirstByte
+			updatePackageSlowGrace = origSlowGrace
+			updatePackageMinSpeedBps = origMinSpeed
+			updatePackageSlowMinRemaining = origMinRem
+		})
+
+		// (a) Hung CDN response headers trip firstByteTimeout and fall back to direct GitHub.
+		var cdnOrder []string
+		var orderMu sync.Mutex
+		aHung := newApp(t, func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case cdnManifestURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawSignedMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawSignedMan)),
+					Request:       req,
+				}, nil
+			case cdnPkgURL:
+				orderMu.Lock()
+				cdnOrder = append(cdnOrder, "cdn-hung")
+				orderMu.Unlock()
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("unexpected full wait")
+				}
+			case officialPkgURL:
+				orderMu.Lock()
+				cdnOrder = append(cdnOrder, "direct-ok")
+				orderMu.Unlock()
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          io.NopCloser(bytes.NewReader(pkg)),
+					Request:       req,
+				}, nil
+			default:
+				return nil, errors.New("unexpected URL: " + req.URL.String())
+			}
+		})
+		start := time.Now()
+		prev, err := aHung.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		if err != nil || prev.PackageSHA256 != pkgSUM {
+			t.Fatalf("first-byte fallback failed: prev=%+v err=%v", prev, err)
+		}
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("first-byte fallback took %v, expected fast switch", elapsed)
+		}
+		if got := strings.Join(cdnOrder, ","); got != "cdn-hung,direct-ok" {
+			t.Fatalf("first-byte fallback order = %q, want cdn-hung,direct-ok", got)
+		}
+
+		// (b) Trickle-slow CDN body trips slow-speed cutoff and switches to fast direct GitHub.
+		var slowOrder []string
+		slowBody := &slowDripBody{
+			data:      pkg,
+			chunkSize: 32,
+			delay:     35 * time.Millisecond,
+			closed:    make(chan struct{}),
+		}
+		aSlow := newApp(t, func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case cdnManifestURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawSignedMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawSignedMan)),
+					Request:       req,
+				}, nil
+			case cdnPkgURL:
+				slowOrder = append(slowOrder, "cdn-slow")
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          slowBody,
+					Request:       req,
+				}, nil
+			case officialPkgURL:
+				slowOrder = append(slowOrder, "direct-fast")
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(pkg)),
+					Body:          io.NopCloser(bytes.NewReader(pkg)),
+					Request:       req,
+				}, nil
+			default:
+				return nil, errors.New("unexpected URL: " + req.URL.String())
+			}
+		})
+		prevSlow, err := aSlow.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		if err != nil || prevSlow.PackageSHA256 != pkgSUM {
+			t.Fatalf("slow-speed fallback failed: prev=%+v err=%v", prevSlow, err)
+		}
+		if got := strings.Join(slowOrder, ","); got != "cdn-slow,direct-fast" {
+			t.Fatalf("slow-speed fallback order = %q, want cdn-slow,direct-fast", got)
+		}
+
+		// (c) Final fallback candidate (direct after CDN failed) finishes even at trickle speed.
+		tinyPkg, _ := testBinaryPackage("-final-slow")
+		tinySUM := util.SHA256Hex(tinyPkg)
+		tinyMan := makeSignedTestManifest(priv, "9.23.1", officialPkgURL, tinyPkg)
+		rawTinyMan := mustJSONBytes(t, tinyMan)
+		finalSlowBody := &slowDripBody{
+			data:      tinyPkg,
+			chunkSize: (len(tinyPkg) + 4) / 5,
+			delay:     35 * time.Millisecond,
+			closed:    make(chan struct{}),
+		}
+		aFinalSlow := newApp(t, func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case cdnManifestURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(rawTinyMan)),
+					Body:          io.NopCloser(bytes.NewReader(rawTinyMan)),
+					Request:       req,
+				}, nil
+			case cdnPkgURL:
+				return nil, errors.New("cdn down")
+			case officialPkgURL:
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: int64(len(tinyPkg)),
+					Body:          finalSlowBody,
+					Request:       req,
+				}, nil
+			default:
+				return nil, errors.New("unexpected URL: " + req.URL.String())
+			}
+		})
+		prevFinal, err := aFinalSlow.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{
+			Action:      "fetch",
+			ManifestURL: officialManifestURL,
+		})
+		if err != nil || prevFinal.PackageSHA256 != tinySUM {
+			t.Fatalf("final slow candidate must not be aborted by slow-speed cutoff: prev=%+v err=%v", prevFinal, err)
+		}
+	})
+}

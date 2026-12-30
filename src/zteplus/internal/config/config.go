@@ -667,6 +667,7 @@ const DefaultUpdateManifestURL = "https://github.com/MiohalationM/zteplus/releas
 type UpdateConfig struct {
 	OnlineEnabled     *bool  `json:"online_enabled,omitempty"`
 	AutoCheck         *bool  `json:"auto_check,omitempty"`
+	PreferDirect      *bool  `json:"prefer_direct,omitempty"`
 	ManifestURL       string `json:"manifest_url,omitempty"`
 	PublicKeyPath     string `json:"public_key_path,omitempty"`
 	ReleasePubkeyPath string `json:"release_pubkey_path,omitempty"`
@@ -683,6 +684,13 @@ func (u UpdateConfig) OnlineEnabledOrDefault() bool {
 // are read-only in memory and never auto-install.
 func (u UpdateConfig) AutoCheckOrDefault() bool {
 	return u.OnlineEnabledOrDefault() && (u.AutoCheck == nil || *u.AutoCheck)
+}
+
+// PreferDirectOrDefault reports whether online updates and marketplace
+// downloads should prefer direct GitHub connections before falling back to
+// acceleration mirrors (default false).
+func (u UpdateConfig) PreferDirectOrDefault() bool {
+	return u.PreferDirect != nil && *u.PreferDirect
 }
 
 // EffectiveManifestURL returns the configured manifest URL or the built-in
@@ -1086,6 +1094,9 @@ func (c Config) Clone() Config {
 	if c.Update.AutoCheck != nil {
 		v := *c.Update.AutoCheck
 		c.Update.AutoCheck = &v
+	}
+	if c.Update.PreferDirect != nil {
+		c.Update.PreferDirect = new(*c.Update.PreferDirect)
 	}
 	c.Notifications.Preferences = maps.Clone(c.Notifications.Preferences)
 	c.DNS.Upstreams = slices.Clone(c.DNS.Upstreams)

@@ -1679,6 +1679,12 @@ func marketJSONViaMirror(ctx context.Context, c *http.Client, mirrorURL, path st
 	if !validMarketMirrorJSON(path, data) {
 		return marketErr
 	}
+	return decodeMarketJSON(data, out)
+}
+
+func decodeMarketJSON(data []byte, out any) error {
+	// Unmarshal can populate fields before returning a type error. Do not
+	// carry those fields into a response from a different source.
 	if err := json.Unmarshal(data, out); err != nil {
 		if v := reflect.ValueOf(out); v.Kind() == reflect.Pointer && !v.IsNil() {
 			v.Elem().SetZero()
@@ -1688,12 +1694,92 @@ func marketJSONViaMirror(ctx context.Context, c *http.Client, mirrorURL, path st
 	return nil
 }
 
+type marketPreferDirectBackend interface {
+	PreferDirectGitHub() bool
+}
+
+type marketPreferDirectCtxKey struct{}
+
+func withMarketPreferDirect(ctx context.Context, preferDirect bool) context.Context {
+	if !preferDirect {
+		return ctx
+	}
+	return context.WithValue(ctx, marketPreferDirectCtxKey{}, true)
+}
+
+func marketPreferDirect(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(marketPreferDirectCtxKey{}).(bool)
+	return v
+}
+
+func (s *Server) marketCtx(ctx context.Context) context.Context {
+	if s == nil || s.be == nil {
+		return ctx
+	}
+	if p, ok := s.be.(marketPreferDirectBackend); ok && p.PreferDirectGitHub() {
+		return withMarketPreferDirect(ctx, true)
+	}
+	return ctx
+}
+
+func marketJSONDirect(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver) error {
+	resp, err := marketGetObserved(ctx, c, path, false, obs)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	const limit = 512 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		obs.recordCause(err)
+		if isMarketTimeoutErr(ctx, err) {
+			return errors.New("读取 GitHub 响应超时，请稍后重试或从本地导入")
+		}
+		return marketErr
+	}
+	if len(data) > limit {
+		return marketErr
+	}
+	return decodeMarketJSON(data, out)
+}
+
 func marketJSONObserved(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver) error {
 	return marketJSONObservedWithBudget(ctx, c, path, out, obs, marketMirrorHeaderTimeout)
 }
 
 func marketJSONObservedWithBudget(ctx context.Context, c *http.Client, path string, out any, obs *marketObserver, mirrorBudget time.Duration) error {
-	if mirrorURL, ok := marketAPIMirrorURL(path); ok {
+	mirrorURL, hasMirror := marketAPIMirrorURL(path)
+	if marketPreferDirect(ctx) {
+		directCtx := ctx
+		var directCancel context.CancelFunc
+		if hasMirror {
+			directBudget := min(marketHeaderTimeout, 8*time.Second)
+			if mirrorBudget > 0 && mirrorBudget < directBudget {
+				directBudget = max(mirrorBudget, 3*time.Second)
+			}
+			directCtx, directCancel = context.WithTimeout(ctx, directBudget)
+		}
+		err := marketJSONDirect(directCtx, c, path, out, obs)
+		if directCancel != nil {
+			directCancel()
+		}
+		if err == nil || !hasMirror || ctx.Err() != nil {
+			return err
+		}
+		// Direct GitHub failed/timed out while parent context still has time:
+		// transparently fall back to the API mirror.
+		mirrorCtx, cancel := context.WithTimeout(ctx, mirrorBudget)
+		merr := marketJSONViaMirror(mirrorCtx, c, mirrorURL, path, out)
+		cancel()
+		if merr == nil {
+			return nil
+		}
+		return err
+	}
+	if hasMirror {
 		mirrorCtx, cancel := context.WithTimeout(ctx, mirrorBudget)
 		err := marketJSONViaMirror(mirrorCtx, c, mirrorURL, path, out)
 		cancel()
@@ -1710,24 +1796,7 @@ func marketJSONObservedWithBudget(ctx context.Context, c *http.Client, path stri
 		// Any non-200, timeout, redirect, network, or malformed-JSON mirror error
 		// transparently falls back to direct api.github.com.
 	}
-	resp, err := marketGetObserved(ctx, c, path, false, obs)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	const limit = 512 << 10
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		obs.recordCause(err)
-		if isMarketTimeoutErr(ctx, err) {
-			return errors.New("读取 GitHub 响应超时，请稍后重试或从本地导入")
-		}
-		return marketErr
-	}
-	if len(data) > limit || json.Unmarshal(data, out) != nil {
-		return marketErr
-	}
-	return nil
+	return marketJSONDirect(ctx, c, path, out, obs)
 }
 
 type marketConfigurableTransport interface {
@@ -2066,13 +2135,13 @@ func officialMarketAssetMirrors(downloadURL string, headerTimeout, idleTimeout t
 }
 
 func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo string, pkg marketAsset, tmp *os.File, strictContentLength bool, obs *marketObserver) (int64, error) {
-	var candidates []marketDownloadCandidate
+	var mirrorCandidates []marketDownloadCandidate
 	// Public mirrors are only eligible when GitHub provided a native SHA-256
 	// digest so every mirror candidate is cryptographically verified inside the
 	// fallback loop before exiting (never risking an unverified same-size mirror
 	// payload bypassing fallback to direct GitHub).
 	if pkg.downloadURL != "" && pkg.sha256Hex != "" {
-		candidates = append(candidates, officialMarketAssetMirrors(pkg.downloadURL, marketMirrorHeaderTimeout, marketMirrorIdleTimeout)...)
+		mirrorCandidates = append(mirrorCandidates, officialMarketAssetMirrors(pkg.downloadURL, marketMirrorHeaderTimeout, marketMirrorIdleTimeout)...)
 		seen := make(map[string]bool, len(marketMirrorPrefixes))
 		for _, rawPrefix := range marketMirrorPrefixes {
 			prefix, host := normalizeMarketMirrorPrefix(rawPrefix)
@@ -2080,7 +2149,7 @@ func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo st
 				continue
 			}
 			seen[prefix] = true
-			candidates = append(candidates, marketDownloadCandidate{
+			mirrorCandidates = append(mirrorCandidates, marketDownloadCandidate{
 				url:           prefix + pkg.downloadURL,
 				label:         marketMirrorSourceLabel(prefix),
 				mirrorHost:    host,
@@ -2089,12 +2158,25 @@ func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo st
 			})
 		}
 	}
-	candidates = append(candidates, marketDownloadCandidate{
+	directCand := marketDownloadCandidate{
 		url:           "https://api.github.com/repos/" + repo + "/releases/assets/" + strconv.FormatInt(pkg.ID, 10),
 		label:         marketMirrorSourceLabel(""),
 		headerTimeout: marketHeaderTimeout,
 		idleTimeout:   marketIdleStallTimeout,
-	})
+	}
+	var candidates []marketDownloadCandidate
+	if marketPreferDirect(ctx) && len(mirrorCandidates) > 0 {
+		directCand.headerTimeout = marketMirrorHeaderTimeout
+		directCand.idleTimeout = marketMirrorIdleTimeout
+		candidates = append(candidates, directCand)
+		candidates = append(candidates, mirrorCandidates...)
+		last := &candidates[len(candidates)-1]
+		last.headerTimeout = marketHeaderTimeout
+		last.idleTimeout = marketIdleStallTimeout
+	} else {
+		candidates = append(candidates, mirrorCandidates...)
+		candidates = append(candidates, directCand)
+	}
 
 	var lastErr error
 	for i, cand := range candidates {
@@ -2127,7 +2209,7 @@ func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo st
 		}
 		n, err := downloadMarketAssetWithTimeouts(ctx, &candClient, cand.url, tmp, pkg.Size, strictContentLength, cand.headerTimeout, cand.idleTimeout, obs)
 		if err != nil {
-			if ctx.Err() != nil || cand.mirrorHost == "" {
+			if ctx.Err() != nil || i == len(candidates)-1 {
 				return n, err
 			}
 			lastErr = err
@@ -2141,7 +2223,7 @@ func downloadMarketAssetWithMirrors(ctx context.Context, c *http.Client, repo st
 			}
 			if gotSHA != pkg.sha256Hex {
 				obs.recordCause(fmt.Errorf("pkg_sha256_mismatch source=%s got=%s want=%s", cand.label, gotSHA, pkg.sha256Hex))
-				if cand.mirrorHost != "" {
+				if cand.mirrorHost != "" && i < len(candidates)-1 {
 					_ = resetTempFile(tmp)
 					lastErr = marketChanged
 					continue
@@ -2162,9 +2244,9 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 	if pk, ok := cache.getPubKey(cacheKey); ok {
 		return pk, nil
 	}
-	var candidates []marketDownloadCandidate
+	var mirrorCandidates []marketDownloadCandidate
 	if key.sha256Hex != "" && key.downloadURL != "" {
-		candidates = append(candidates, officialMarketAssetMirrors(key.downloadURL, marketMirrorHeaderTimeout, 0)...)
+		mirrorCandidates = append(mirrorCandidates, officialMarketAssetMirrors(key.downloadURL, marketMirrorHeaderTimeout, 0)...)
 		seen := make(map[string]bool, len(marketMirrorPrefixes))
 		for _, rawPrefix := range marketMirrorPrefixes {
 			prefix, host := normalizeMarketMirrorPrefix(rawPrefix)
@@ -2172,7 +2254,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 				continue
 			}
 			seen[prefix] = true
-			candidates = append(candidates, marketDownloadCandidate{
+			mirrorCandidates = append(mirrorCandidates, marketDownloadCandidate{
 				url:           prefix + key.downloadURL,
 				label:         marketMirrorSourceLabel(prefix),
 				mirrorHost:    host,
@@ -2180,13 +2262,24 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 			})
 		}
 	}
-	candidates = append(candidates, marketDownloadCandidate{
+	directCand := marketDownloadCandidate{
 		url:           "https://api.github.com/repos/" + repo + "/releases/assets/" + strconv.FormatInt(key.ID, 10),
 		label:         marketMirrorSourceLabel(""),
 		headerTimeout: marketMetaTimeout,
-	})
+	}
+	var candidates []marketDownloadCandidate
+	if marketPreferDirect(ctx) && len(mirrorCandidates) > 0 {
+		directCand.headerTimeout = marketMirrorHeaderTimeout
+		candidates = append(candidates, directCand)
+		candidates = append(candidates, mirrorCandidates...)
+		candidates[len(candidates)-1].headerTimeout = marketMetaTimeout
+	} else {
+		candidates = append(candidates, mirrorCandidates...)
+		candidates = append(candidates, directCand)
+	}
 
-	for _, cand := range candidates {
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1
 		if ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, marketTimeout
@@ -2209,7 +2302,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 		if err != nil {
 			pubCancel()
 			obs.recordCause(err)
-			if cand.mirrorHost != "" {
+			if hasFallback {
 				continue
 			}
 			return nil, marketErr
@@ -2229,7 +2322,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 				}
 				return nil, errMarketCanceled
 			}
-			if cand.mirrorHost != "" {
+			if hasFallback {
 				continue
 			}
 			return nil, classifyMarketTransferErr(pubCtx, err)
@@ -2239,7 +2332,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 			_ = resp.Body.Close()
 			pubCancel()
 			obs.recordCause(fmt.Errorf("http %d", status))
-			if cand.mirrorHost != "" {
+			if hasFallback {
 				continue
 			}
 			return nil, marketHTTPStatusErr(status)
@@ -2255,21 +2348,21 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 				}
 				return nil, errMarketCanceled
 			}
-			if cand.mirrorHost != "" {
+			if hasFallback {
 				continue
 			}
 			return nil, classifyMarketTransferErr(pubCtx, err)
 		}
 		if int64(len(data)) < key.Size {
 			obs.recordCause(fmt.Errorf("pubkey_short_read got=%d want=%d", len(data), key.Size))
-			if cand.mirrorHost != "" {
+			if hasFallback {
 				continue
 			}
 			return nil, marketInterrupted
 		}
 		if int64(len(data)) != key.Size {
 			obs.recordCause(fmt.Errorf("pubkey_size_mismatch got=%d want=%d", len(data), key.Size))
-			if cand.mirrorHost != "" {
+			if cand.mirrorHost != "" && hasFallback {
 				continue
 			}
 			return nil, marketChanged
@@ -2279,7 +2372,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 			gotSHA := hex.EncodeToString(sum[:])
 			if gotSHA != key.sha256Hex {
 				obs.recordCause(fmt.Errorf("pubkey_sha256_mismatch source=%s got=%s want=%s", cand.label, gotSHA, key.sha256Hex))
-				if cand.mirrorHost != "" {
+				if cand.mirrorHost != "" && hasFallback {
 					continue
 				}
 				return nil, marketChanged
@@ -2288,7 +2381,7 @@ func fetchMarketPubKey(ctx context.Context, c *http.Client, repo string, key mar
 		k, err := rpkg.ParsePublicKey(string(data))
 		if err != nil {
 			obs.recordCause(err)
-			if cand.mirrorHost != "" {
+			if cand.mirrorHost != "" && hasFallback {
 				continue
 			}
 			return nil, marketChanged
@@ -2929,7 +3022,7 @@ func (s *Server) handleMarket(w http.ResponseWriter, r *http.Request) {
 		defer releaseSlot()
 
 		c := prepareMarketMetaClient(backend.MarketClient())
-		ctx, cancel := context.WithTimeout(slotCtx, marketMetaTimeout)
+		ctx, cancel := context.WithTimeout(s.marketCtx(slotCtx), marketMetaTimeout)
 		defer cancel()
 
 		obs := &marketObserver{phase: "search"}
@@ -2975,7 +3068,7 @@ func (s *Server) handleMarket(w http.ResponseWriter, r *http.Request) {
 			defer releaseSlot()
 
 			c := prepareMarketMetaClient(backend.MarketClient())
-			ctx, cancel := context.WithTimeout(slotCtx, marketMetaTimeout)
+			ctx, cancel := context.WithTimeout(s.marketCtx(slotCtx), marketMetaTimeout)
 			defer cancel()
 
 			if !haveRel {
@@ -3038,7 +3131,7 @@ func (s *Server) handleMarket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := prepareMarketDownloadClient(backend.MarketClient())
-	ctx, cancel := context.WithTimeout(r.Context(), marketDownloadMaxTimeout)
+	ctx, cancel := context.WithTimeout(s.marketCtx(r.Context()), marketDownloadMaxTimeout)
 	defer cancel()
 
 	nowTime := time.Now()

@@ -85,6 +85,7 @@ type UpdateStatus = {
   default_manifest_url?: string
   online_enabled?: boolean
   auto_check?: boolean
+  prefer_direct?: boolean
   reclaimable_bytes: number
 }
 type UpdatePreview = {
@@ -377,7 +378,12 @@ export function UpdateCard() {
     await remote.reload()
   }
 
-  async function saveUpdateSettings(patch: { online_enabled?: boolean; auto_check?: boolean; manifest_url?: string }) {
+  async function saveUpdateSettings(patch: {
+    online_enabled?: boolean
+    auto_check?: boolean
+    prefer_direct?: boolean
+    manifest_url?: string
+  }) {
     if (patch.online_enabled === false || patch.auto_check === false) {
       bgCheckAbortRef.current?.abort()
       bgCheckAbortRef.current = null
@@ -580,6 +586,7 @@ export function UpdateCard() {
     : rawUploadView
   const onlineEnabled = data?.online_enabled !== false
   const autoCheck = onlineEnabled && data?.auto_check !== false
+  const preferDirect = !!data?.prefer_direct
   const version = data?.version || status.version
   const commit = buildCommit(version, data?.build || status.build)
   const checkView = resolveUpdateCheckState(
@@ -807,12 +814,26 @@ export function UpdateCard() {
                   )
                 }
               />
+              <Toggle
+                label="优先直连 GitHub（失败仍自动回退镜像）"
+                checked={preferDirect}
+                disabled={controlsBusy}
+                onChange={(e) =>
+                  runOp(
+                    'settings',
+                    () => saveUpdateSettings({ prefer_direct: e.currentTarget.checked }),
+                    e.currentTarget.checked
+                      ? '已开启优先直连 GitHub（失败时自动回退镜像）'
+                      : '已恢复自动加速（官方镜像优先）',
+                  )
+                }
+              />
               <small>
                 {!onlineEnabled
-                  ? '已彻底关闭联网检测与下载，仅保留「本地更新包」手动更新。'
+                  ? '已彻底关闭系统在线检测与下载，仅保留「本地更新包」手动更新；上方直连偏好仍会作用于插件市场。'
                   : autoCheck
-                    ? '每天后台轻量检查一次，进入本页时也会自动检查最新状态；下载与安装始终由你手动确认。'
-                    : '已关闭自动检查，仅在你点击「检查更新」时联网查询。'}
+                    ? '每天后台轻量检查一次，进入本页时也会自动检查最新状态；下载与安装始终由你手动确认。优先直连同时作用于系统更新与插件市场。'
+                    : '已关闭自动检查，仅在你点击「检查更新」时联网查询。优先直连同时作用于系统更新与插件市场。'}
               </small>
             </div>
             <div class="update-meta">
@@ -820,6 +841,7 @@ export function UpdateCard() {
                 rows={[
                   ['当前版本', `v${version}`],
                   ['更新方式', onlineEnabled ? '在线检测 / 本地 .xz 包' : '仅本地 .xz 包'],
+                  ['下载偏好', preferDirect ? '优先直连 GitHub' : '自动加速（官方镜像优先）'],
                   [
                     '旧版备份',
                     data.backup?.exists
