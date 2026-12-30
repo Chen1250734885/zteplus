@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { plugins } from '../pages.ts'
 import { build } from 'esbuild'
-import { assetVersions, devices, icon, read, origin, source } from '../shared.ts'
+import { assetVersions, devices, icon, latestRelease, read, origin, source } from '../shared.ts'
 
 const consoleDir = '../src/zteplus/web/dist'
 export async function buildDemo() {
@@ -58,6 +58,7 @@ export async function buildDemo() {
       DEMO_TOOLS: JSON.stringify(tools),
       DEMO_CATALOG: JSON.stringify(catalog),
       DEMO_CPU: JSON.stringify(devices.find((d) => d.board === 'SR7100')!.chip),
+      DEMO_VERSION: JSON.stringify(latestRelease.replace(/^v/, '')),
       DEMO_SKILL: JSON.stringify(source('skills/zteplus-router/SKILL.md')),
     },
   })
