@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 新功能\n\n- 新增定时自动升级开关，可自选每天、每 3 天或每周日及维护时段，异常自动回退\n- 在「DNS 查询日志」中新增「拦截排行」视图，按拦截次数排序并支持一键加白（感谢 @conversun）\n- 新增系统和插件市场「优先直连 GitHub」开关，连接失败时仍自动回退镜像源（感谢 @WSJAAS）\n- 初步支持中兴晴天墙面路由 AX3000（ZXSLC SR6105，Lite Beta 轻量模式，感谢 @srcker 协助真机调试）\n\n### 体验优化\n\n- 加快系统在线更新的切源速度，清单竞速检测并自动跳过超时或过慢的节点（感谢 @WSJAAS）\n- 优化工具箱导出配置遇到原厂网页报错时的提示文案，长报错自动换行显示\n\n### 问题修复\n\n- 修复 iOS 17 Safari 手机端点击设备详情、版本更新等弹窗塌缩不可见的问题（感谢 @id77）\n- 修复 BE7200 Pro+ 等双 2.5G 盲插场景下 WAN 交换口流量统计错位的问题（感谢 @Chen1250734885）\n- 修复工具箱原厂后台登录出错时可能误报「登录成功」并紧接着导出失败的问题\n- 修复 Lite 机型在 AP/桥接模式下重启更换局域网地址后 SSH 失联与空目录误判问题'
+const updateNotes = '### 体验优化\n\n- 将异常上传提醒改为中性的「高上传」提示，支持按单台设备一键忽略，方便 NAS 等设备正常上传\n- 将系统更新合并为「手动 / 仅提醒 / 定时自动更新」三档，每周更新支持自选周一至周日\n- 社区插件新增「第三方」标识与首次安装免责确认，明确社区插件由各自作者独立维护\n\n### 问题修复\n\n- 修复 BE7200 Max 运行中换 WAN 口后流量统计不跟随的问题（感谢 @WSJAAS，#68）\n- 修复工具箱将未登记机型误认成 BE5100 的问题，手动固定机型强试前需先勾选风险确认'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {
