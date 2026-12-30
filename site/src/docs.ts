@@ -679,6 +679,7 @@ export function buildDocs(search: SearchItem[], write: (path: string, html: stri
         : `<div class="crumbs"><a href="/docs/">文档中心</a>${icon('chevron-right')}<span>${escape(group)}</span>${icon('chevron-right')}<span aria-current="page">${escape(title)}</span></div>`
 
     const docFooter = `<footer class="doc-footer">
+      <p class="doc-footer-thanks">感谢每一位以任何形式参与 ZTEPlus 建设的人，无论你的名字是否出现在贡献者列表中，你都是这个开源生态的一部分。</p>
       <span>独立开源社区项目，与中兴通讯无关联。按 GPL-3.0 原样提供，请先冷备并自担风险。</span>
       <nav aria-label="文档页脚导航">
         <a href="/download/">下载工具箱</a>
