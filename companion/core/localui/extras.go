@@ -203,6 +203,10 @@ func (s *server) handleSSHKeyRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := s.requestFromConfig()
+	if err := s.unregisteredWriteError(r, req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if strings.TrimSpace(req.SSHKeyPath) == "" {
 		req.SSHKeyPath = s.effectiveSSHKeyForDisplay(req)
 	}

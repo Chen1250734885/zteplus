@@ -481,6 +481,13 @@ func HasExplicitBoardCode(s string) bool {
 	return explicitBoardCodeRE.MatchString(strings.ToUpper(strings.TrimSpace(s)))
 }
 
+// HasModelIdentifier reports whether s contains an explicit ZTE board code or
+// marketing model code (such as BE3600 Pro+, AX3000 Pro, SR7115, or E3630).
+func HasModelIdentifier(s string) bool {
+	u := strings.ToUpper(strings.TrimSpace(s))
+	return explicitBoardCodeRE.MatchString(u) || marketingModelCodeRE.MatchString(u)
+}
+
 func isTokenBoundaryChar(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '+'
 }
@@ -765,8 +772,17 @@ func ProfileByBoardOrModel(model, boardType string) (DeviceProfile, bool) {
 	if boardUpper != "" {
 		if p, ok := matchLongest(boardUpper, boardTokens); ok {
 			if modelUpper != "" {
-				if mp, ok2 := matchLongest(modelUpper, modelPrimaryTokens); ok2 && !strings.EqualFold(mp.ID, p.ID) && mp.AcceptsSharedBoardType(boardType) {
-					return mp, true
+				if mp, ok2 := matchLongest(modelUpper, modelPrimaryTokens); ok2 {
+					if !strings.EqualFold(mp.ID, p.ID) && mp.AcceptsSharedBoardType(boardType) {
+						return mp, true
+					}
+					return p, true
+				}
+				// On a shared baseboard (such as E1630 shared by E2631 and SR6105),
+				// an explicit unrecognized Web model code (such as carrier router
+				// "ZXHN E1630") must not be forced onto the retail primary profile.
+				if isSharedBoardCode(p.BoardType, profiles) && explicitBoardCodeRE.MatchString(modelUpper) {
+					return DeviceProfile{}, false
 				}
 			}
 			return p, true

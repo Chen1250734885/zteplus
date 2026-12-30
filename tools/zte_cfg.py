@@ -400,12 +400,15 @@ def profile_by_board_or_model(model="", board_type=""):
         if hit is not None:
             if model_upper:
                 model_hit = _match_longest(model_upper, _model_primary_tokens)
-                if (
-                    model_hit is not None
-                    and model_hit["id"].lower() != hit["id"].lower()
-                    and profile_accepts_shared_board_type(model_hit, board_type)
-                ):
-                    return model_hit
+                if model_hit is not None:
+                    if (
+                        model_hit["id"].lower() != hit["id"].lower()
+                        and profile_accepts_shared_board_type(model_hit, board_type)
+                    ):
+                        return model_hit
+                    return hit
+                if _is_shared_board_code(hit.get("board_type"), profiles) and _EXPLICIT_BOARD_RE.search(model_upper):
+                    return None
             return hit
         if _EXPLICIT_BOARD_RE.search(board_upper):
             return None

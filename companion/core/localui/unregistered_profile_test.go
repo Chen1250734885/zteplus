@@ -1,14 +1,48 @@
 package localui
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"zteplus-companion/core/workflow"
+	"zteplus-companion/core/ztecfg"
 )
+
+type unregCountingWeb struct {
+	wantPassword string
+	model        string
+	firmware     string
+	configBlob   []byte
+	downloads    int
+	uploads      int
+}
+
+func (w *unregCountingWeb) Login(_ context.Context, pw string) error {
+	if pw != w.wantPassword {
+		return errors.New("bad password")
+	}
+	return nil
+}
+func (w *unregCountingWeb) DeviceInfo(context.Context) (workflow.WebDeviceInfo, error) {
+	return workflow.WebDeviceInfo{Model: w.model, Firmware: w.firmware}, nil
+}
+func (w *unregCountingWeb) DownloadConfig(context.Context) ([]byte, error) {
+	w.downloads++
+	return append([]byte(nil), w.configBlob...), nil
+}
+func (w *unregCountingWeb) UploadConfig(_ context.Context, blob []byte) error {
+	w.uploads++
+	w.configBlob = append([]byte(nil), blob...)
+	return nil
+}
+func (w *unregCountingWeb) WaitForReboot(context.Context, int, func(string)) error { return nil }
+func (w *unregCountingWeb) CloseIdleConnections()                                  {}
 
 func TestConnectAutoUnregisteredDoesNotFallbackToBE5100AndBlocksWrites(t *testing.T) {
 	wd := t.TempDir()
@@ -105,7 +139,7 @@ const assert = require("node:assert/strict");
 const js = fs.readFileSync("ui/app.js", "utf8");
 const exposed = js.replace(
   /\n\}\)\(\);\s*$/,
-  "\nwindow.__test = { state, renderStatus, runAction, confirmDialog, syncGateProfileHint };\n})();\n"
+  "\nwindow.__test = { state, renderStatus, runAction, confirmDialog, syncGateProfileHint, submitPanelPassword, removeAuthorizedKey };\n})();\n"
 );
 
 const elements = new Map();
@@ -179,9 +213,11 @@ const sandbox = {
   URLSearchParams,
   EventSource: function () { this.close = () => {}; },
   fetch: (url, opts) => {
-    postCalls.push({ url, method: (opts && opts.method) || "GET", body: opts && opts.body });
+    postCalls.push({ url, method: (opts && opts.method) || "GET", headers: (opts && opts.headers) || {}, body: opts && opts.body });
     const respBody = url === "/api/config" ? { ok: true }
       : url === "/api/telnet" ? { ok: true, data: { enabled: true } }
+      : url === "/api/panel-password" ? { ok: true }
+      : url === "/api/ssh/keys/remove" ? { ok: true, data: { keys: [] } }
       : { ok: true, data: {} };
     return Promise.resolve({
       ok: true,
@@ -265,7 +301,82 @@ getEl("gateProfile").value = "auto";
   };
   await api.runAction("telnet-off");
   assert.equal(unlockedAfterCheck, true);
-  assert.equal(postCalls.filter((c) => c.url === "/api/telnet").length, 1, "accepted disclaimer must allow write");
+  const telCalls = postCalls.filter((c) => c.url === "/api/telnet");
+  assert.equal(telCalls.length, 1, "accepted disclaimer must allow write");
+  assert.equal(telCalls[0].headers["X-ZTEPlus-Force-Try"], "1", "accepted disclaimer must send X-ZTEPlus-Force-Try: 1");
+
+  // 3) Reset forceTryAckKey and verify submitPanelPassword & removeAuthorizedKey also gate on disclaimer.
+  api.state.busy = false;
+  api.state.lastInspect = unregPinned;
+  api.state.forceTryAckKey = "";
+  getEl("panelNewPw").value = "newpass1234";
+  getEl("panelConfirmPw").value = "newpass1234";
+  let sawPanelAck = false;
+  dlg._onShowModal = () => {
+    assert.equal(getEl("dialog-ack-wrap").hidden, false);
+    assert.equal(getEl("dialog-ok").disabled, true);
+    sawPanelAck = true;
+    dlg.close("cancel");
+  };
+  api.submitPanelPassword({ preventDefault: () => {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sawPanelAck, true, "submitPanelPassword must prompt disclaimer when ack is empty");
+  assert.equal(postCalls.filter((c) => c.url === "/api/panel-password").length, 0);
+
+  // Confirm disclaimer for submitPanelPassword: sends X-ZTEPlus-Force-Try: 1.
+  dlg._onShowModal = () => {
+    getEl("dialog-ack").checked = true;
+    getEl("dialog-ack").dispatch("change");
+    dlg.close("ok");
+  };
+  api.submitPanelPassword({ preventDefault: () => {} });
+  await new Promise((r) => setImmediate(r));
+  const pwCalls = postCalls.filter((c) => c.url === "/api/panel-password");
+  assert.equal(pwCalls.length, 1, "accepted disclaimer must allow panel password reset");
+  assert.equal(pwCalls[0].headers["X-ZTEPlus-Force-Try"], "1", "panel password reset must carry X-ZTEPlus-Force-Try: 1");
+
+  api.state.busy = false;
+  api.state.lastInspect = unregPinned;
+  api.state.forceTryAckKey = "";
+  let sawKeyAck = false;
+  dlg._onShowModal = () => {
+    assert.equal(getEl("dialog-ack-wrap").hidden, false);
+    assert.equal(getEl("dialog-ok").disabled, true);
+    sawKeyAck = true;
+    dlg.close("cancel");
+  };
+  api.removeAuthorizedKey({ fingerprint: "SHA256:other-key", comment: "other" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sawKeyAck, true, "removeAuthorizedKey must prompt disclaimer when ack is empty");
+  assert.equal(postCalls.filter((c) => c.url === "/api/ssh/keys/remove").length, 0);
+
+  // Check disclaimer and confirm removeAuthorizedKey: sends X-ZTEPlus-Force-Try: 1.
+  let modalStep = 0;
+  dlg._onShowModal = () => {
+    modalStep++;
+    if (modalStep === 1) {
+      getEl("dialog-ack").checked = true;
+      getEl("dialog-ack").dispatch("change");
+    }
+    dlg.close("ok");
+  };
+  api.removeAuthorizedKey({ fingerprint: "SHA256:other-key", comment: "other" });
+  await new Promise((r) => setImmediate(r));
+  const rmCalls = postCalls.filter((c) => c.url === "/api/ssh/keys/remove");
+  assert.equal(rmCalls.length, 1, "accepted disclaimer must allow ssh key removal");
+  assert.equal(rmCalls[0].headers["X-ZTEPlus-Force-Try"], "1", "ssh key removal must carry X-ZTEPlus-Force-Try: 1");
+
+  // Auto unregistered mode must block submitPanelPassword & removeAuthorizedKey with no POST.
+  api.state.busy = false;
+  api.state.profile = { profile_id: "auto", active_profile_id: "", profile_pinned: false };
+  api.state.lastInspect = unregAuto;
+  getEl("panelNewPw").value = "newpass1234";
+  getEl("panelConfirmPw").value = "newpass1234";
+  api.submitPanelPassword({ preventDefault: () => {} });
+  api.removeAuthorizedKey({ fingerprint: "SHA256:other-key", comment: "other" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.filter((c) => c.url === "/api/panel-password").length, 1);
+  assert.equal(postCalls.filter((c) => c.url === "/api/ssh/keys/remove").length, 1);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -275,5 +386,235 @@ getEl("gateProfile").value = "auto";
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node unregistered UI test failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestConnectAutoBackupUnregisteredBE3600ProPlusAndEmptyWebSR7115(t *testing.T) {
+	be, _ := ztecfg.ProfileByID("be5100")
+	for _, tc := range []struct {
+		name  string
+		model string
+		xml   string
+	}{
+		{
+			name:  "BE3600 Pro+ web and DevInfo with shared be5100 key",
+			model: "BE3600 Pro+",
+			xml:   `<DB><Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="BE3600 Pro+"/></Row></Tbl><Tbl name="TelnetCfg" RowCount="1"><Row No="0"><DM name="TS_Enable" val="0"/></Row></Tbl></DB>`,
+		},
+		{
+			name:  "Empty web model with SR7115 DevInfo and shared be5100 key",
+			model: "",
+			xml:   `<DB><Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7115"/></Row></Tbl><Tbl name="TelnetCfg" RowCount="1"><Row No="0"><DM name="TS_Enable" val="0"/></Row></Tbl></DB>`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blob, err := ztecfg.Encode([]byte(tc.xml), be.Keys[0], be.DefaultChunkSize())
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := newTestServer(t)
+			srv.baseWorkDir = t.TempDir()
+			srv.enableProfileStore(t.TempDir())
+			web := &unregCountingWeb{
+				wantPassword: "test-pw",
+				model:        tc.model,
+				firmware:     "V1.0.0.4B8.8000",
+				configBlob:   blob,
+			}
+			srv.deps = offlineDeps()
+			srv.deps.NewWeb = func(workflow.Request) workflow.WebAPI { return web }
+
+			headers := map[string]string{"X-ZTEPlus-Token": srv.token, "Content-Type": "application/json"}
+			rec := do(t, srv.routes(), http.MethodPost, "/api/connect",
+				strings.NewReader(`{"host":"192.168.5.1","profile_id":"auto","web_password":"test-pw","auto_backup":true}`),
+				headers)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/connect = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Data workflow.InspectResult `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Data.ProfileID != "" || !resp.Data.Unregistered {
+				t.Fatalf("connect returned profile=%q unregistered=%v, want empty + true", resp.Data.ProfileID, resp.Data.Unregistered)
+			}
+
+			telRec := do(t, srv.routes(), http.MethodPost, "/api/telnet", strings.NewReader(`{"enable":true}`), headers)
+			if telRec.Code != http.StatusBadRequest {
+				t.Fatalf("POST /api/telnet = %d: %s, want 400", telRec.Code, telRec.Body.String())
+			}
+			if web.uploads != 0 {
+				t.Fatalf("expected 0 config uploads on unregistered model, got %d", web.uploads)
+			}
+		})
+	}
+}
+
+func TestUnregisteredAutoAndPinnedForceTryHeaderEnforcement(t *testing.T) {
+	be, _ := ztecfg.ProfileByID("be5100")
+	xml := `<DB><Tbl name="PortControl" RowCount="1"><Row No="0"><DM name="ServName" val="TELNET"/><DM name="ServIPMode" val="0"/></Row></Tbl><Tbl name="TelnetCfg" RowCount="1"><Row No="0"><DM name="TS_Enable" val="0"/><DM name="Lan_Enable" val="0"/><DM name="Wan_Enable" val="0"/><DM name="TS_Port" val="23"/><DM name="TS_UName" val="root"/><DM name="TS_UPwd" val=""/></Row></Tbl></DB>`
+	blob, err := ztecfg.Encode([]byte(xml), be.Keys[0], be.DefaultChunkSize())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newTestServer(t)
+	srv.baseWorkDir = t.TempDir()
+	srv.enableProfileStore(t.TempDir())
+	web := &unregCountingWeb{
+		wantPassword: "test-pw",
+		model:        "ZXSLC SR7115",
+		firmware:     "V1.0.0.4B8.8000",
+		configBlob:   blob,
+	}
+	srv.deps = offlineDeps()
+	srv.deps.NewWeb = func(workflow.Request) workflow.WebAPI { return web }
+
+	headers := map[string]string{"X-ZTEPlus-Token": srv.token, "Content-Type": "application/json"}
+	// 1) Auto mode on SR7115 blocks /api/ssh/keys/remove.
+	rec := do(t, srv.routes(), http.MethodPost, "/api/connect",
+		strings.NewReader(`{"host":"192.168.5.1","profile_id":"auto","web_password":"test-pw","auto_backup":false}`),
+		headers)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("connect auto = %d: %s", rec.Code, rec.Body.String())
+	}
+	rmAuto := do(t, srv.routes(), http.MethodPost, "/api/ssh/keys/remove",
+		strings.NewReader(`{"fingerprint":"SHA256:dummy"}`), headers)
+	if rmAuto.Code != http.StatusBadRequest || !strings.Contains(rmAuto.Body.String(), "暂未登记适配") {
+		t.Fatalf("POST /api/ssh/keys/remove (auto unreg) = %d: %s, want 400", rmAuto.Code, rmAuto.Body.String())
+	}
+
+	// 2) Pinned force-try (be5100 on SR7115): direct writes without X-ZTEPlus-Force-Try: 1 must fail with 400.
+	recPinned := do(t, srv.routes(), http.MethodPost, "/api/connect",
+		strings.NewReader(`{"host":"192.168.5.1","profile_id":"be5100","web_password":"test-pw","auto_backup":false}`),
+		headers)
+	if recPinned.Code != http.StatusOK {
+		t.Fatalf("connect pinned = %d: %s", recPinned.Code, recPinned.Body.String())
+	}
+	for _, ep := range []struct {
+		path string
+		body string
+	}{
+		{"/api/telnet", `{"enable":true}`},
+		{"/api/panel-password", `{"clear":true}`},
+		{"/api/ssh/keys/remove", `{"fingerprint":"SHA256:dummy"}`},
+		{"/api/plugins/rescue", `{"action":"disable-all","host":"192.168.5.1","confirm":true}`},
+	} {
+		r := do(t, srv.routes(), http.MethodPost, ep.path, strings.NewReader(ep.body), headers)
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "免责声明") {
+			t.Fatalf("POST %s without Force-Try header = %d: %s, want 400 disclaimer error", ep.path, r.Code, r.Body.String())
+		}
+	}
+	if web.uploads != 0 {
+		t.Fatalf("expected 0 uploads without Force-Try header, got %d", web.uploads)
+	}
+
+	// 3) With X-ZTEPlus-Force-Try: 1 header, pinned write proceeds normally.
+	forceHeaders := map[string]string{
+		"X-ZTEPlus-Token":     srv.token,
+		"Content-Type":        "application/json",
+		"X-ZTEPlus-Force-Try": "1",
+	}
+	bkRec := do(t, srv.routes(), http.MethodPost, "/api/backup", strings.NewReader(`{}`), headers)
+	if bkRec.Code != http.StatusOK {
+		t.Fatalf("pinned backup = %d: %s", bkRec.Code, bkRec.Body.String())
+	}
+	telOK := do(t, srv.routes(), http.MethodPost, "/api/telnet", strings.NewReader(`{"enable":true}`), forceHeaders)
+	if telOK.Code != http.StatusOK {
+		t.Fatalf("POST /api/telnet with Force-Try header = %d: %s, want 200", telOK.Code, telOK.Body.String())
+	}
+	if web.uploads != 1 {
+		t.Fatalf("expected 1 upload with Force-Try header, got %d", web.uploads)
+	}
+}
+
+func TestSR7110GenericWebModelSurvivesQuietInspectAfterTelnetEnable(t *testing.T) {
+	sr7110, _ := ztecfg.ProfileByID("sr7110")
+	xml := `<DB><Tbl name="DevInfo" RowCount="1"><Row No="0"><DM name="ModelName" val="ZXSLC SR7110"/></Row></Tbl><Tbl name="PortControl" RowCount="1"><Row No="0"><DM name="ServName" val="TELNET"/><DM name="ServIPMode" val="0"/></Row></Tbl><Tbl name="TelnetCfg" RowCount="1"><Row No="0"><DM name="TS_Enable" val="0"/><DM name="Lan_Enable" val="0"/><DM name="Wan_Enable" val="0"/><DM name="TS_Port" val="23"/><DM name="TS_UName" val="root"/><DM name="TS_UPwd" val=""/></Row></Tbl></DB>`
+
+	for _, webModel := range []string{"ZTE Router", "BE5100Pro+"} {
+		t.Run("webModel="+webModel, func(t *testing.T) {
+			blob, err := ztecfg.Encode([]byte(xml), sr7110.Keys[0], sr7110.DefaultChunkSize())
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := newTestServer(t)
+			srv.baseWorkDir = t.TempDir()
+			srv.enableProfileStore(t.TempDir())
+			web := &unregCountingWeb{
+				wantPassword: "test-pw",
+				model:        webModel,
+				firmware:     "V1.0.0.4B8.8000",
+				configBlob:   blob,
+			}
+			srv.deps = offlineDeps()
+			srv.deps.NewWeb = func(workflow.Request) workflow.WebAPI { return web }
+			srv.deps.Probe = func(_ context.Context, _ string, port int, _ time.Duration) bool {
+				return port == workflow.WebPort
+			}
+
+			headers := map[string]string{"X-ZTEPlus-Token": srv.token, "Content-Type": "application/json"}
+			rec := do(t, srv.routes(), http.MethodPost, "/api/connect",
+				strings.NewReader(`{"host":"192.168.5.1","profile_id":"auto","web_password":"test-pw","auto_backup":true}`),
+				headers)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/connect = %d: %s", rec.Code, rec.Body.String())
+			}
+			var connResp struct {
+				Data workflow.InspectResult `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &connResp); err != nil {
+				t.Fatal(err)
+			}
+			if connResp.Data.ProfileID != "sr7110" || connResp.Data.Unregistered {
+				t.Fatalf("connect = (profile=%q unreg=%v), want (sr7110, false)", connResp.Data.ProfileID, connResp.Data.Unregistered)
+			}
+
+			// Enable Telnet via config.bin.
+			onRec := do(t, srv.routes(), http.MethodPost, "/api/telnet", strings.NewReader(`{"enable":true}`), headers)
+			if onRec.Code != http.StatusOK {
+				t.Fatalf("POST /api/telnet enable = %d: %s", onRec.Code, onRec.Body.String())
+			}
+
+			// Quiet background inspect must preserve verified sr7110 identity.
+			insRec := do(t, srv.routes(), http.MethodPost, "/api/inspect", strings.NewReader(`{"quiet":true}`), headers)
+			if insRec.Code != http.StatusOK {
+				t.Fatalf("POST /api/inspect quiet = %d: %s", insRec.Code, insRec.Body.String())
+			}
+			var insResp struct {
+				Data workflow.InspectResult `json:"data"`
+			}
+			if err := json.Unmarshal(insRec.Body.Bytes(), &insResp); err != nil {
+				t.Fatal(err)
+			}
+			if insResp.Data.ProfileID != "sr7110" || insResp.Data.Unregistered {
+				t.Fatalf("quiet inspect reverted SR7110: (profile=%q unreg=%v), want (sr7110, false)", insResp.Data.ProfileID, insResp.Data.Unregistered)
+			}
+
+			// Closing Telnet right after quiet inspect must succeed (200).
+			offRec := do(t, srv.routes(), http.MethodPost, "/api/telnet", strings.NewReader(`{"enable":false}`), headers)
+			if offRec.Code != http.StatusOK {
+				t.Fatalf("POST /api/telnet disable = %d: %s", offRec.Code, offRec.Body.String())
+			}
+
+			// Negative control: swapping the router at the same IP to unregistered BE3600 Pro+
+			// must NOT inherit sr7110 on refresh.
+			web.model = "BE3600 Pro+"
+			swapRec := do(t, srv.routes(), http.MethodPost, "/api/inspect", strings.NewReader(`{}`), headers)
+			if swapRec.Code != http.StatusOK {
+				t.Fatalf("POST /api/inspect after swap = %d: %s", swapRec.Code, swapRec.Body.String())
+			}
+			var swapResp struct {
+				Data workflow.InspectResult `json:"data"`
+			}
+			if err := json.Unmarshal(swapRec.Body.Bytes(), &swapResp); err != nil {
+				t.Fatal(err)
+			}
+			if swapResp.Data.ProfileID != "" || !swapResp.Data.Unregistered {
+				t.Fatalf("swapped BE3600 Pro+ inherited profile=%q unreg=%v, want empty + true", swapResp.Data.ProfileID, swapResp.Data.Unregistered)
+			}
+		})
 	}
 }

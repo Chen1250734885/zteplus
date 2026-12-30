@@ -54,9 +54,15 @@
   function apiFetch(path, opts) {
     var reqOpts = opts ? Object.assign({}, opts) : {};
     reqOpts.credentials = "same-origin";
+    var headers = Object.assign({}, reqOpts.headers || {});
     if (sessionToken) {
-      var headers = Object.assign({}, reqOpts.headers || {});
       headers["X-ZTEPlus-Token"] = sessionToken;
+    }
+    if (typeof isUnregisteredPinned === "function" && typeof forceTrySessionKey === "function" && typeof state !== "undefined" &&
+      isUnregisteredPinned(state.lastInspect) && state.forceTryAckKey && state.forceTryAckKey === forceTrySessionKey(state.lastInspect)) {
+      headers["X-ZTEPlus-Force-Try"] = "1";
+    }
+    if (Object.keys(headers).length) {
       reqOpts.headers = headers;
     }
     return fetch(path, reqOpts);
@@ -847,6 +853,10 @@
     var reqHeaders = { "Content-Type": "application/json" };
     if (typeof sessionToken === "string" && sessionToken) {
       reqHeaders["X-ZTEPlus-Token"] = sessionToken;
+    }
+    if (typeof isUnregisteredPinned === "function" && typeof forceTrySessionKey === "function" && typeof state !== "undefined" &&
+      isUnregisteredPinned(state.lastInspect) && state.forceTryAckKey && state.forceTryAckKey === forceTrySessionKey(state.lastInspect)) {
+      reqHeaders["X-ZTEPlus-Force-Try"] = "1";
     }
     return fetch(path, {
       method: "POST",
@@ -4152,28 +4162,47 @@
       }
     }
 
+    if (isUnregisteredAuto(state.lastInspect)) {
+      errBox.textContent = UNREGISTERED_BLOCKED_REASON;
+      errBox.hidden = false;
+      return;
+    }
+
     $("panel-pw-dialog").close("ok");
-    resetRun();
-    setBusy(true);
-    appendLog(clearMode ? "正在清空 ZTEPlus 面板密码…" : "正在重置 ZTEPlus 面板密码…");
-    saveConfig(true)
-      .then(function () {
-        return post("/api/panel-password", clearMode ? { clear: true } : { new_password: newPw });
-      })
-      .then(function (res) {
-        $("panelNewPw").value = "";
-        $("panelConfirmPw").value = "";
-        if (!res.ok) { throw new Error(res.error || "重置失败"); }
-        setRunBadge("密码已重置", "ok");
-        appendLog(clearMode
-          ? "面板密码已清空，下次打开 ZTEPlus 控制台时将提示设置新密码。"
-          : "面板密码已重置生效，旧登录状态已清除。");
-      })
-      .catch(function (err) {
-        setRunBadge("重置失败", "warn");
-        appendLog("错误: " + err.message);
-      })
-      .then(function () { setBusy(false); });
+    function runPanelPasswordReset() {
+      resetRun();
+      setBusy(true);
+      appendLog(clearMode ? "正在清空 ZTEPlus 面板密码…" : "正在重置 ZTEPlus 面板密码…");
+      saveConfig(true)
+        .then(function () {
+          return post("/api/panel-password", clearMode ? { clear: true } : { new_password: newPw });
+        })
+        .then(function (res) {
+          $("panelNewPw").value = "";
+          $("panelConfirmPw").value = "";
+          if (!res.ok) { throw new Error(res.error || "重置失败"); }
+          setRunBadge("密码已重置", "ok");
+          appendLog(clearMode
+            ? "面板密码已清空，下次打开 ZTEPlus 控制台时将提示设置新密码。"
+            : "面板密码已重置生效，旧登录状态已清除。");
+        })
+        .catch(function (err) {
+          setRunBadge("重置失败", "warn");
+          appendLog("错误: " + err.message);
+        })
+        .then(function () { setBusy(false); });
+    }
+    if (isUnregisteredPinned(state.lastInspect)) {
+      confirmForceTryIfNeeded("panel-password").then(function (ackOK) {
+        if (!ackOK) {
+          appendLog("强行套用未登记机型：已取消重置面板密码");
+          return;
+        }
+        runPanelPasswordReset();
+      });
+      return;
+    }
+    runPanelPasswordReset();
   }
 
   function renderPlanBox(plan) {
@@ -5312,11 +5341,24 @@
 
   function removeAuthorizedKey(item) {
     if (!item || !item.fingerprint || state.busy) { return; }
-    confirmDialog(
-      "移除已授权 SSH 公钥",
-      "确认移除公钥「" + (item.comment || item.fingerprint) + "」？\n移除后对应设备将无法登录，当前设备和网络不受影响。",
-      true
-    ).then(function (confirmed) {
+    if (isUnregisteredAuto(state.lastInspect)) {
+      showToast(UNREGISTERED_BLOCKED_REASON, "warn");
+      return;
+    }
+    var preGate = isUnregisteredPinned(state.lastInspect)
+      ? confirmForceTryIfNeeded("ssh-key-remove")
+      : Promise.resolve(true);
+    preGate.then(function (ackOK) {
+      if (!ackOK) {
+        appendLog("强行套用未登记机型：已取消移除公钥");
+        return false;
+      }
+      return confirmDialog(
+        "移除已授权 SSH 公钥",
+        "确认移除公钥「" + (item.comment || item.fingerprint) + "」？\n移除后对应设备将无法登录，当前设备和网络不受影响。",
+        true
+      );
+    }).then(function (confirmed) {
       if (!confirmed) { return; }
       return post("/api/ssh/keys/remove", { fingerprint: item.fingerprint })
         .then(function (res) {

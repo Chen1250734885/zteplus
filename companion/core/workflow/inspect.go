@@ -313,7 +313,7 @@ func Inspect(ctx context.Context, req Request, deps Deps, emit ProgressFunc) (*I
 					sshBoardType = liveBT
 				}
 				matched, ok := ztecfg.ProfileByBoardOrModel(modelHint, liveBT)
-				if !ok {
+				if !ok && !(res.WebOK && ztecfg.HasExplicitBoardCode(webReportedModel)) {
 					matched, ok = probeTransportProfile(ctx, tr, liveBT)
 				}
 				if ok {
@@ -474,15 +474,23 @@ func PopulateInspectFromConfigBin(res *InspectResult, configBinPath, profileID s
 				}
 			}
 		}
-		if matched, ok, _ := ResolveContainerProfile(hintID, container); ok {
-			profile = matched
-			res.ProfileID = matched.ID
-			res.Unregistered = false
-			clearUnregisteredWarnings(res)
-			if res.Model == "" || res.Model == defaultDisplay {
-				res.Model = matched.DisplayName
+		if matched, ok, fromKeyOnly := ResolveContainerProfile(hintID, container); ok {
+			unregWebModel := res.WebOK && ztecfg.HasModelIdentifier(res.Model)
+			if unregWebModel {
+				if _, webMatched := ztecfg.ProfileByBoardOrModel(res.Model, ""); webMatched {
+					unregWebModel = false
+				}
 			}
-			reconcileFirmwareWarning(res, matched)
+			if !fromKeyOnly || !unregWebModel {
+				profile = matched
+				res.ProfileID = matched.ID
+				res.Unregistered = false
+				clearUnregisteredWarnings(res)
+				if res.Model == "" || res.Model == defaultDisplay {
+					res.Model = matched.DisplayName
+				}
+				reconcileFirmwareWarning(res, matched)
+			}
 		}
 	}
 	if res.ProfileID != "" || !isAutoProfileID(profileID) {
@@ -522,6 +530,23 @@ func isPinnedProfileUnregistered(profile ztecfg.DeviceProfile, webModel, liveBT 
 		return false
 	}
 	return true
+}
+
+// ReconcileInspectProfile applies a verified registered DeviceProfile onto an
+// InspectResult (used when a device's stock Web model string is generic such as
+// "ZTE Router" and identity was previously verified via same-device config.bin).
+func ReconcileInspectProfile(res *InspectResult, profile ztecfg.DeviceProfile) {
+	if res == nil {
+		return
+	}
+	res.ProfileID = profile.ID
+	res.SupportTier = profile.SupportTier()
+	res.Unregistered = false
+	clearUnregisteredWarnings(res)
+	reconcileFirmwareWarning(res, profile)
+	if !profile.SupportsPluginPlatform() {
+		appendPluginPlatformNotice(res, profile)
+	}
 }
 
 func clearUnregisteredWarnings(res *InspectResult) {

@@ -16,6 +16,15 @@ import (
 	"zteplus-companion/core/ztecfg"
 )
 
+// UnregisteredDeviceError signals that auto-detection observed an explicit
+// model/board identifier that is not registered in DefaultProfiles().
+type UnregisteredDeviceError struct {
+	Model string
+	Msg   string
+}
+
+func (e *UnregisteredDeviceError) Error() string { return e.Msg }
+
 // BackupResult describes a written cold backup.
 type BackupResult struct {
 	// Dir is the backup directory (<workDir>/backups/<timestamp>-stock or -snapshot).
@@ -89,7 +98,10 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 				return nil, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器原厂页面报告机型为 %s（档案 %s），已中止备份", profile.ID, info.Model, matched.ID)
 			}
 		} else if autoProfile && ztecfg.HasExplicitBoardCode(webModel) {
-			return nil, fmt.Errorf("workflow: 路由器原厂页面报告未登记机型 %q，自动识别已中止备份；如确认同平台并愿自担风险尝试，请手动选择固定机型档案", webModel)
+			return nil, &UnregisteredDeviceError{
+				Model: webModel,
+				Msg:   fmt.Sprintf("workflow: 路由器原厂页面报告未登记机型 %q，自动识别已中止备份；如确认同平台并愿自担风险尝试，请手动选择固定机型档案", webModel),
+			}
 		}
 	}
 
@@ -122,6 +134,16 @@ func BackupStock(ctx context.Context, req Request, deps Deps, emit ProgressFunc)
 		} else {
 			if xmlHint.matched {
 				profile = xmlHint.profile
+			} else if xmlHint.unregistered != "" {
+				return nil, &UnregisteredDeviceError{
+					Model: xmlHint.unregistered,
+					Msg:   fmt.Sprintf("workflow: config.bin DevInfo 报告未登记机型 %q，自动识别已中止备份；如确认同平台并愿自担风险尝试，请手动选择固定机型档案", xmlHint.unregistered),
+				}
+			} else if webModel != "" && ztecfg.HasModelIdentifier(webModel) {
+				return nil, &UnregisteredDeviceError{
+					Model: webModel,
+					Msg:   fmt.Sprintf("workflow: 路由器原厂页面报告未登记机型 %q，自动识别已中止备份；如确认同平台并愿自担风险尝试，请手动选择固定机型档案", webModel),
+				}
 			} else if matched, ok, _ := ResolveContainerProfile("", container); ok {
 				profile = matched
 			}
