@@ -482,4 +482,22 @@ func TestSwitchRemappedWANUsesNewPortCounters(t *testing.T) {
 	if devs[1].RxBps != 0 || devs[1].TxBps != 0 {
 		t.Fatalf("former WAN port still attributed as device: %+v", devs[1])
 	}
+	wan, lan := sw.Mapping()
+	if wan != "eth4" || len(lan) != 2 || lan[0] != "eth0" || lan[1] != "eth3" {
+		t.Fatalf("SwitchStats.Mapping() = (%q, %v), want (eth4, [eth0 eth3])", wan, lan)
+	}
+}
+
+func TestLinkMeterSetWANPortWithoutSwitchStats(t *testing.T) {
+	var lm LinkMeter
+	// Default without Switch or SetWANPort: eth0 is WAN, eth1..eth4 are LAN.
+	if lm.isLANPort("eth0") || !lm.isLANPort("eth4") {
+		t.Fatalf("default isLANPort wrong: eth0=%v eth4=%v", lm.isLANPort("eth0"), lm.isLANPort("eth4"))
+	}
+	// Blind-mate remap to eth4 on non-switchtst models (e.g. SR7310/SR7110/SR1010).
+	lm.SetWANPort("eth4")
+	if !lm.isLANPort("eth0") || lm.isLANPort("eth4") || !lm.isLANPort("eth2") {
+		t.Fatalf("remapped isLANPort wrong: eth0=%v eth2=%v eth4=%v",
+			lm.isLANPort("eth0"), lm.isLANPort("eth2"), lm.isLANPort("eth4"))
+	}
 }

@@ -365,6 +365,25 @@ func (a *App) diagnosticDocument(ctx context.Context, includeDoctor bool) map[st
 	if a.stock != nil {
 		curFW = a.stock.Attestation().CurrentFirmware
 	}
+	hwDoc := map[string]any{
+		"board_type":        hw.BoardType,
+		"cpu_name":          hw.CPUName,
+		"cpu_cores":         hw.CPUCores,
+		"ram_mb":            hw.RAMMB,
+		"flash_mb":          hw.FlashMB,
+		"tier":              hw.Tier,
+		"wifi_vendor":       hw.WiFiVendor,
+		"has_mlo":           hw.HasMLO,
+		"capabilities":      hw.Capabilities,
+		"explicit_wan_port": hw.ExplicitWANPort,
+	}
+	if len(hw.Ports) > 0 {
+		hwDoc["ports"] = hw.Ports
+	}
+	if a.mon != nil && a.mon.Switch != nil {
+		swWAN, swLAN := a.mon.Switch.Mapping()
+		hwDoc["switch"] = map[string]any{"wan": swWAN, "lan": swLAN}
+	}
 	doc := map[string]any{
 		"meta": map[string]any{
 			"version":           model.Version,
@@ -377,17 +396,7 @@ func (a *App) diagnosticDocument(ctx context.Context, includeDoctor bool) map[st
 			"uptime_seconds":    int64(now.Sub(a.started).Seconds()),
 			"generated_at":      now.UTC().Format(time.RFC3339),
 		},
-		"hardware": map[string]any{
-			"board_type":   hw.BoardType,
-			"cpu_name":     hw.CPUName,
-			"cpu_cores":    hw.CPUCores,
-			"ram_mb":       hw.RAMMB,
-			"flash_mb":     hw.FlashMB,
-			"tier":         hw.Tier,
-			"wifi_vendor":  hw.WiFiVendor,
-			"has_mlo":      hw.HasMLO,
-			"capabilities": hw.Capabilities,
-		},
+		"hardware":        hwDoc,
 		"clock":           clockCopy,
 		"status":          a.diagnosticStatus(st, cfg),
 		"dns":             a.diagnosticDNS(cfg),

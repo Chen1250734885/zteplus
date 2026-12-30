@@ -341,3 +341,106 @@ func TestAppCompactTierLimitsSR7011(t *testing.T) {
 		t.Fatalf("compact AdFeedMeta = (%d, %d), want (250000, %d)", adMeta.MaxRules, adMeta.FlashBudgetBytes, 8<<20)
 	}
 }
+
+type fakeBridgeFS struct {
+	dirs map[string][]string
+}
+
+func (f fakeBridgeFS) ReadFile(string) ([]byte, error)  { return nil, os.ErrNotExist }
+func (f fakeBridgeFS) Stat(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+func (f fakeBridgeFS) ReadDir(p string) ([]os.DirEntry, error) {
+	names, ok := f.dirs[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	out := make([]os.DirEntry, len(names))
+	for i, n := range names {
+		out[i] = fakeBridgeEntry{n}
+	}
+	return out, nil
+}
+
+type fakeBridgeEntry struct{ name string }
+
+func (e fakeBridgeEntry) Name() string               { return e.name }
+func (e fakeBridgeEntry) IsDir() bool                { return false }
+func (e fakeBridgeEntry) Type() os.FileMode          { return 0 }
+func (e fakeBridgeEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
+
+func TestResolveStartupWANPortPrecedenceAndDiagnostics(t *testing.T) {
+	makePorts := func() []hwprofile.EthPort {
+		return []hwprofile.EthPort{
+			{Name: "eth0", MaxSpeedMbps: 2500, Role: "wan", LinkUp: true},
+			{Name: "eth1", MaxSpeedMbps: 2500, Role: "lan", LinkUp: true},
+			{Name: "eth2", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+			{Name: "eth3", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+			{Name: "eth4", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+		}
+	}
+	brFS := fakeBridgeFS{dirs: map[string][]string{
+		"/sys/class/net/br0/brif": {"eth0", "eth1", "eth2", "eth3", "wlan0"},
+	}}
+
+	// 1. Empty config auto-detects blind-mate eth4 via br0/brif.
+	ports := makePorts()
+	wan, src, ign := resolveStartupWANPort(brFS, config.DataplaneConfig{BrIface: "br0"}, ports)
+	if wan != "eth4" || src != "bridge" || ign != "" || hwprofile.WANPortName(ports) != "eth4" {
+		t.Fatalf("auto-detect = (%q, %q, %q) ports=%+v", wan, src, ign, ports)
+	}
+
+	// 2. Explicit dataplane.wan_port overrides bridge auto-detection.
+	ports = makePorts()
+	wan, src, ign = resolveStartupWANPort(brFS, config.DataplaneConfig{BrIface: "br0", WanPort: "eth2"}, ports)
+	if wan != "eth2" || src != "config" || ign != "" || hwprofile.WANPortName(ports) != "eth2" {
+		t.Fatalf("explicit override = (%q, %q, %q) ports=%+v", wan, src, ign, ports)
+	}
+
+	// 3. Invalid/unmapped dataplane.wan_port is ignored without corrupting ports.
+	ports = makePorts()
+	wan, src, ign = resolveStartupWANPort(brFS, config.DataplaneConfig{BrIface: "br0", WanPort: "eth7"}, ports)
+	if wan != "eth0" || src != "ignored" || ign != "eth7" || hwprofile.WANPortName(ports) != "eth0" {
+		t.Fatalf("ignored override = (%q, %q, %q) ports=%+v", wan, src, ign, ports)
+	}
+
+	// 4. ExportDiagnostics includes ports and explicit_wan_port for blind-mate triage.
+	dir := t.TempDir()
+	hw := hwprofile.Profile{
+		BoardType:       "SR7410",
+		Tier:            hwprofile.TierStandard,
+		ExplicitWANPort: true,
+		Ports:           makePorts(),
+		Limits:          hwprofile.LimitsForTier(hwprofile.TierStandard),
+	}
+	hwprofile.ApplyWANPort(hw.Ports, "eth4")
+	a, err := New(Options{
+		ConfigPath:         filepath.Join(dir, "config", "config.json"),
+		RuntimeDir:         filepath.Join(dir, "run"),
+		Plane:              &fakePlane{guard: true},
+		PluginDir:          filepath.Join(dir, "plugins"),
+		PluginConfigDir:    filepath.Join(dir, "plugin-config"),
+		PluginDecompressor: fakeXZ{},
+		Hardware:           &hw,
+		FreeSpace:          func(string) (int64, error) { return 20 << 20, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	bundle, err := a.ExportDiagnostics(context.Background(), false)
+	if err != nil {
+		t.Fatalf("ExportDiagnostics: %v", err)
+	}
+	var diag struct {
+		Hardware struct {
+			ExplicitWANPort bool                `json:"explicit_wan_port"`
+			Ports           []hwprofile.EthPort `json:"ports"`
+		} `json:"hardware"`
+	}
+	if err := json.Unmarshal([]byte(bundle.Content), &diag); err != nil {
+		t.Fatalf("unmarshal diagnostics: %v", err)
+	}
+	if !diag.Hardware.ExplicitWANPort || len(diag.Hardware.Ports) != 5 || hwprofile.WANPortName(diag.Hardware.Ports) != "eth4" {
+		t.Fatalf("diagnostics hardware ports = %+v", diag.Hardware)
+	}
+}

@@ -687,6 +687,25 @@ func (a *App) verifyStartupEngine(ctx context.Context) error {
 	}
 }
 
+// resolveStartupWANPort determines the active physical WAN port for accounting
+// and ARP/LinkMeter classification. Explicit dataplane.wan_port takes highest
+// priority; otherwise Linux bridge membership (/sys/class/net/<br>/brif) is
+// checked to auto-detect blind-mate WAN remapping (e.g. SR7410 ONT on eth4).
+// When resolved, ports is updated in place so display and switch stats match.
+func resolveStartupWANPort(fs hwprofile.FSReader, dp config.DataplaneConfig, ports []hwprofile.EthPort) (activeWAN, source, ignored string) {
+	origWAN := hwprofile.WANPortName(ports)
+	if port := strings.TrimSpace(dp.WanPort); port != "" {
+		if hwprofile.ApplyWANPort(ports, port) {
+			return port, "config", ""
+		}
+		return origWAN, "ignored", port
+	}
+	if detected, ok := hwprofile.DetectBridgeWANPort(fs, dp.BrIface, ports); ok && hwprofile.ApplyWANPort(ports, detected) {
+		return detected, "bridge", ""
+	}
+	return origWAN, "", ""
+}
+
 // Start brings the daemon up in the mandated order.
 func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	defer func() { a.recordOutcome("system.start", outcomeErr) }()
@@ -707,16 +726,33 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		// Probe the stock switch only after its /dev node is available.
 		a.hwMu.Lock()
 		hw := a.hw
+		hw.Ports = slices.Clone(a.hw.Ports)
 		a.hwMu.Unlock()
-		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
-		if a.mon.Switch != nil {
-			if port := strings.TrimSpace(cfg.Dataplane.WanPort); port != "" && a.mon.Switch.SetWANPort(port) {
-				a.devs.SetWANPort(port)
-				a.log.Printf("dataplane: WAN port accounting pinned to %s", port)
-			} else if port != "" {
-				a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", port)
+
+		origWAN := hwprofile.WANPortName(hw.Ports)
+		activeWAN, source, ignored := resolveStartupWANPort(nil, cfg.Dataplane, hw.Ports)
+		switch source {
+		case "config":
+			a.log.Printf("dataplane: WAN port accounting pinned to %s", activeWAN)
+		case "bridge":
+			if activeWAN != origWAN {
+				a.log.Printf("dataplane: auto-detected WAN port %s via %s bridge membership (wan_lport was %s)",
+					activeWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"), firstNonEmpty(origWAN, "unset"))
 			}
+		case "ignored":
+			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
 		}
+		if activeWAN != origWAN && activeWAN != "" {
+			a.hwMu.Lock()
+			a.hw.Ports = slices.Clone(hw.Ports)
+			a.hwMu.Unlock()
+		}
+		if activeWAN != "" {
+			a.devs.SetWANPort(activeWAN)
+			a.links.SetWANPort(activeWAN)
+		}
+
+		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
 		a.links.Switch = a.mon.Switch
 		if a.mon.Switch != nil {
 			go a.mon.Switch.WatchPortSpeeds(daemonCtx)

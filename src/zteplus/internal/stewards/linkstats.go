@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"zteplus/internal/model"
@@ -49,6 +50,9 @@ func (m *LinkMeter) isLANPort(name string) bool {
 	if m.Switch != nil {
 		return m.Switch.lan&(1<<n) != 0
 	}
+	if m.wanPort != "" {
+		return name != m.wanPort
+	}
 	return n != 0
 }
 
@@ -86,6 +90,13 @@ type LinkMeter struct {
 	previous    map[string]linkReading
 	laninfoPrev map[string]laninfoReading
 	wifiVendor  string
+	wanPort     string
+}
+
+// SetWANPort overrides which physical ethN port counts as WAN when Switch is
+// nil (non-switchtst models). Call before Sample starts.
+func (m *LinkMeter) SetWANPort(name string) {
+	m.wanPort = strings.TrimSpace(name)
 }
 
 // SetWiFiVendor pins the Wi-Fi driver ("qualcomm" or "mediatek"); empty uses auto-fallback.

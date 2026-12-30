@@ -748,3 +748,74 @@ func TestProbeSysfsPortFallbackAndFlexibleSpeedFormats(t *testing.T) {
 		}
 	})
 }
+
+func TestDetectBridgeWANPortAndApply(t *testing.T) {
+	basePorts := func() []EthPort {
+		return []EthPort{
+			{Name: "eth0", MaxSpeedMbps: 2500, Role: "wan"},
+			{Name: "eth1", MaxSpeedMbps: 2500, Role: "lan"},
+			{Name: "eth2", MaxSpeedMbps: 1000, Role: "lan"},
+			{Name: "eth3", MaxSpeedMbps: 1000, Role: "lan"},
+			{Name: "eth4", MaxSpeedMbps: 1000, Role: "lan"},
+		}
+	}
+
+	t.Run("sr7410_blind_mate_eth4_auto_detected", func(t *testing.T) {
+		fs := &fakeFS{dirs: map[string][]string{
+			"/sys/class/net/br0/brif": {"eth0", "eth1", "eth2", "eth3", "wlan0", "wlan4"},
+		}}
+		ports := basePorts()
+		got, ok := DetectBridgeWANPort(fs, "br0", ports)
+		if !ok || got != "eth4" {
+			t.Fatalf("DetectBridgeWANPort = (%q, %v), want (eth4, true)", got, ok)
+		}
+		if !ApplyWANPort(ports, got) {
+			t.Fatal("ApplyWANPort(eth4) returned false")
+		}
+		if WANPortName(ports) != "eth4" || ports[0].Role != "lan" || ports[4].Role != "wan" {
+			t.Fatalf("updated ports = %+v", ports)
+		}
+	})
+
+	t.Run("standard_eth0_wan_unchanged", func(t *testing.T) {
+		fs := &fakeFS{dirs: map[string][]string{
+			"/sys/class/net/br0/brif": {"eth1", "eth2", "eth3", "eth4"},
+		}}
+		got, ok := DetectBridgeWANPort(fs, "", basePorts())
+		if !ok || got != "eth0" {
+			t.Fatalf("DetectBridgeWANPort = (%q, %v), want (eth0, true)", got, ok)
+		}
+	})
+
+	t.Run("ambiguous_or_unavailable_brif_declines_remap", func(t *testing.T) {
+		cases := []struct {
+			name string
+			dirs map[string][]string
+		}{
+			{"missing_brif", nil},
+			{"empty_brif", map[string][]string{"/sys/class/net/br0/brif": {}}},
+			{"bridge_ap_mode_all_in_br0", map[string][]string{"/sys/class/net/br0/brif": {"eth0", "eth1", "eth2", "eth3", "eth4"}}},
+			{"dual_wan_or_iptv_two_outside", map[string][]string{"/sys/class/net/br0/brif": {"eth1", "eth2", "eth3"}}},
+			{"no_eth_slaves_in_brif", map[string][]string{"/sys/class/net/br0/brif": {"wlan0", "wlan4"}}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got, ok := DetectBridgeWANPort(&fakeFS{dirs: tc.dirs}, "br0", basePorts()); ok || got != "" {
+					t.Fatalf("%s: got (%q, %v), want (\"\", false)", tc.name, got, ok)
+				}
+			})
+		}
+	})
+
+	t.Run("apply_rejects_unmapped_or_invalid_port", func(t *testing.T) {
+		ports := basePorts()
+		for _, bad := range []string{"", "eth5", "eth9", "wlan0", "ppp0"} {
+			if ApplyWANPort(ports, bad) {
+				t.Fatalf("ApplyWANPort(%q) unexpectedly succeeded", bad)
+			}
+		}
+		if WANPortName(ports) != "eth0" {
+			t.Fatalf("failed ApplyWANPort mutated ports: %+v", ports)
+		}
+	})
+}

@@ -155,6 +155,21 @@ func (s *SwitchStats) SetWANPort(name string) bool {
 	return true
 }
 
+// Mapping returns the active WAN port name and sorted LAN port names for
+// diagnostics. Returns ("", nil) when s is nil.
+func (s *SwitchStats) Mapping() (string, []string) {
+	if s == nil {
+		return "", nil
+	}
+	var lan []string
+	for i := byte(0); i <= 8; i++ {
+		if s.lan&(1<<i) != 0 {
+			lan = append(lan, "eth"+strconv.Itoa(int(i)))
+		}
+	}
+	return s.wan, lan
+}
+
 // Throttle the command fallback independently per missing, stalled, or
 // repeatedly failing port when running in cache mode without a direct reader.
 func (s *SwitchStats) readSample(iface string, now time.Time, healthy bool) (netCounters, bool) {

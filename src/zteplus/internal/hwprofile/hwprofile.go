@@ -812,3 +812,94 @@ func hasCPUInfoFeature(raw []byte, feature string) bool {
 	}
 	return false
 }
+
+func isEthPortName(name string) bool {
+	return len(name) == 4 && name[:3] == "eth" && name[3] >= '0' && name[3] <= '8'
+}
+
+// DetectBridgeWANPort inspects /sys/class/net/<brIface>/brif/ to identify the
+// active physical WAN port when blind-mate port auto-negotiation moves WAN
+// away from the static wan_lport reported by /proc/capability/ethernetmac.
+// It returns (port, true) only when brif exposes at least one mapped ethN port
+// and leaves exactly one mapped ethN port outside the LAN bridge.
+func DetectBridgeWANPort(fs FSReader, brIface string, ports []EthPort) (string, bool) {
+	if len(ports) < 2 {
+		return "", false
+	}
+	if fs == nil {
+		fs = OSReader{}
+	}
+	brIface = strings.TrimSpace(brIface)
+	if brIface == "" {
+		brIface = "br0"
+	}
+	entries, err := fs.ReadDir(filepath.Join("/sys/class/net", brIface, "brif"))
+	if err != nil || len(entries) == 0 {
+		return "", false
+	}
+	inBridge := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		inBridge[e.Name()] = true
+	}
+	seen := make(map[string]bool, len(ports))
+	bridged := 0
+	var outside string
+	outsideCount := 0
+	for _, p := range ports {
+		if !isEthPortName(p.Name) || seen[p.Name] {
+			continue
+		}
+		seen[p.Name] = true
+		if inBridge[p.Name] {
+			bridged++
+		} else {
+			outside = p.Name
+			outsideCount++
+		}
+	}
+	if bridged == 0 || outsideCount != 1 {
+		return "", false
+	}
+	return outside, true
+}
+
+// ApplyWANPort updates the WAN/LAN Role labels in ports so that wanPort is
+// marked "wan" and all other mapped ethN ports are marked "lan". It returns
+// false without modifying ports if wanPort is not present in ports.
+func ApplyWANPort(ports []EthPort, wanPort string) bool {
+	wanPort = strings.TrimSpace(wanPort)
+	if !isEthPortName(wanPort) {
+		return false
+	}
+	found := false
+	for _, p := range ports {
+		if p.Name == wanPort {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	for i := range ports {
+		if !isEthPortName(ports[i].Name) {
+			continue
+		}
+		if ports[i].Name == wanPort {
+			ports[i].Role = "wan"
+		} else {
+			ports[i].Role = "lan"
+		}
+	}
+	return true
+}
+
+// WANPortName returns the first mapped port currently marked with Role == "wan".
+func WANPortName(ports []EthPort) string {
+	for _, p := range ports {
+		if p.Role == "wan" {
+			return p.Name
+		}
+	}
+	return ""
+}
