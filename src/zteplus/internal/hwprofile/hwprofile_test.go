@@ -748,3 +748,121 @@ func TestProbeSysfsPortFallbackAndFlexibleSpeedFormats(t *testing.T) {
 		}
 	})
 }
+
+func TestWANAttributionBridgeMembershipCorrectsBlindMate(t *testing.T) {
+	// SR7410 blind-mate: ONT on eth4, both 2.5G ports serve LAN devices,
+	// but the stock wan_lport still declares eth0 (which dnsmasq bridges).
+	fs := &fakeFS{
+		files: map[string]string{
+			"/proc/capability/boardtype": "type : SR7410\ncpuname : ZX279133\ncpuprocess : 2\ntotalram : 1024M\n",
+			"/proc/meminfo":              "MemTotal: 679284 kB\n",
+			"/proc/capability/ethernetmac": "IfName Speed Duplex\n" +
+				"eth0 2500Mbps full\neth1 2500Mbps full\neth2 1000Mbps full\neth3 1000Mbps full\neth4 1000Mbps full\nwan_lport: 0\n",
+			"/sys/class/net/eth0/carrier": "1\n",
+			"/sys/class/net/eth1/carrier": "1\n",
+			"/sys/class/net/eth2/carrier": "1\n",
+			"/sys/class/net/eth3/carrier": "1\n",
+			"/sys/class/net/eth4/carrier": "1\n",
+		},
+		dirs: map[string][]string{
+			"/sys/class/net":          {"lo", "br0", "eth0", "eth1", "eth2", "eth3", "eth4", "wlan0"},
+			"/sys/class/net/br0/brif": {"eth0", "eth1", "eth2", "eth3", "wlan0"},
+		},
+	}
+	p := Probe(context.Background(), fs, nil)
+	if p.WANSource != "bridge-membership" || p.DeclaredWAN != "eth0" || p.EffectiveWANPort() != "eth4" {
+		t.Fatalf("blind-mate WAN attribution: source=%q declared=%q effective=%q ports=%+v",
+			p.WANSource, p.DeclaredWAN, p.EffectiveWANPort(), p.Ports)
+	}
+	if !p.ExplicitWANPort {
+		t.Fatal("corrected WAN must remain usable for switch accounting")
+	}
+	for _, port := range p.Ports {
+		want := "lan"
+		if port.Name == "eth4" {
+			want = "wan"
+		}
+		if port.Role != want {
+			t.Fatalf("port %s role=%q want %q", port.Name, port.Role, want)
+		}
+	}
+}
+
+func TestWANAttributionKeepsDeclarationWhenNotBridged(t *testing.T) {
+	fs := &fakeFS{
+		files: map[string]string{
+			"/proc/capability/ethernetmac": "IfName Speed Duplex\neth0 2500Mbps full\neth1 2500Mbps full\neth2 1000Mbps full\neth3 1000Mbps full\neth4 1000Mbps full\nwan_lport: 0\n",
+			"/sys/class/net/eth0/carrier":  "1\n",
+			"/sys/class/net/eth1/carrier":  "1\n",
+			"/sys/class/net/eth2/carrier":  "1\n",
+			"/sys/class/net/eth3/carrier":  "1\n",
+			"/sys/class/net/eth4/carrier":  "1\n",
+		},
+		dirs: map[string][]string{
+			"/sys/class/net":          {"lo", "br0", "eth0", "eth1", "eth2", "eth3", "eth4"},
+			"/sys/class/net/br0/brif": {"eth1", "eth2", "eth3", "wlan0"},
+		},
+	}
+	p := Probe(context.Background(), fs, nil)
+	if p.WANSource != "wan_lport" || p.DeclaredWAN != "eth0" || p.EffectiveWANPort() != "eth0" || !p.ExplicitWANPort {
+		t.Fatalf("unbridged declaration must stay authoritative: %+v", p)
+	}
+	for _, port := range p.Ports {
+		if port.Name == "eth0" && port.Role != "wan" {
+			t.Fatalf("eth0 lost WAN role: %+v", p.Ports)
+		}
+	}
+}
+
+func TestWANAttributionFallsBackWhenBridgedWithoutUniqueUplink(t *testing.T) {
+	// Declared eth0 is bridged; two unbridged ports are both link up and the
+	// device cannot tell which one carries the uplink.
+	fs := &fakeFS{
+		files: map[string]string{
+			"/proc/capability/ethernetmac": "IfName Speed Duplex\neth0 2500Mbps full\neth1 2500Mbps full\neth2 1000Mbps full\neth3 1000Mbps full\neth4 1000Mbps full\nwan_lport: 0\n",
+			"/sys/class/net/eth0/carrier":  "1\n",
+			"/sys/class/net/eth1/carrier":  "1\n",
+			"/sys/class/net/eth2/carrier":  "1\n",
+			"/sys/class/net/eth3/carrier":  "1\n",
+			"/sys/class/net/eth4/carrier":  "1\n",
+		},
+		dirs: map[string][]string{
+			"/sys/class/net":          {"lo", "br0", "eth0", "eth1", "eth2", "eth3", "eth4"},
+			"/sys/class/net/br0/brif": {"eth0", "eth2", "eth3", "wlan0"},
+		},
+	}
+	p := Probe(context.Background(), fs, nil)
+	if p.WANSource != "unverified" || p.EffectiveWANPort() != "" || p.ExplicitWANPort {
+		t.Fatalf("ambiguous bridged layout must disable physical WAN accounting: source=%q effective=%q explicit=%v",
+			p.WANSource, p.EffectiveWANPort(), p.ExplicitWANPort)
+	}
+}
+
+func TestWANAttributionConfigOverrideWins(t *testing.T) {
+	p := Profile{Ports: []EthPort{
+		{Name: "eth0", Role: "lan"}, {Name: "eth1", Role: "lan"}, {Name: "eth2", Role: "lan"},
+		{Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+	}}
+	if p.SetWANPort("eth9", "config") || p.SetWANPort("wlan0", "config") || p.SetWANPort("", "config") {
+		t.Fatal("SetWANPort accepted a port that is not in Ports")
+	}
+	if !p.SetWANPort("eth4", "config") {
+		t.Fatal("SetWANPort rejected a mapped port")
+	}
+	if p.WANSource != "config" || !p.ExplicitWANPort || p.EffectiveWANPort() != "eth4" {
+		t.Fatalf("config override not recorded: %+v", p)
+	}
+	for _, port := range p.Ports {
+		if port.Name != "eth4" && port.Role == "wan" {
+			t.Fatalf("second WAN role left behind: %+v", p.Ports)
+		}
+	}
+	// RefreshWANRole must never undo a manual/config pin.
+	fs := &fakeFS{dirs: map[string][]string{
+		"/sys/class/net":          {"br0", "eth0"},
+		"/sys/class/net/br0/brif": {"eth0", "eth4"},
+	}}
+	if RefreshWANRole(&p, fs) || p.WANSource != "config" || p.EffectiveWANPort() != "eth4" {
+		t.Fatalf("config pin was overwritten by bridge refresh: %+v", p)
+	}
+}

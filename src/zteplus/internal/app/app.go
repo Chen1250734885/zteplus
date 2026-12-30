@@ -633,6 +633,58 @@ func (a *App) isStockZTERouter(ctx context.Context) bool {
 	return (platform.ZTEAdapter{}).Detect(ctx, nil)
 }
 
+// applyConfiguredWANPort applies the explicit dataplane.wan_port override to a
+// copy of the hardware profile and reports it. An empty or unknown value keeps
+// the automatically probed WAN attribution untouched.
+func (a *App) applyConfiguredWANPort(hw hwprofile.Profile, cfg config.Config) hwprofile.Profile {
+	port := strings.TrimSpace(cfg.Dataplane.WanPort)
+	if port == "" {
+		return hw
+	}
+	if !hw.SetWANPort(port, "config") {
+		a.log.Printf("wan accounting: dataplane.wan_port %q is not a mapped port; keeping %q", port, hw.EffectiveWANPort())
+		return hw
+	}
+	a.log.Printf("wan accounting: dataplane.wan_port pins WAN to %s", port)
+	return hw
+}
+
+// syncWANPortFromProbe pushes a WAN port change detected during the periodic
+// hardware refresh into the monitor and device registry. Manual overrides
+// (source "config") are never replaced.
+func (a *App) syncWANPortFromProbe(probe hwprofile.Profile) {
+	if a.opts.Plane != nil || a.mon == nil || a.mon.Switch == nil {
+		return
+	}
+	if probe.WANSource == "config" || probe.WANSource == "" {
+		return
+	}
+	next := probe.EffectiveWANPort()
+	if next == "" || next == a.mon.Switch.WANPort() {
+		return
+	}
+	if a.mon.SetWANPort(next) {
+		a.devs.SetWANPort(next)
+		a.log.Printf("wan accounting: %s (source=%s, declared=%s)", next, probe.WANSource, probe.DeclaredWAN)
+		a.reportWANAttribution(probe)
+	}
+}
+
+// reportWANAttribution logs and alerts when automatic WAN attribution disagrees
+// with the firmware's wan_lport declaration.
+func (a *App) reportWANAttribution(hw hwprofile.Profile) {
+	switch hw.WANSource {
+	case "bridge-membership":
+		msg := fmt.Sprintf("原厂声明 WAN 为 %s，但该口已加入 LAN 桥接；已按桥成员关系将 WAN 统计改判为 %s", hw.DeclaredWAN, hw.EffectiveWANPort())
+		a.log.Printf("wan accounting: %s", msg)
+		a.raiseAlert(model.Alert{ID: "wan-port-remap", Level: "warn", Code: "wan_port_remap", Message: msg})
+	case "unverified":
+		msg := fmt.Sprintf("原厂声明 WAN 为 %s，但该口已加入 LAN 桥接且无法确定真实 WAN 口；WAN 统计回退到逻辑口计数", hw.DeclaredWAN)
+		a.log.Printf("wan accounting: %s", msg)
+		a.raiseAlert(model.Alert{ID: "wan-port-unverified", Level: "warn", Code: "wan_port_unverified", Message: msg})
+	}
+}
+
 func (a *App) healStockDevAndLegacySSH(ctx context.Context, cfg config.Config) {
 	if !a.isStockZTERouter(ctx) {
 		return
@@ -708,9 +760,16 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		a.hwMu.Lock()
 		hw := a.hw
 		a.hwMu.Unlock()
+		hw = a.applyConfiguredWANPort(hw, cfg)
+		a.hwMu.Lock()
+		a.hw = hw
+		a.hwMu.Unlock()
+		a.reportWANAttribution(hw)
 		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
 		a.links.Switch = a.mon.Switch
 		if a.mon.Switch != nil {
+			a.log.Printf("wan accounting: physical port %s (source=%s, declared=%s)", a.mon.Switch.WANPort(), hw.WANSource, hw.DeclaredWAN)
+			a.devs.SetWANPort(a.mon.Switch.WANPort())
 			go a.mon.Switch.WatchPortSpeeds(daemonCtx)
 		}
 		go a.recheckStockDevAfterBoot(daemonCtx, 30*time.Second)
@@ -2367,11 +2426,14 @@ func (a *App) Hardware() hwprofile.Profile {
 			a.hwMu.Lock()
 			a.hw.Ports = probeCopy.Ports
 			a.hw.USB = probeCopy.USB
+			a.hw.WANSource = probeCopy.WANSource
+			a.hw.ExplicitWANPort = probeCopy.ExplicitWANPort
 			if len(probeCopy.Radios) > 0 {
 				a.hw.Radios = probeCopy.Radios
 			}
 			a.hwRefreshed = a.now()
 			a.hwMu.Unlock()
+			a.syncWANPortFromProbe(probeCopy)
 		}
 	}
 

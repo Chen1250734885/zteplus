@@ -394,3 +394,111 @@ func TestSwitchToDualWAN(t *testing.T) {
 		t.Fatalf("logical baseline leaked into single WAN: %+v", got)
 	}
 }
+
+func TestSwitchSetWANPortRemapsMask(t *testing.T) {
+	sw := switchPorts([]hwprofile.EthPort{
+		{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+	}, newCmdFake())
+	if !sw.SetWANPort("eth4") {
+		t.Fatal("SetWANPort rejected a mapped LAN port")
+	}
+	if sw.wan != "eth4" || sw.wanPort != 4 || sw.lan&(1<<4) != 0 || sw.lan&(1<<0) == 0 {
+		t.Fatalf("remapped switch: wan=%q port=%d lan=%#x", sw.wan, sw.wanPort, sw.lan)
+	}
+	if sw.lan&(1<<3) == 0 {
+		t.Fatal("unrelated LAN port dropped from mask")
+	}
+	if !sw.SetWANPort("eth4") || sw.WANPort() != "eth4" {
+		t.Fatal("idempotent SetWANPort rejected the same port")
+	}
+	for _, bad := range []string{"", "eth9", "wlan0", "eth03", "eth2"} {
+		if sw.SetWANPort(bad) {
+			t.Fatalf("accepted invalid or unmapped port %q", bad)
+		}
+	}
+	var nilStats *SwitchStats
+	if nilStats.SetWANPort("eth4") || nilStats.WANPort() != "" {
+		t.Fatal("nil SwitchStats accepted a port")
+	}
+}
+
+func TestMonitorSetWANPortResetsHardwareBaseline(t *testing.T) {
+	now := time.Unix(2000, 0)
+	proc := &fakeProc{files: map[string]string{
+		"/proc/net/dev": "ppp0: 100 0 0 0 0 0 0 0 200\neth0: 1 0 0 0 0 0 0 0 2\neth4: 3 0 0 0 0 0 0 0 4\n",
+	}}
+	m := NewMonitor(proc, "", func() time.Time { return now }, nil)
+	cmd := fakeLinkCmd{out: map[string]string{"/bin/switchtst -gpstatics 0": switchOutput(0, 9_000_000, 20_000)}}
+	m.Switch = probeSwitch([]hwprofile.EthPort{
+		{Name: "eth0", Role: "wan"}, {Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+	}, cmd, nil)
+	// Prime hardware sampling on the declared (wrong) WAN port eth0.
+	m.Tick()
+	if !m.lastHardware {
+		t.Fatal("expected hardware sampling on declared WAN")
+	}
+	// Rebind to the real uplink port; the old eth0 counters must not be differenced.
+	cmd.out["/bin/switchtst -gpstatics 4"] = switchOutput(4, 1_000_000, 5_000)
+	if !m.SetWANPort("eth4") {
+		t.Fatal("SetWANPort failed on live monitor")
+	}
+	if m.Switch.wan != "eth4" || m.lastHardware || m.haveLast {
+		t.Fatalf("baseline not reset: wan=%q lastHardware=%v haveLast=%v", m.Switch.wan, m.lastHardware, m.haveLast)
+	}
+	if m.SetWANPort("eth9") {
+		t.Fatal("SetWANPort accepted an unmapped port")
+	}
+	// A subsequent tick starts a fresh baseline on eth4 instead of comparing
+	// eth4 bytes against eth0 bytes.
+	cmd.out["/bin/switchtst -gpstatics 4"] = switchOutput(4, 101_000_000, 7_000)
+	now = now.Add(2 * time.Second)
+	m.Tick()
+	if !m.lastHardware {
+		t.Fatal("hardware sampling did not resume on remapped WAN")
+	}
+	// Next interval: 100 MB in, 2 MB out over 2s on eth4.
+	cmd.out["/bin/switchtst -gpstatics 4"] = switchOutput(4, 201_000_000, 9_000)
+	now = now.Add(2 * time.Second)
+	if got := m.Tick(); got.RxBps != 400_000_000 || got.TxBps != 8_000 {
+		t.Fatalf("remapped WAN speed: rx=%d tx=%d", got.RxBps, got.TxBps)
+	}
+}
+
+func TestARPFiltersRemappedWANPort(t *testing.T) {
+	arp := "IP address HW type Flags HW address Mask Device\n" +
+		"192.168.5.10 0x1 0x2 AA:BB:CC:DD:EE:01 * br0\n" +
+		"192.168.5.11 0x1 0x2 AA:BB:CC:DD:EE:02 * eth0\n" +
+		"192.168.5.12 0x1 0x2 AA:BB:CC:DD:EE:03 * eth4\n"
+
+	legacy := ParseARPForBridgeWAN([]byte(arp), "", "")
+	if len(legacy) != 2 {
+		t.Fatalf("legacy ARP filter = %+v", legacy)
+	}
+	for _, d := range legacy {
+		if d.Interface == "eth0" {
+			t.Fatalf("legacy filter leaked eth0 uplink entry: %+v", d)
+		}
+	}
+
+	remapped := ParseARPForBridgeWAN([]byte(arp), "", "eth4")
+	if len(remapped) != 2 {
+		t.Fatalf("remapped ARP filter = %+v", remapped)
+	}
+	got := map[string]bool{}
+	for _, d := range remapped {
+		got[d.Interface] = true
+	}
+	if !got["br0"] || !got["eth0"] || got["eth4"] {
+		t.Fatalf("remapped filter interfaces = %v", got)
+	}
+
+	r := NewDeviceRegistry("", "", nil, nil)
+	r.SetWANPort("eth4")
+	if r.wanPort != "eth4" {
+		t.Fatalf("SetWANPort did not persist: %q", r.wanPort)
+	}
+	r.SetWANPort("")
+	if r.wanPort != "" {
+		t.Fatalf("SetWANPort cannot be cleared: %q", r.wanPort)
+	}
+}

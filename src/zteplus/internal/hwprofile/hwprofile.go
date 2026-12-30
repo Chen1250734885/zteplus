@@ -161,6 +161,15 @@ type Profile struct {
 
 	// An inferred eth0 role is useful for display, never for hardware accounting.
 	ExplicitWANPort bool `json:"-"`
+	// WANSource records where the "wan" role of Ports came from: "wan_lport"
+	// (stock /proc/capability/ethernetmac), "bridge-membership" (kernel LAN
+	// bridge membership corrected a blind-mate cabling layout), "config"
+	// (dataplane.wan_port override) or "unverified" (declared WAN is bridged
+	// and no unique uplink could be identified; no physical WAN is used).
+	WANSource string `json:"wan_source,omitempty"`
+	// DeclaredWAN is the interface named by the stock wan_lport field before
+	// any correction. Empty when the firmware declared none.
+	DeclaredWAN string `json:"-"`
 }
 
 // EffectiveCoreMemoryMB resolves the effective service cgroup memory cap.
@@ -401,6 +410,27 @@ func Probe(ctx context.Context, fs FSReader, cmd CmdRunner) Profile {
 	if len(p.Ports) == 0 {
 		p.Ports = probeSysfsPorts(fs)
 	}
+	attributed := wanPortAttribution{}
+	if p.ExplicitWANPort {
+		for _, port := range p.Ports {
+			if port.Role == "wan" {
+				attributed.Source = "wan_lport"
+				attributed.Declared = port.Name
+				attributed.Effective = port.Name
+				break
+			}
+		}
+	}
+	// Correct a declared WAN that the kernel puts into the LAN bridge: on
+	// blind-mate 2.5G models the ONT may land on a 1G port while wan_lport
+	// still names eth0. A bridge member cannot also be the WAN port.
+	p.WANSource = attributed.Source
+	p.DeclaredWAN = attributed.Declared
+	if attributed.Declared != "" {
+		if corrected, ok := correctWANByBridgeMembership(attributed, p.Ports, fs); ok {
+			applyWANAttribution(&p, corrected)
+		}
+	}
 
 	// 6. Wi-Fi vendor, MLO, and ARMv8 AES-CE crypto detection.
 	p.WiFiVendor = detectWiFiVendor(fs)
@@ -460,6 +490,7 @@ func RefreshDynamic(ctx context.Context, p *Profile, fs FSReader, cmd CmdRunner)
 			}
 		}
 	}
+	RefreshWANRole(p, fs)
 }
 
 // ResolveIW prefers stock locations and verifies the PATH fallback against
@@ -651,6 +682,153 @@ func parseEthernetMac(b []byte) ([]EthPort, bool) {
 		}
 	}
 	return ports, found && explicit && declarations == 1 && sc.Err() == nil
+}
+
+// wanPortAttribution tracks which physical port is currently accounted as WAN.
+type wanPortAttribution struct {
+	Source    string
+	Declared  string
+	Effective string
+}
+
+// applyWANAttribution rewrites EthPort roles so exactly one mapped port is
+// "wan" and every other mapped port stays "lan". An empty Effective clears
+// the WAN role, which disables switch-based WAN accounting in favour of the
+// logical ppp0/nbif0 counters.
+func applyWANAttribution(p *Profile, a wanPortAttribution) {
+	for i := range p.Ports {
+		if p.Ports[i].Name == a.Effective {
+			p.Ports[i].Role = "wan"
+		} else {
+			p.Ports[i].Role = "lan"
+		}
+	}
+	p.WANSource = a.Source
+	p.DeclaredWAN = a.Declared
+	p.ExplicitWANPort = a.Effective != "" && a.Source != "unverified"
+}
+
+// correctWANByBridgeMembership resolves a blind-mate wiring mismatch using
+// kernel facts only: an ethN joined to the LAN bridge (sysfs brif/) is a LAN
+// port by definition, so it cannot be the WAN accounting port. The WAN then
+// moves to the first unmapped port with link up (or to the only unmapped
+// port when every other candidate is down). When the declared port is not
+// enslaved to any bridge, nothing is inferred: the declaration stays as-is.
+// When the declared port is bridged but no unique alternative exists, the
+// result is explicitly unverified so callers fall back to logical counters.
+func correctWANByBridgeMembership(cur wanPortAttribution, ports []EthPort, fs FSReader) (wanPortAttribution, bool) {
+	if fs == nil {
+		return cur, false
+	}
+	entries, err := fs.ReadDir("/sys/class/net")
+	if err != nil {
+		return cur, false
+	}
+	members := map[string]bool{}
+	for _, e := range entries {
+		name := strings.TrimSpace(e.Name())
+		if !strings.HasPrefix(name, "br") {
+			continue
+		}
+		slaves, derr := fs.ReadDir("/sys/class/net/" + name + "/brif")
+		if derr != nil {
+			continue
+		}
+		for _, s := range slaves {
+			if sn := strings.TrimSpace(s.Name()); strings.HasPrefix(sn, "eth") {
+				members[sn] = true
+			}
+		}
+	}
+	if !members[cur.Declared] {
+		return cur, false
+	}
+	// Collect unmapped eth ports in EtPort order (eth0..eth8).
+	var upCandidates, allCandidates []string
+	for _, port := range ports {
+		if members[port.Name] {
+			continue
+		}
+		allCandidates = append(allCandidates, port.Name)
+		linkUp := port.LinkUp
+		if raw, rerr := fs.ReadFile("/sys/class/net/" + port.Name + "/carrier"); rerr == nil {
+			linkUp = strings.TrimSpace(string(raw)) == "1"
+		}
+		if linkUp {
+			upCandidates = append(upCandidates, port.Name)
+		}
+	}
+	next := ""
+	switch {
+	case len(upCandidates) == 1:
+		next = upCandidates[0]
+	case len(allCandidates) == 1:
+		next = allCandidates[0]
+	}
+	if next == "" || next == cur.Declared {
+		// The declared port is bridged (a LAN port) but the uplink cannot be
+		// singled out. Never keep accounting WAN on a bridged port.
+		cur.Effective = ""
+		cur.Source = "unverified"
+		return cur, true
+	}
+	cur.Effective = next
+	cur.Source = "bridge-membership"
+	return cur, true
+}
+
+// RefreshWANRole recomputes the WAN attribution after link state or bridge
+// membership changed. It never overrides a manual/config override: only
+// automatic sources take part. Returns true when the effective port changed.
+func RefreshWANRole(p *Profile, fs FSReader) bool {
+	if p == nil || p.DeclaredWAN == "" {
+		return false
+	}
+	if fs == nil {
+		fs = OSReader{}
+	}
+	switch p.WANSource {
+	case "wan_lport", "bridge-membership", "unverified":
+	default:
+		return false
+	}
+	before := p.WANSource + "|" + p.EffectiveWANPort()
+	next := wanPortAttribution{Source: "wan_lport", Declared: p.DeclaredWAN, Effective: p.DeclaredWAN}
+	if corrected, ok := correctWANByBridgeMembership(next, p.Ports, fs); ok {
+		next = corrected
+	}
+	applyWANAttribution(p, next)
+	return before != p.WANSource+"|"+p.EffectiveWANPort()
+}
+
+// EffectiveWANPort returns the name of the port currently marked "wan".
+func (p Profile) EffectiveWANPort() string {
+	for _, port := range p.Ports {
+		if port.Role == "wan" {
+			return port.Name
+		}
+	}
+	return ""
+}
+
+// SetWANPort moves the WAN role to name when that port exists in Ports.
+func (p *Profile) SetWANPort(name, source string) bool {
+	name = strings.TrimSpace(name)
+	for i := range p.Ports {
+		if p.Ports[i].Name == name {
+			for j := range p.Ports {
+				if p.Ports[j].Name == name {
+					p.Ports[j].Role = "wan"
+				} else {
+					p.Ports[j].Role = "lan"
+				}
+			}
+			p.WANSource = source
+			p.ExplicitWANPort = true
+			return true
+		}
+	}
+	return false
 }
 
 func parsePortSpeedMbps(raw string) int {

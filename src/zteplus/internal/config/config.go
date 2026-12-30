@@ -91,6 +91,18 @@ type DataplaneConfig struct {
 	QuicReject  bool       `json:"quic_reject"`
 	UUDPorts    []int      `json:"uu_ports"`
 	DefaultRole model.Role `json:"default_role"`
+	// WanPort overrides which physical switch port is accounted as WAN
+	// (e.g. "eth4" on blind-mate layouts where the firmware wan_lport field
+	// disagrees with the wiring). Empty keeps the automatic mapping.
+	WanPort string `json:"wan_port,omitempty"`
+}
+
+// validEthPortName reports whether name is a logical switch port eth0..eth8.
+func validEthPortName(name string) bool {
+	if len(name) != 4 || name[:3] != "eth" {
+		return false
+	}
+	return name[3] >= '0' && name[3] <= '8'
 }
 
 // EffectiveBindAddress returns the configured LAN bind IP or the BE5100 default.
@@ -946,6 +958,9 @@ func (c *Config) Validate() error {
 	}
 	if _, _, err := net.ParseCIDR(c.Dataplane.LanCIDR); err != nil {
 		return fmt.Errorf("config: lan_cidr: %w", err)
+	}
+	if p := strings.TrimSpace(c.Dataplane.WanPort); p != "" && !validEthPortName(p) {
+		return fmt.Errorf("config: dataplane.wan_port %q must be eth0..eth8", p)
 	}
 	if c.Auth.SetupComplete && c.Auth.PasswordHash == "" {
 		return errors.New("config: setup_complete without password hash")

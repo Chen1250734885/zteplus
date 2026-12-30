@@ -49,6 +49,10 @@ BE7200 Pro+ 与 BE5100 虽然同属中兴自研主控家族，但外围硬件几
   - `ParseARP`（[`src/zteplus/internal/stewards/devicepolicy.go`](../../src/zteplus/internal/stewards/devicepolicy.go)）显式过滤 `nbif*`、`eth0`、`ppp*`、`nas*`、`wan*`、`tun*` 等非局域网桥接口；
   - `netmon`（[`src/zteplus/internal/stewards/netmon.go`](../../src/zteplus/internal/stewards/netmon.go)）在未命中 `ppp*` 时优先探测活跃的 `nbif*` 逻辑 WAN 接口，避免被物理口 `eth0` 遮蔽。
 
+### 坑 3b：双 2.5G 盲插时 `wan_lport` 与真实 WAN 口不符（Issue #59）
+- **现象**：光猫接在 1G 口（`eth4`），两个 2.5G 口（`eth0`/`eth1`）接内网设备时，`wan_lport: 0` 仍把 `eth0` 声明为 WAN：WAN 统计变成 `eth0` 上设备的镜像（方向相反）、`eth0` 上的设备只能退回 `laninfo` 无实时速率，且交换芯片统计只在 `hw.ExplicitWANPort` 为真且映射唯一时启用。
+- **修复**：识别不再只信 `wan_lport`。`hwprofile` 探测时若声明的 `ethN` 出现在内核桥 `/sys/class/net/br*/brif/` 中（LAN 口），就从非桥口中按「唯一 link-up 口」或「唯一非桥接口」改判 WAN，结果写入 `hardware.wan_source`（`wan_lport` / `bridge-membership` / `config` / `unverified`）并保留 `hardware.declared_wan`；识别矛盾产生 `wan_port_remap` 告警，无法唯一确定时不再用任何物理口计数而回退 `ppp0`/`nbif0`。`SwitchStats.SetWANPort` / `Monitor.SetWANPort` 会同步交换 LAN 掩码、重置硬件基线；`DeviceRegistry.SetWANPort` 与 `ParseARPForBridgeWAN` 随过滤口联动，原 WAN 口设备恢复 `port` 级速率；`dataplane.wan_port`（`eth0`..`eth8`）可人工钉死且优先级最高。硬件刷新周期（5 s）会重算并同步到流量与设备统计。
+
 ### 坑 4：`/sys/class/net/eth*/speed` 未实现，且物理内存与 `MemTotal` 差 360 MiB
 - **现象 A（物理口速率）**：SR7410 的 5 个物理网口（`eth0`–`eth4`）内核驱动未暴露 sysfs `speed` 节点（读取报错），仅提供 `carrier`（`1`/`0`）与 `operstate`。
   - **解法**：从 `/proc/capability/ethernetmac` 读取静态物理速率表（`eth0`/`eth1` `2500Mbps`，`eth2`–`eth4` `1000Mbps`）与 `wan_lport`，再叠加 `/sys/class/net/<iface>/carrier` 拿到实时插拔状态。
