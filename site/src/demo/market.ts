@@ -23,7 +23,6 @@ export const official = DEMO_CATALOG.map((p) => ({
   sizes: demoStandaloneMiB[p.id] ?? [2.0],
   repo: 'MiohalationM/zteplus-plugin-' + p.id,
 }))
-const request = window.fetch.bind(window)
 type Repo = {
   full_name: string
   description: string
@@ -60,20 +59,6 @@ const repositories = new Map<string, Repo>(
   ]),
 )
 const releases = new Map<string, MarketRelease>()
-let offlineUntil = 0
-async function github<T>(path: string): Promise<T | undefined> {
-  if (!navigator.onLine || Date.now() < offlineUntil) return
-  try {
-    const res = await request('https://api.github.com/' + path, {
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(3200),
-    })
-    if (res.ok) return await res.json()
-    if (res.status !== 403 && res.status !== 429) return
-  } catch {}
-  offlineUntil = Date.now() + 60000
-}
 function fallback(plugin: CatalogItem & { sizes: number[] }): MarketRelease {
   const isBox = plugin.id === 'box'
   const isRuntime = isBox || plugin.id === 'runtime'
@@ -140,29 +125,16 @@ export function identify(repo: string) {
   const description = item?.description || repositories.get(repo)?.description || repo
   return { id, name, description, item }
 }
-export async function search({ query = '', sort }: Body) {
-  const q = String(query).trim().slice(0, 100)
-  const params = new URLSearchParams({ q: 'topic:zteplus-plugin ' + q, per_page: '50' })
-  if (sort === 'stars' || sort === 'updated') params.set('sort', sort)
-  const list = await github<{ items: Repo[] }>('search/repositories?' + params)
-  const matches = new Map<string, Repo>()
-  for (const repo of list?.items || []) {
-    if (!validRepo(repo.full_name)) continue
-    const normalized = {
-      ...repo,
-      description: repo.description || '',
-      topics: Array.isArray(repo.topics) ? repo.topics : [],
-      topics_known: Array.isArray(repo.topics),
-      html_url: 'https://github.com/' + repo.full_name,
-    }
-    repositories.set(repo.full_name, normalized)
-    matches.set(repo.full_name, normalized)
-  }
+export async function search({ query = '' }: Body) {
+  const q = String(query).trim().slice(0, 100).toLowerCase()
+  const matches: Repo[] = []
   for (const [key, repo] of repositories) {
     const title = official.find((p) => p.repo === key)?.name || ''
-    if ((key + title + repo.description).toLowerCase().includes(q.toLowerCase())) matches.set(key, repo)
+    if (!q || (key + ' ' + title + ' ' + repo.description + ' ' + repo.topics.join(' ')).toLowerCase().includes(q)) {
+      matches.push(repo)
+    }
   }
-  return [...matches.values()]
+  return matches
 }
 function classifyVariant(name: string): 'shared' | 'slim' | 'full' {
   const tokens = name.replace(/\.rpkg$/i, '').toLowerCase().split(/[-_.]+/)
@@ -189,12 +161,11 @@ export async function release(
   runtimeVersions: Record<string, string> = {},
 ) {
   const { item } = identify(repo)
-  let rel = releases.get(repo)
+  if (!item) throw Error('在线体验仅展示官方 MIT 插件目录，第三方仓库请在路由器本地控制台查看')
+  let rel = releases.get(item.repo)
   if (!rel) {
-    rel = await github<MarketRelease>('repos/' + repo + '/releases/latest')
-    if (!rel?.assets?.some((a) => a.name.endsWith('.rpkg'))) rel = item ? fallback(item) : undefined
-    if (!rel) throw Error('未找到公开的 .rpkg 附件，请检查仓库或稍后重试')
-    releases.set(repo, rel)
+    rel = fallback(item)
+    releases.set(item.repo, rel)
   }
   const assets = rel.assets
     .filter((a) => /\.(rpkg|pub)$/i.test(a.name))

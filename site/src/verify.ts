@@ -117,6 +117,9 @@ for (const file of readdirSync('../src/zteplus/web/dist/assets')) {
     'Changed console resource: ' + file,
   )
 }
+const demoRuntime = read('dist/demo/demo-runtime.js')
+assert.ok(!demoRuntime.includes('api.github.com') && !demoRuntime.includes('search/repositories'),
+  'Online demo must never query live third-party GitHub community repositories')
 const search: SearchItem[] = JSON.parse(read('dist/assets/search.json'))
 for (const item of search) refs.push(['/', item.path])
 let anchors = 0,
