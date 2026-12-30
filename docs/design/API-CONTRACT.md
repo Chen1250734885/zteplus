@@ -149,6 +149,7 @@ type DNSConfig struct {
 * **`GET / PATCH /api/v1/adblock`**、`POST /api/v1/adblock/enable`、`POST /api/v1/adblock/disable`：查询与即时启停过滤总开关。
 * **`POST /api/v1/adblock/pause`**（`{ "minutes": 5 }`，`1..1440`）与 **`POST /api/v1/adblock/resume`**：临时暂停与恢复。
 * `GET /api/v1/adblock/logs` 读取内存日志。`limit` 默认 100，最多 500，可按 `action` 和单个 `device`（设备 MAC 地址）筛选。仅当查询前后两轮发现均有唯一且相同的 IP 与设备归属时，控制台才得到 `device_mac`。设备筛选还返回当时的 `policy`，包括过滤动作、原因和可用的列表版本。多源合并不推断命中某一槽。设备详情从最近 500 条中展示最新的 20 条。换租、发现中断或尚未确认时不按当前 IP 回填。`DELETE /api/v1/adblock/logs` 只接受无参数的全局清空，带筛选条件返回 400。
+* `GET /api/v1/adblock/top` 按累计次数返回拦截最多的域名（`domain`、`count`、`last`），`limit` 默认且最多 50。计数仅存于内存，自启动或上次清空日志起算，最多跟踪 256 个域名，超出后淘汰次数最少的域名。
 * **`GET /api/v1/adblock/manual`** 查询手动名单。向 `/api/v1/adblock/whitelist` 或 `/api/v1/adblock/blacklist` 发送 `POST` 时，支持原有的 `{"domain":"one.example"}` 和批量 `{"domains":["one.example","two.example"]}`。两字段可合用，请求体最多 64 KiB。域名统一规范化、去重后整批提交，任一无效域名会取消本次修改。加入一侧时会移除另一侧的同名规则。`DELETE` 仍使用路径后缀 `/{domain}` 删除单条规则。
 * MCP 的 `adblock_control` 使用相同的名单校验和提交逻辑。`config_push` 的预览会列出跨名单移动造成的增删，同一个规范化域名同时出现在请求中的两份名单时，预览返回 `valid: false`，执行请求也会被拒绝。
 * **`GET / POST /api/v1/feeds/adblock`**（需 CSRF，并发返回 `409 feed_busy`）：支持 `action`：`preview` / `apply` / `install` / `install_batch` / `refresh` / `refresh_all` / `settings`（全局自动刷新计划 `auto_refresh`/`hours`）/ `undo` / `lookup` / `enable` / `disable` / `remove`。
