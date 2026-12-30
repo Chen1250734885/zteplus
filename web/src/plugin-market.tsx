@@ -1229,7 +1229,7 @@ export function Marketplace({
               aria-pressed={sourceFilter === 'community'}
               onClick={() => setSourceFilter('community')}
             >
-              社区插件{!isOnlineDemo && <> <span class="market-chip-count">{communityCount}</span></>}
+              社区插件 <span class="market-chip-count">{isOnlineDemo ? '安装后可见' : communityCount}</span>
             </button>
           </div>
           {availableCategories.length > 0 && (
