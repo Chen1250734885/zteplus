@@ -46,28 +46,29 @@ type portCache struct {
 // In between hardware reads, pending is an estimate for display only.
 // The next pair of actual counters replaces it, never adding it twice.
 type wanCache struct {
+	port    portIdentity // empty for netdev
 	live    portSample
 	checked time.Time
 	pending netCounters
 }
 
 func (w *wanCache) continuous(prev *wanCache) bool {
-	return w.live.epoch != 0 && w.live.epoch == prev.live.epoch
+	return w.port == prev.port && w.live.epoch != 0 && w.live.epoch == prev.live.epoch
 }
 
-func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, wanCache, time.Time, bool) {
+func (m *Monitor) sampleSwitchLocked(iface string, port portIdentity, now time.Time) (netCounters, wanCache, time.Time, bool) {
 	s := m.Switch
-	p, _ := s.cached(s.wan, now)
-	w := wanCache{live: p}
+	p, _ := s.cached(port.name, now)
+	w := wanCache{port: port, live: p}
 	prev := &m.cache
-	continuous := m.lastHardware && m.wanIface == iface && w.continuous(prev)
+	continuous := m.wanIface == iface && w.continuous(prev)
 	if continuous && now.Truncate(switchCheck).Equal(prev.checked.Truncate(switchCheck)) {
 		w.checked = prev.checked
 		w.pending = p.estimate()
 		return m.lastNet[iface], w, now, true
 	}
 	m.mu.Unlock()
-	actual, ok := s.readSample(s.wan, now, p.epoch != 0)
+	actual, ok := s.readSample(port.name, now, p.epoch != 0)
 	m.mu.Lock()
 	if !ok {
 		if !continuous {
@@ -83,7 +84,8 @@ func (m *Monitor) sampleSwitchLocked(iface string, now time.Time) (netCounters, 
 	w.checked = m.now()
 	if c := s.cache; c != nil {
 		c.mu.Lock()
-		wan := &c.ports[s.wanPort]
+		n, _ := ethIndex(port.name)
+		wan := &c.ports[n]
 		if ok {
 			// An idle port can legitimately repeat zero forever. Only
 			// distrust it when a whole unchanged interval contradicts

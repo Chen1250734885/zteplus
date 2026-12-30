@@ -280,13 +280,10 @@ func NewZTEStockMeshDataProvider() MeshDataProvider {
 	}
 }
 
-// isEthLANIface reports whether name is a main-router LAN ethernet
-// interface (eth1-eth8). eth0 is WAN on stock ZTE firmware and must not
-// be labelled as a LAN port. (LinkMeter.isLANPort is switch-aware and
-// needs a meter instance; link parsing here is stateless.)
+// Standalone XML parsing has no live bridge snapshot. DeviceRegistry applies
+// the actual physical roles when merging the stock records with discovery.
 func isEthLANIface(name string) bool {
-	n, ok := ethIndex(strings.TrimSpace(name))
-	return ok && n >= 1
+	return defaultPortRoles.isLANPort(strings.TrimSpace(name))
 }
 
 func normalizeMeshMAC(raw string) string {
@@ -620,6 +617,9 @@ func inferBandFromSSIDAlias(alias string) string {
 
 func normalizePortLabel(alias, iface, port string, allowMainPortFallback bool) string {
 	up := strings.ToUpper(strings.TrimSpace(alias))
+	if up == "SFP+" {
+		return up
+	}
 	if strings.HasPrefix(up, "LAN") && len(up) > 3 {
 		if n, err := strconv.Atoi(up[3:]); err == nil && n >= 1 && n <= 16 {
 			return "LAN" + strconv.Itoa(n)
@@ -834,8 +834,8 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 		// an explicit LAN* IFAliasName with no DirectBand/DirectRssi of
 		// its own — that explicit wired evidence wins over the inherited
 		// backhaul attributes.
-		subRouterWired := parentIsSubRouter &&
-			normalizePortLabel(ifAlias, "", "", false) != "" &&
+		explicitPort := normalizePortLabel(ifAlias, "", "", false)
+		subRouterWired := parentIsSubRouter && explicitPort != "" &&
 			parseDirectBand(row["DirectBand"]) == "" &&
 			parseLaninfoRSSI(row["DirectRssi"], "", "") == 0
 
@@ -844,10 +844,11 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 		if subRouterWired {
 			connType = "wired"
 			wifiBand = ""
-			portLabel = normalizePortLabel(ifAlias, iface, row["Port"], false)
+			portLabel = explicitPort
 		} else if isWiFi {
 			connType = "wifi"
-		} else if itype == "1" || isEthLANIface(iface) || strings.HasPrefix(strings.ToUpper(ifAlias), "LAN") || strings.TrimSpace(row["Port"]) != "" && strings.TrimSpace(row["Port"]) != "0" {
+		} else if itype == "1" || isEthLANIface(iface) || explicitPort != "" || strings.HasPrefix(strings.ToUpper(ifAlias), "LAN") ||
+			strings.TrimSpace(row["Port"]) != "" && strings.TrimSpace(row["Port"]) != "0" {
 			connType = "wired"
 			// For sub-router wired clients, row["Interface"] and row["Port"] reflect the
 			// main router's backhaul port rather than the sub-router's LAN port; only

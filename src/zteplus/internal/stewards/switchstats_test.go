@@ -335,9 +335,8 @@ func TestSwitchScope(t *testing.T) {
 			t.Fatalf("unverified or invalid board %s forked switchtst: %v", hw.BoardType, probeCmd.calls)
 		}
 	}
-	// Verified boards (SR7410 & SR7420) must be allowlisted, yet without a
-	// native direct reader or /proc/laninfo/portspeed cache they must return nil
-	// rather than forking /bin/switchtst in 2s/5s hot loops.
+	// Without a fast source or a verified live bridge mapping, these boards
+	// must return nil rather than forking /bin/switchtst in 2s/5s hot loops.
 	for _, board := range []string{"SR7410", "SR7420"} {
 		if !verifiedSwitchBoards[board] {
 			t.Fatalf("expected %s in verifiedSwitchBoards", board)

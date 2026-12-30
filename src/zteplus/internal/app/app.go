@@ -716,6 +716,22 @@ func resolveStartupWANPort(fs hwprofile.FSReader, dp config.DataplaneConfig, por
 	return origWAN, "", ""
 }
 
+// Automatic SR7420 accounting must be able to recover after starting with an
+// incomplete bridge. Keep the firmware declaration for capability probing only.
+func configureWANPorts(fs hwprofile.FSReader, dp config.DataplaneConfig, hw *hwprofile.Profile) (wan, source, ignored string) {
+	if hw.EnableLiveWAN(fs, dp.BrIface, dp.WanPort) {
+		if wan := hwprofile.WANPortName(hw.Ports); wan != "" {
+			return wan, "bridge", ""
+		}
+		return "", "unverified", ""
+	}
+	wan, source, ignored = resolveStartupWANPort(fs, dp, hw.Ports)
+	if source == "unverified" {
+		hw.ExplicitWANPort = false
+	}
+	return
+}
+
 // Start brings the daemon up in the mandated order.
 func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	defer func() { a.recordOutcome("system.start", outcomeErr) }()
@@ -740,7 +756,7 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		a.hwMu.Unlock()
 
 		origWAN := hwprofile.WANPortName(hw.Ports)
-		activeWAN, source, ignored := resolveStartupWANPort(nil, cfg.Dataplane, hw.Ports)
+		activeWAN, source, ignored := configureWANPorts(nil, cfg.Dataplane, &hw)
 		switch source {
 		case "config":
 			a.log.Printf("dataplane: WAN port accounting pinned to %s", activeWAN)
@@ -750,16 +766,14 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 					activeWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"), firstNonEmpty(origWAN, "unset"))
 			}
 		case "unverified":
-			hw.ExplicitWANPort = false
-			a.log.Printf("dataplane: declared WAN port %s is bridged in %s without a unique uplink; falling back to logical WAN counters",
+			a.log.Printf("dataplane: cannot verify a unique physical WAN (declared %s, bridge %s); falling back to logical WAN counters",
 				origWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"))
 		case "ignored":
 			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
 		}
-		if activeWAN != origWAN || source == "unverified" {
+		if hw.UsesBridgePorts() || activeWAN != origWAN || source == "unverified" {
 			a.hwMu.Lock()
-			a.hw.Ports = slices.Clone(hw.Ports)
-			a.hw.ExplicitWANPort = hw.ExplicitWANPort
+			a.hw = hw
 			a.hwMu.Unlock()
 		}
 		if activeWAN != "" {
@@ -769,6 +783,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 
 		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
 		a.links.Switch = a.mon.Switch
+		if hw.UsesBridgePorts() {
+			a.devs.SetSwitchStats(a.mon.Switch)
+		}
 		if a.mon.Switch != nil {
 			go a.mon.Switch.WatchPortSpeeds(daemonCtx)
 		}
@@ -1546,7 +1563,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool, discovered
 	}
 	if a.links.Switch != nil && a.mesh != nil {
 		fetchMesh()
-		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
+		a.devs.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	a.devs.PrepareTrafficSample(devs)
 	a.links.Sample(devs, commandRunner{})
@@ -1561,7 +1578,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool, discovered
 		if d.Online && !d.Internal && (discovery || d.RateSource == "") {
 			if a.mesh != nil {
 				fetchMesh()
-				stewards.ApplyDeviceLinkMeta(devs, meshLinks)
+				a.devs.ApplyDeviceLinkMeta(devs, meshLinks)
 				appliedPost = true
 			}
 			devs = a.mon.EstimateDevices(devs)
@@ -1569,7 +1586,7 @@ func (a *App) applyDeviceTraffic(devs []model.Device, discovery bool, discovered
 		}
 	}
 	if a.mesh != nil && meshLinks != nil && !appliedPost {
-		stewards.ApplyDeviceLinkMeta(devs, meshLinks)
+		a.devs.ApplyDeviceLinkMeta(devs, meshLinks)
 	}
 	a.devs.SetTrafficWithLinks(devs, meshLinks)
 	if discovery {
@@ -2554,9 +2571,9 @@ func (a *App) Devices() []model.Device {
 	}
 	devices := a.devs.List()
 	if a.mesh != nil {
-		stewards.ApplyDeviceLinkMeta(devices, a.mesh.ClientLinks())
+		a.devs.ApplyDeviceLinkMeta(devices, a.mesh.ClientLinks())
 	} else {
-		stewards.ApplyDeviceLinkMeta(devices, nil)
+		a.devs.ApplyDeviceLinkMeta(devices, nil)
 	}
 	v4, v6 := a.accessStatus()
 	a.pauseMu.RLock()
@@ -2723,7 +2740,7 @@ func (a *App) SyncStockAliases(ctx context.Context) (server.StockAliasSyncResult
 	if a.mesh != nil {
 		links = a.mesh.ForceClientLinks()
 	}
-	stewards.ApplyDeviceLinkMeta(devs, links)
+	a.devs.ApplyDeviceLinkMeta(devs, links)
 
 	a.modeMu.Lock()
 	changes := make(map[string]config.DeviceOverride)

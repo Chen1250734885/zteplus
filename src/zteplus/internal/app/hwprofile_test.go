@@ -367,6 +367,51 @@ func (e fakeBridgeEntry) IsDir() bool                { return false }
 func (e fakeBridgeEntry) Type() os.FileMode          { return 0 }
 func (e fakeBridgeEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
 
+type liveBridgeFS struct{ fakeBridgeFS }
+
+func (f liveBridgeFS) Stat(path string) (os.FileInfo, error) {
+	if path == "/sys/class/net/eth0" || path == "/sys/class/net/eth4" {
+		return nil, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestSR7420LiveWANPrecedence(t *testing.T) {
+	const bridge = "/sys/class/net/br0/brif"
+	for _, tc := range []struct {
+		name, bridge, override, want, source, after string
+		live                                        bool
+	}{
+		{"automatic", "br0", "", "eth4", "bridge", "eth0", true},
+		{"pinned", "br0", "eth2", "eth2", "config", "eth2", false},
+		{"pinned to detected WAN", "br0", "eth4", "eth4", "config", "eth4", false},
+		{"custom bridge", "br-lan", "", "eth3", "bridge", "eth3", false},
+		{"startup in AP mode", "br0", "", "", "unverified", "eth0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := liveBridgeFS{fakeBridgeFS{dirs: map[string][]string{
+				bridge:                       {"eth0", "eth1", "eth2", "eth3"},
+				"/sys/class/net/br-lan/brif": {"eth0", "eth1", "eth2", "eth4"},
+			}}}
+			if tc.source == "unverified" {
+				fs.dirs[bridge] = append(fs.dirs[bridge], "eth4")
+			}
+			hw := hwprofile.Profile{BoardType: "SR7420", ExplicitWANPort: true, Ports: []hwprofile.EthPort{
+				{Name: "eth0", Role: "wan"}, {Name: "eth1", Role: "lan"}, {Name: "eth2", Role: "lan"}, {Name: "eth3", Role: "lan"}, {Name: "eth4", Role: "lan"},
+			}}
+			wan, source, _ := configureWANPorts(fs, config.DataplaneConfig{BrIface: tc.bridge, WanPort: tc.override}, &hw)
+			if wan != tc.want || source != tc.source || hw.UsesBridgePorts() != tc.live || hwprofile.WANPortName(hw.Ports) != tc.want {
+				t.Fatalf("startup: wan=%s source=%s live=%v ports=%+v", wan, source, hw.UsesBridgePorts(), hw.Ports)
+			}
+			fs.dirs[bridge] = []string{"eth1", "eth2", "eth3", "eth4"}
+			hwprofile.RefreshDynamic(context.Background(), &hw, fs, nil)
+			if got := hwprofile.WANPortName(hw.Ports); got != tc.after {
+				t.Fatalf("refresh: WAN %q, want %q", got, tc.after)
+			}
+		})
+	}
+}
+
 func TestResolveStartupWANPortPrecedenceAndDiagnostics(t *testing.T) {
 	makePorts := func() []hwprofile.EthPort {
 		return []hwprofile.EthPort{
