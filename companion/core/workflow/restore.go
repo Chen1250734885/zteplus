@@ -788,7 +788,7 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 	Emit(emit, StepVerify, TotalSteps, "防火墙链已清理", fmt.Sprintf("%d 条链", len(captureChains)), LevelInfo, 45)
 
 	// 3) tmpfs / cgroup / package directories.
-	_ = run("卸载 tmpfs", "umount /var/run/zteplus 2>/dev/null || true")
+	_ = run("卸载 tmpfs", "umount /var/run/zteplus 2>/dev/null || true; rmdir /var/run/zteplus 2>/dev/null || true")
 	_ = run("清理 cgroup", `for d in /sys/fs/cgroup/memory/zteplus-*; do [ -d "$d" ] && rmdir "$d" 2>/dev/null || true; done`)
 	if rmErr := run("删除插件目录", "rm -rf "+PkgDir+" "+AppDir); rmErr != nil {
 		res.Partial = true
