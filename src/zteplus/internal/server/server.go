@@ -190,6 +190,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/adblock/pause", s.authMutate(s.handleAdblockPause))
 	mux.HandleFunc("POST /api/v1/adblock/resume", s.authMutate(s.handleAdblockResume))
 	mux.HandleFunc("GET /api/v1/adblock/logs", s.authRead(s.handleAdblockLogs))
+	mux.HandleFunc("GET /api/v1/adblock/top", s.authRead(s.handleAdblockTop))
 	mux.HandleFunc("DELETE /api/v1/adblock/logs", s.authMutate(s.handleAdblockLogsClear))
 	mux.HandleFunc("POST /api/v1/adblock/whitelist", s.authMutate(s.handleWhitelistAdd))
 	mux.HandleFunc("DELETE /api/v1/adblock/whitelist/{domain}", s.authMutate(s.handleWhitelistDelete))
@@ -1165,6 +1166,16 @@ func (s *Server) handleAdblockLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Reverse(entries)
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// handleAdblockTop ranks blocked domains since startup or the last log clear.
+func (s *Server) handleAdblockTop(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var top []dnsguard.DomainCount
+	if da, ok := s.be.(dnsAnalyticsBackend); ok {
+		top = da.DNSAnalytics(intQuery(r, "limit", 50, 1, 50)).TopBlocked
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": top})
 }
 
 func (s *Server) handleAdblockLogsClear(w http.ResponseWriter, r *http.Request) {

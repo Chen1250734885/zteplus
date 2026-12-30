@@ -217,7 +217,7 @@ export const t = {
   domain: '域名',
   action: '结果',
   clear: '清空日志',
-  clearAsk: '清空内存中的所有 DNS 查询记录？',
+  clearAsk: '清空内存中的所有 DNS 查询记录和拦截排行？',
   cleared: '日志已清空',
   actions: {
     blocked: '拦截',
