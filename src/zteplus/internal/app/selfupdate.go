@@ -3013,7 +3013,11 @@ func runUpdateBinaryVersion(ctx context.Context, binPath string) (string, string
 	return parseUpdateBinaryVersion(out.String())
 }
 
-func (a *App) PreviewUpdate(ctx context.Context, req server.UpdatePreviewRequest) (outcomeValue server.UpdatePreview, outcomeErr error) {
+func (a *App) PreviewUpdate(ctx context.Context, req server.UpdatePreviewRequest) (server.UpdatePreview, error) {
+	return a.previewUpdate(ctx, req, false)
+}
+
+func (a *App) previewUpdate(ctx context.Context, req server.UpdatePreviewRequest, rejectIfPending bool) (outcomeValue server.UpdatePreview, outcomeErr error) {
 	defer func() { a.recordOutcome("ota.preview", outcomeErr) }()
 	cfg := a.store.Get()
 	a.updateOpMu.Lock()
@@ -3025,6 +3029,14 @@ func (a *App) PreviewUpdate(ctx context.Context, req server.UpdatePreviewRequest
 	defer release()
 	now := time.Now()
 	a.cleanupPendingUpdate(now)
+	if rejectIfPending {
+		a.updateMu.Lock()
+		hasPending := a.updatePending != nil
+		a.updateMu.Unlock()
+		if hasPending {
+			return server.UpdatePreview{}, errors.New("当前存在手动更新预览，跳过自动升级")
+		}
+	}
 	tmpDir := filepath.Join(cfg.RuntimeDir, "tmp")
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
 		return server.UpdatePreview{}, err
@@ -3357,6 +3369,10 @@ func (a *App) PreviewUpdate(ctx context.Context, req server.UpdatePreviewRequest
 		cleanupAfter = ttl + 20*time.Millisecond
 	}
 	a.updateMu.Lock()
+	if rejectIfPending && a.updatePending != nil {
+		a.updateMu.Unlock()
+		return server.UpdatePreview{}, errors.New("当前存在手动更新预览，跳过自动升级")
+	}
 	oldPending := a.updatePending
 	if oldPending != nil && oldPending.timer != nil {
 		oldPending.timer.Stop()
@@ -3396,7 +3412,11 @@ func (a *App) PreviewUpdate(ctx context.Context, req server.UpdatePreviewRequest
 	return preview, nil
 }
 
-func (a *App) ApplyUpdate(ctx context.Context, confirm string) (outcomeValue server.UpdateResult, outcomeErr error) {
+func (a *App) ApplyUpdate(ctx context.Context, confirm string) (server.UpdateResult, error) {
+	return a.applyUpdate(ctx, confirm, false)
+}
+
+func (a *App) applyUpdate(ctx context.Context, confirm string, unattended bool) (outcomeValue server.UpdateResult, outcomeErr error) {
 	finishEvent := a.beginOperation("ota.apply", "update")
 	defer func() { finishEvent(outcomeErr) }()
 	unlockMaintenance, lockErr := a.beginPackageMaintenance()
@@ -3444,6 +3464,9 @@ func (a *App) ApplyUpdate(ctx context.Context, confirm string) (outcomeValue ser
 		return server.UpdateResult{}, errors.New("预览已失效，请重新校验升级包")
 	}
 	cfg := a.store.Get()
+	if unattended && !cfg.Update.AutoUpdateOrDefault() {
+		return server.UpdateResult{}, errors.New("自动升级已关闭，已取消安装")
+	}
 	if a.isDirectELFMode() {
 		return a.applyUpdateDirectELFLocked(ctx, cfg, p, now)
 	}
@@ -3485,6 +3508,9 @@ func (a *App) ApplyUpdate(ctx context.Context, confirm string) (outcomeValue ser
 		plan = planCompressedUpdateSpace(free, floor, p.size, oldSize, 0, oldExists)
 	}
 	if plan.mode == "in_place" {
+		if unattended {
+			return server.UpdateResult{}, errors.New("闪存余量不足以保留回退备份，跳过自动升级（可在面板手动升级）")
+		}
 		return a.applyUpdateInPlaceLocked(cfg, p, now, pkgPath, shaPath, oldPkgBytes, oldSHABytes, oldSHAErr, oldState, floor)
 	}
 	if plan.mode == "insufficient" {
@@ -4594,6 +4620,12 @@ func (a *App) maybeRunAutoUpdate(ctx context.Context) {
 	if !cfg.Update.AutoUpdateOrDefault() {
 		return
 	}
+	if a.updatePublicKeyPath(cfg) != "" {
+		if a.log != nil {
+			a.log.Printf("update: auto-update skipped (custom public_key_path configured; only built-in official release key is eligible)")
+		}
+		return
+	}
 	if a.telemetryClockSuspect() {
 		return
 	}
@@ -4641,7 +4673,7 @@ func (a *App) maybeRunAutoUpdate(ctx context.Context) {
 	}
 
 	dlCtx, dlCancel := context.WithTimeout(ctx, 4*time.Minute)
-	preview, err := a.PreviewUpdate(dlCtx, server.UpdatePreviewRequest{Action: "fetch"})
+	preview, err := a.previewUpdate(dlCtx, server.UpdatePreviewRequest{Action: "fetch"}, true)
 	dlCancel()
 	if err != nil {
 		if a.log != nil && ctx.Err() == nil {
@@ -4660,6 +4692,13 @@ func (a *App) maybeRunAutoUpdate(ctx context.Context) {
 		a.discardPendingUpdateToken(preview.Confirm)
 		return
 	}
+	if preview.CurrentPackageSHA != "" && strings.EqualFold(preview.PackageSHA256, preview.CurrentPackageSHA) {
+		a.discardPendingUpdateToken(preview.Confirm)
+		if a.log != nil {
+			a.log.Printf("update: auto-update skipped %s (package SHA-256 matches installed package)", preview.Version)
+		}
+		return
+	}
 	if hasState && updateVersionMatchesRollback(state, preview.PackageSHA256, preview.Version) {
 		a.discardPendingUpdateToken(preview.Confirm)
 		if a.log != nil {
@@ -4673,7 +4712,7 @@ func (a *App) maybeRunAutoUpdate(ctx context.Context) {
 	}
 
 	applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
-	res, err := a.ApplyUpdate(applyCtx, preview.Confirm)
+	res, err := a.applyUpdate(applyCtx, preview.Confirm, true)
 	applyCancel()
 	if err != nil {
 		a.discardPendingUpdateToken(preview.Confirm)

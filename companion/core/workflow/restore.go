@@ -427,22 +427,26 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 				return profile, false, liveFW, err
 			}
 		}
-		if !isAutoProfileID(req.ProfileID) && liveBT != "" {
-			if matched, ok := ztecfg.ProfileByBoardOrModel("", liveBT); ok {
-				if !profile.AcceptsBoardType(liveBT) {
-					return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止还原（未改动路由器）", profile.ID, liveBT, matched.ID)
-				}
-				if isSharedBoardType(liveBT) {
+		if !isAutoProfileID(req.ProfileID) {
+			if liveBT != "" {
+				if matched, ok := ztecfg.ProfileByBoardOrModel("", liveBT); ok {
+					if !profile.AcceptsBoardType(liveBT) {
+						return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 属于机型档案 %s，已中止还原（未改动路由器）", profile.ID, liveBT, matched.ID)
+					}
+					if isSharedBoardType(liveBT) {
+						probed, ok2 := probeTransportProfile(ctx, liveTr, liveBT)
+						if !ok2 || !strings.EqualFold(probed.ID, profile.ID) {
+							return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器实测型号为 %s（共享底板 %s），已中止还原（未改动路由器）", profile.ID, probed.ID, liveBT)
+						}
+					}
+				} else {
 					probed, ok2 := probeTransportProfile(ctx, liveTr, liveBT)
 					if !ok2 || !strings.EqualFold(probed.ID, profile.ID) {
-						return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器实测型号为 %s（共享底板 %s），已中止还原（未改动路由器）", profile.ID, probed.ID, liveBT)
+						return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 无法确认匹配该档案，已中止还原（未改动路由器）", profile.ID, liveBT)
 					}
 				}
-			} else {
-				probed, ok2 := probeTransportProfile(ctx, liveTr, liveBT)
-				if !ok2 || !strings.EqualFold(probed.ID, profile.ID) {
-					return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器 boardtype=%s 无法确认匹配该档案，已中止还原（未改动路由器）", profile.ID, liveBT)
-				}
+			} else if probed, ok2 := probeTransportProfile(ctx, liveTr, ""); ok2 && !strings.EqualFold(probed.ID, profile.ID) {
+				return profile, false, liveFW, fmt.Errorf("workflow: 已固定机型档案 %s，但路由器实测型号为 %s，已中止还原（未改动路由器）", profile.ID, probed.ID)
 			}
 		}
 		if isAutoProfileID(req.ProfileID) {

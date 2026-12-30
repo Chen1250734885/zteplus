@@ -321,14 +321,17 @@ func TestSR6105PinnedRestoreAndRescueBlockMismatchedE2631AndUnknownBoard(t *test
 		}
 	}
 
-	// 2. Pinned sr6105 RescuePlugins on E2631 or unrecognized E1630A must fail closed.
+	// 2. Pinned shared-board RescuePlugins must fail closed in BOTH directions
+	//    (sr6105 on E2631, e2631 on SR6105, and unrecognized E1630A).
 	for _, tc := range []struct {
 		name      string
+		profileID string
 		boardtype string
 		devInfo   string
 	}{
-		{"real_e2631_on_shared_e1630", "type : E1630\n", `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXHN E2631"/></Row></Tbl>`},
-		{"unknown_board_e1630a", "type : E1630A\n", ""},
+		{"pinned_sr6105_on_e2631", "sr6105", "type : E1630\n", `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXHN E2631"/></Row></Tbl>`},
+		{"pinned_e2631_on_sr6105", "e2631", "type : E1630\n", `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXSLC SR6105"/></Row></Tbl>`},
+		{"unknown_board_e1630a", "sr6105", "type : E1630A\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mutated := false
@@ -345,7 +348,7 @@ func TestSR6105PinnedRestoreAndRescueBlockMismatchedE2631AndUnknownBoard(t *test
 			}}
 			_, err := RescuePlugins(context.Background(), Request{
 				Host:      "router.test",
-				ProfileID: "sr6105",
+				ProfileID: tc.profileID,
 			}, Deps{
 				OpenSSH: func(context.Context, Request) (Transport, error) { return tr, nil },
 			}, PluginDisableAll, nil)
@@ -357,6 +360,36 @@ func TestSR6105PinnedRestoreAndRescueBlockMismatchedE2631AndUnknownBoard(t *test
 			}
 		})
 	}
+
+	// 3. Pinned sr6105 RestoreStock must still verify DevInfo when boardtype read fails.
+	t.Run("restore_rejects_devinfo_mismatch_when_boardtype_fails", func(t *testing.T) {
+		mutated := false
+		tr := scriptedRescue{run: func(cmd string) (string, int) {
+			switch {
+			case strings.Contains(cmd, "boardtype"):
+				return "", 1
+			case strings.Contains(cmd, "sendcmd 1 DB p DevInfo"):
+				return `<Tbl name="DevInfo"><Row No="0"><DM name="ModelName" val="ZXHN E2631"/></Row></Tbl>`, 0
+			default:
+				mutated = true
+				return "", 0
+			}
+		}}
+		_, err := RestoreStock(context.Background(), Request{
+			Host:      "192.168.5.1",
+			ProfileID: "sr6105",
+			WorkDir:   t.TempDir(),
+		}, Deps{
+			OpenSSH: func(context.Context, Request) (Transport, error) { return tr, nil },
+			Probe:   func(context.Context, string, int, time.Duration) bool { return false },
+		}, RestoreOptions{Tier: RestoreStandard}, nil)
+		if err == nil || !strings.Contains(err.Error(), "e2631") {
+			t.Fatalf("RestoreStock(boardtype fail on E2631) err=%v, want e2631 mismatch rejection", err)
+		}
+		if mutated {
+			t.Fatal("RestoreStock mutated device despite DevInfo mismatch")
+		}
+	})
 }
 
 func TestLiteSSHFastPathUpgradesLegacyStartScriptMissingWatchLAN(t *testing.T) {

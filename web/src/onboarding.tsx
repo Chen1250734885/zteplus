@@ -148,6 +148,25 @@ export function OnboardingBanner() {
   )
 }
 
+const ONBOARDING_SEEN_KEY = 'zteplus_onboarding_seen'
+const AUTO_UPDATE_TIP_DISMISSED_KEY = 'zteplus_auto_update_tip_dismissed'
+
+function hasLocalFlag(key: string): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function setLocalFlag(key: string) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, '1')
+  } catch {
+    /* ignore private-mode storage errors */
+  }
+}
+
 export default function OnboardingWizard({ close }: { close: () => void }) {
   const { status, reload, notify } = useConsole()
   const action = useAction()
@@ -155,7 +174,12 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
 
   const adFeed = useRemote<FeedStatus>('/feeds/adblock')
   const updateInfo = useRemote<{ online_enabled?: boolean; auto_update?: boolean; auto_update_time?: string }>('/system/update')
-  const [autoUpdate, setAutoUpdate] = useState(() => !status.onboarding?.completed)
+  const isReturningUser =
+    !!status.onboarding?.completed ||
+    !!status.onboarding?.has_adblock ||
+    hasLocalFlag(ONBOARDING_SEEN_KEY) ||
+    hasLocalFlag(AUTO_UPDATE_TIP_DISMISSED_KEY)
+  const [autoUpdate, setAutoUpdate] = useState(() => !isReturningUser)
   const autoUpdateTouched = useRef(false)
   const [presetId, setPresetId] = useState('')
   const presets = adFeed.data?.presets || []
@@ -177,12 +201,12 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
       setAutoUpdate(false)
       return
     }
-    if (status.onboarding?.completed) {
+    if (isReturningUser) {
       setAutoUpdate(!!updateInfo.data.auto_update)
     } else {
       setAutoUpdate(true)
     }
-  }, [updateInfo.data, status.onboarding?.completed])
+  }, [updateInfo.data, isReturningUser])
 
   useEffect(() => {
     if (step === 0 && presets.length && (!presetId || !presets.some((p) => p.id === presetId))) {
@@ -199,6 +223,7 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
   }
 
   async function dismiss() {
+    setLocalFlag(ONBOARDING_SEEN_KEY)
     try {
       await api('/system/onboarding', 'POST', { action: 'dismiss' })
     } catch {
@@ -220,8 +245,9 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
   }
 
   async function finish(dest = '/', saveAutoUpdate = true) {
-    if (saveAutoUpdate && updateInfo.data?.online_enabled !== false) {
-      if (autoUpdate !== !!updateInfo.data?.auto_update) {
+    setLocalFlag(ONBOARDING_SEEN_KEY)
+    if (saveAutoUpdate && updateInfo.data && updateInfo.data.online_enabled !== false) {
+      if (autoUpdate !== !!updateInfo.data.auto_update) {
         try {
           await api('/system/update', 'PATCH', { auto_update: autoUpdate })
         } catch {
@@ -229,11 +255,7 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
         }
       }
       if (!autoUpdate && autoUpdateTouched.current) {
-        try {
-          if (typeof localStorage !== 'undefined') localStorage.setItem('zteplus_auto_update_tip_dismissed', '1')
-        } catch {
-          /* ignore private-mode storage errors */
-        }
+        setLocalFlag(AUTO_UPDATE_TIP_DISMISSED_KEY)
       }
     }
     await api('/system/onboarding', 'POST', { action: 'complete' })
@@ -357,7 +379,7 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
               ['运行方式', '原厂直连（仅域名过滤）'],
             ]}
           />
-          {updateInfo.data?.online_enabled !== false && (
+          {updateInfo.data && updateInfo.data.online_enabled !== false && (
             <div class="inset stack tight">
               <Toggle
                 label={`定时自动升级官方签名新版（每日 ${updateInfo.data?.auto_update_time || '04:00'}，推荐）`}

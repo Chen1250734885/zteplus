@@ -5149,4 +5149,109 @@ func TestScheduledAutoUpdateGuardsAndSuccess(t *testing.T) {
 	if restartsOK.Load() != 1 {
 		t.Fatalf("expected single run per window, got %d restarts", restartsOK.Load())
 	}
+
+	// 7. Custom plugins.public_key_path must not be trusted for unattended auto-update.
+	_, altPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	altKeyPath := filepath.Join(t.TempDir(), "plugin.pub")
+	if err := os.WriteFile(altKeyPath, []byte(base64.StdEncoding.EncodeToString(altPriv.Public().(ed25519.PublicKey))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aAltKey, restartsAltKey := newTestApp(t)
+	if err := aAltKey.Store().Update(func(c *config.Config) error {
+		c.Plugins.PublicKeyPath = altKeyPath
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aAltKey.UpdateSettings(t.Context(), server.UpdateSettingsPatch{AutoUpdate: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	aAltKey.maybeRunAutoUpdate(t.Context())
+	if restartsAltKey.Load() != 0 {
+		t.Fatal("custom plugins.public_key_path must not allow unattended auto-update")
+	}
+
+	// 8. Same package SHA-256 as installed package must be skipped (anti-loop).
+	aSame, restartsSame := newTestApp(t)
+	if err := os.WriteFile(aSame.updatePackagePath(), pkg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aSame.updateSHAFile(), []byte(pkgSUM+"  zteplus.xz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aSame.UpdateSettings(t.Context(), server.UpdateSettingsPatch{AutoUpdate: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	aSame.maybeRunAutoUpdate(t.Context())
+	if restartsSame.Load() != 0 {
+		t.Fatal("identical installed package SHA-256 must not trigger auto-update restart")
+	}
+
+	// 9. Low-flash in-place mode (no rollback backup possible) must be skipped by auto-update.
+	tightFree := &atomic.Int64{}
+	tightFree.Store(3500 << 10) // 3.5 MiB free: below dual-backup need when package is large, enters in_place
+	bigPkg, _ := testBinaryPackage(strings.Repeat("Z", 1200<<10))
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			man := makeSignedTestManifest(priv, "9.99.1", "http://"+r.Host+"/zteplus.xz", bigPkg)
+			_ = json.NewEncoder(w).Encode(man)
+		case "/zteplus.xz":
+			_, _ = w.Write(bigPkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bigSrv.Close()
+	aTight := newFeatureApp(t, tightFree, func(o *Options) {
+		o.UpdateHTTPClient = bigSrv.Client()
+		o.UpdateURLValidator = func(string) error { return nil }
+		o.Now = func() time.Time { return fakeNow.Load().(time.Time) }
+	})
+	if err := aTight.Store().Update(func(c *config.Config) error {
+		c.Update.ManifestURL = bigSrv.URL + "/manifest.json"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(aTight.binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aTight.updatePackagePath(), bigPkg[:len(bigPkg)-10], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aTight.updateSHAFile(), []byte(util.SHA256Hex(bigPkg[:len(bigPkg)-10])+"  zteplus.xz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var tightRestarts atomic.Int32
+	aTight.SetUpdateRestartHook(func() { tightRestarts.Add(1) })
+	if _, err := aTight.UpdateSettings(t.Context(), server.UpdateSettingsPatch{AutoUpdate: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	aTight.maybeRunAutoUpdate(t.Context())
+	if tightRestarts.Load() != 0 {
+		t.Fatal("low-flash in-place mode without rollback backup must be skipped by auto-update")
+	}
+
+	// 10. Manual preview must not be clobbered, and disabling auto_update before lock acquisition aborts apply.
+	aRace, _ := newTestApp(t)
+	if _, err := aRace.UpdateSettings(t.Context(), server.UpdateSettingsPatch{AutoUpdate: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	manualPrev, err := aRace.PreviewUpdate(t.Context(), server.UpdatePreviewRequest{Data: pkg, Version: "9.99.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aRace.previewUpdate(t.Context(), server.UpdatePreviewRequest{Action: "fetch"}, true); err == nil {
+		t.Fatal("auto-update preview must not overwrite existing manual preview")
+	}
+	if _, err := aRace.UpdateSettings(t.Context(), server.UpdateSettingsPatch{AutoUpdate: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aRace.applyUpdate(t.Context(), manualPrev.Confirm, true); err == nil {
+		t.Fatal("unattended apply must abort once auto_update is disabled")
+	}
 }

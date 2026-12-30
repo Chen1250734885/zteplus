@@ -1145,6 +1145,11 @@ export default function System() {
                   busy={wizardAction.busy}
                   onClick={() =>
                     void wizardAction.run(async () => {
+                      try {
+                        if (typeof localStorage !== 'undefined') localStorage.setItem('zteplus_onboarding_seen', '1')
+                      } catch {
+                        /* ignore private-mode storage errors */
+                      }
                       await api('/system/onboarding', 'POST', { action: 'reopen' })
                       await reload()
                       openOnboarding()
