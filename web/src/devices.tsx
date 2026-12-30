@@ -238,6 +238,7 @@ function DeviceEditor({ device, close, reload, stockWebReady, showLimits, limits
   const [role, setRole] = useState<Role>(device.role)
   const [uu, setUU] = useState(device.uu_coexist)
   const [adblockBypass, setAdblockBypass] = useState(device.adblock_bypass)
+  const [ignoreHighUpload, setIgnoreHighUpload] = useState(!!device.ignore_high_upload)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [pausePickerOpen, setPausePickerOpen] = useState(false)
   const [pauseMinutes, setPauseMinutes] = useState<number>(15)
@@ -457,6 +458,9 @@ function DeviceEditor({ device, close, reload, stockWebReady, showLimits, limits
           }
           const changed = names(values).filter((k) => values[k] !== (device[k] ?? ''))
           const patch: Partial<Device> & { sync_stock?: boolean } = Object.fromEntries(changed.map((k) => [k, values[k]]))
+          if (ignoreHighUpload !== !!device.ignore_high_upload) {
+            patch.ignore_high_upload = ignoreHighUpload
+          }
           if (stockWebReady && syncStock && nextAlias && (changed.includes('alias') || nextAlias !== (device.stock_alias || ''))) {
             patch.alias = nextAlias
             patch.sync_stock = true
@@ -564,6 +568,11 @@ function DeviceEditor({ device, close, reload, stockWebReady, showLimits, limits
             onChange={(e) => setAdblockBypass(e.currentTarget.checked)}
           />
         )}
+        <Toggle
+          label="忽略高上传提示（适用于 NAS / 网盘同步等）"
+          checked={ignoreHighUpload}
+          onChange={(e) => setIgnoreHighUpload(e.currentTarget.checked)}
+        />
         {role === 'direct_clean' && (
           <label>
             <input

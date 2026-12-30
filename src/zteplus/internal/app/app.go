@@ -2678,7 +2678,8 @@ func (a *App) syncAccess(ctx context.Context, startup bool) {
 func deviceOverride(cur model.Device) config.DeviceOverride {
 	return config.DeviceOverride{
 		Alias: cur.Alias, Icon: cur.Icon, Role: cur.Role, AdblockBypass: cur.AdblockBypass,
-		Known: cur.Known, UUCoexist: cur.UUCoexist,
+		IgnoreHighUpload: cur.IgnoreHighUpload,
+		Known:            cur.Known, UUCoexist: cur.UUCoexist,
 		SmartHome: cur.SmartHome, Paused: cur.Paused,
 	}
 }
@@ -2842,15 +2843,16 @@ func (a *App) updateDeviceLocked(mac string, patch server.DevicePatch) (model.De
 					role = model.RoleSmart
 				}
 				cur = model.Device{
-					MAC:           norm,
-					Alias:         saved.Alias,
-					Icon:          saved.Icon,
-					Role:          role,
-					AdblockBypass: saved.AdblockBypass,
-					Known:         saved.Known,
-					UUCoexist:     saved.UUCoexist,
-					SmartHome:     saved.SmartHome,
-					Paused:        saved.Paused,
+					MAC:              norm,
+					Alias:            saved.Alias,
+					Icon:             saved.Icon,
+					Role:             role,
+					AdblockBypass:    saved.AdblockBypass,
+					IgnoreHighUpload: saved.IgnoreHighUpload,
+					Known:            saved.Known,
+					UUCoexist:        saved.UUCoexist,
+					SmartHome:        saved.SmartHome,
+					Paused:           saved.Paused,
 				}
 			}
 		}
@@ -2880,6 +2882,9 @@ func (a *App) updateDeviceLocked(mac string, patch server.DevicePatch) (model.De
 	}
 	if patch.AdblockBypass != nil {
 		ov.AdblockBypass = *patch.AdblockBypass
+	}
+	if patch.IgnoreHighUpload != nil {
+		ov.IgnoreHighUpload = *patch.IgnoreHighUpload
 	}
 	if patch.Known != nil {
 		ov.Known = *patch.Known

@@ -391,7 +391,7 @@ export default function OnboardingWizard({ close }: { close: () => void }) {
                 }}
               />
               <small class="muted">
-                仅原地切换 ZTEPlus 进程约 2–5 秒、不重启路由器、异常自动回退；随时可在「系统与维护」关闭或自定义周期（每天 / 每 3 天 / 每周日）与维护时段。
+                仅原地切换 ZTEPlus 进程约 2–5 秒、不重启路由器、异常自动回退；随时可在「系统与维护」切回仅提醒或自定义每天 / 每周维护时段。
               </small>
             </div>
           )}

@@ -179,6 +179,7 @@ const update = {
   auto_update: false,
   auto_update_time: '04:00',
   auto_update_interval_days: 1,
+  auto_update_weekday: 0,
   prefer_direct: false,
   manifest_url: 'https://github.com/MiohalationM/zteplus/releases/latest',
   reclaimable_bytes: 0,
@@ -653,6 +654,9 @@ export function system(req: RequestData) {
         }
         if (body.auto_update_interval_days === 1 || body.auto_update_interval_days === 3 || body.auto_update_interval_days === 7) {
           update.auto_update_interval_days = body.auto_update_interval_days
+        }
+        if (typeof body.auto_update_weekday === 'number' && Number.isInteger(body.auto_update_weekday) && body.auto_update_weekday >= 0 && body.auto_update_weekday <= 6) {
+          update.auto_update_weekday = body.auto_update_weekday
         }
         if (typeof body.prefer_direct === 'boolean') {
           update.prefer_direct = body.prefer_direct

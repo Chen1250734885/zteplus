@@ -64,7 +64,7 @@ func NewDeviceRegistry(arpPath, leasesPath string, overrides map[string]config.D
 		// Keep paused and labelled devices editable after a reboot, even while offline.
 		if v.Paused || v.SmartHome {
 			r.devices[mac] = &model.Device{MAC: mac, Alias: v.Alias, Icon: v.Icon, Known: v.Known, Role: v.Role,
-				AdblockBypass: v.AdblockBypass, UUCoexist: v.UUCoexist, SmartHome: v.SmartHome, Paused: v.Paused}
+				AdblockBypass: v.AdblockBypass, IgnoreHighUpload: v.IgnoreHighUpload, UUCoexist: v.UUCoexist, SmartHome: v.SmartHome, Paused: v.Paused}
 		}
 	}
 	return r
@@ -287,7 +287,7 @@ const deviceRetention = 7 * 24 * time.Hour
 // device.  Such entries are never pruned: the user expects them back.
 func customised(d model.Device) bool {
 	return d.Role != model.RoleSmart || d.Alias != "" || d.Icon != "" || d.AdblockBypass ||
-		d.Known || d.UUCoexist || d.SmartHome || d.PauseUntil != 0 || d.Paused
+		d.IgnoreHighUpload || d.Known || d.UUCoexist || d.SmartHome || d.PauseUntil != 0 || d.Paused
 }
 
 func (r *DeviceRegistry) mergeLocked(mac string, arp model.Device, meta dhcpInfo, online bool, now time.Time) {
@@ -332,6 +332,7 @@ func (r *DeviceRegistry) mergeLocked(mac string, arp model.Device, meta dhcpInfo
 	dev.Alias = ov.Alias
 	dev.Icon = ov.Icon
 	dev.AdblockBypass = ov.AdblockBypass
+	dev.IgnoreHighUpload = ov.IgnoreHighUpload
 	dev.Known = ov.Known
 	dev.UUCoexist = ov.UUCoexist
 	dev.SmartHome, dev.Paused = ov.SmartHome, ov.Paused
@@ -412,6 +413,7 @@ func (r *DeviceRegistry) Update(mac string, patch config.DeviceOverride) (config
 	dev.Icon = patch.Icon
 	dev.Role = patch.Role
 	dev.AdblockBypass = patch.AdblockBypass
+	dev.IgnoreHighUpload = patch.IgnoreHighUpload
 	dev.Known = patch.Known
 	dev.UUCoexist = patch.UUCoexist
 	dev.SmartHome, dev.Paused = patch.SmartHome, patch.Paused

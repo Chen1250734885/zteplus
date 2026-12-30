@@ -16,7 +16,7 @@ import {
   Router,
   TrendingUp,
 } from 'lucide-preact'
-import { exportFile, useRemote } from './api'
+import { api, exportFile, useRemote } from './api'
 import { chartScale } from './chart'
 import { DeviceList } from './devices'
 import {
@@ -40,7 +40,7 @@ import {
 } from './dualwan'
 import { computeMiniDeviceLimit, formatMeshBackhaul, formatMeshSummary } from './mesh'
 import { MeshNodeModal } from './mesh-modal'
-import type { DeviceTrafficReport, Rate, WANInterface } from './model'
+import type { DeviceTrafficItem, DeviceTrafficReport, Rate, WANInterface } from './model'
 import {
   formatCoverageNote,
   formatHistoryTick,
@@ -1001,6 +1001,7 @@ const deviceTrafficSortLabels: Record<DeviceTrafficSort, string> = {
 function DeviceTrafficCard() {
   const [days, setDays] = useState<1 | 7 | 30>(7)
   const [sortBy, setSortBy] = useState<DeviceTrafficSort>('up')
+  const [togglingMac, setTogglingMac] = useState('')
   const source = useRemote<DeviceTrafficReport>(`/traffic/devices?days=${days}`, 30000)
   const exportAction = useAction()
   const { notify } = useConsole()
@@ -1009,6 +1010,19 @@ function DeviceTrafficCard() {
     () => sortDeviceTrafficItems(report?.devices ?? [], sortBy),
     [report?.devices, sortBy],
   )
+  const toggleIgnoreHighUpload = async (item: DeviceTrafficItem, ignore: boolean) => {
+    if (togglingMac) return
+    setTogglingMac(item.mac)
+    try {
+      await api(`/devices/${encodeURIComponent(item.mac)}`, 'PATCH', { ignore_high_upload: ignore })
+      await source.reload()
+      notify(ignore ? `已忽略 ${item.name} 的高上传提示` : `已恢复 ${item.name} 的高上传提示`)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '操作失败', 'warn')
+    } finally {
+      setTogglingMac('')
+    }
+  }
   const runExport = (format: 'csv' | 'json') => {
     void exportAction.run(async () => {
       const name = await exportFile(
@@ -1109,11 +1123,39 @@ function DeviceTrafficCard() {
                       <div class="row tight">
                         <i class={`dot ${item.online ? 'green' : 'muted'}`} />
                         <b class="truncate">{item.name}</b>
-                        {item.pcdn_suspect && (
-                          <Badge tone="amber" title={`上传 ≥ ${report?.pcdn_min_upload_mib ?? 512} MiB 且上下行比 ≥ ${Math.round((report?.pcdn_ratio_threshold ?? 0.8) * 100)}%`}>
-                            高上传 / 疑似 PCDN
+                        {item.pcdn_suspect ? (
+                          <>
+                            <Badge
+                              tone="amber"
+                              title={`上传 ≥ ${report?.pcdn_min_upload_mib ?? 512} MiB 且上下行比 ≥ ${Math.round((report?.pcdn_ratio_threshold ?? 0.8) * 100)}%，常见于 NAS 同步、网盘备份、BT/PT 或后台共享`}
+                            >
+                              高上传
+                            </Badge>
+                            <button
+                              type="button"
+                              class="inline-btn"
+                              disabled={togglingMac === item.mac}
+                              title="忽略此设备的高上传提示（可在设备详情恢复）"
+                              onClick={() => void toggleIgnoreHighUpload(item, true)}
+                            >
+                              忽略
+                            </button>
+                          </>
+                        ) : item.ignore_high_upload ? (
+                          <button
+                            type="button"
+                            class="inline-btn"
+                            disabled={togglingMac === item.mac}
+                            title="已忽略此设备的高上传提示，点击恢复"
+                            onClick={() => void toggleIgnoreHighUpload(item, false)}
+                          >
+                            已忽略高上传
+                          </button>
+                        ) : item.possible_local_transfer ? (
+                          <Badge tone="muted" title="单设备流量明显高于整机 WAN 上传，多为局域网内传输（如 NAS 拷贝）">
+                            含内网互传
                           </Badge>
-                        )}
+                        ) : null}
                       </div>
                       <small class="truncate">
                         {[item.mac, item.ip, srcLabel, item.days_active > 1 ? `活跃 ${item.days_active} 天` : '']
@@ -1132,7 +1174,7 @@ function DeviceTrafficCard() {
         }
       </Read>
       <small class="muted">
-        按 MAC 跨 Wi-Fi 重连持续累计，数据基于无线驱动与单设备有线口计数（含局域网互传，排查 PCDN 请结合上方 WAN 上传核对）；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
+        按 MAC 跨 Wi-Fi 重连持续累计，数据基于无线驱动与单设备有线口计数（含局域网互传，判断外网上传请结合上方 WAN 上传核对；NAS 等常驻上传设备可点「忽略」或在设备详情中关闭提示）；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
       </small>
     </Card>
   )

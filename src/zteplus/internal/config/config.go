@@ -677,6 +677,7 @@ type UpdateConfig struct {
 	AutoUpdate             *bool  `json:"auto_update,omitempty"`
 	AutoUpdateTime         string `json:"auto_update_time,omitempty"`
 	AutoUpdateIntervalDays int    `json:"auto_update_interval_days,omitempty"`
+	AutoUpdateWeekday      int    `json:"auto_update_weekday,omitempty"` // 0=Sunday..6=Saturday (used when interval=7)
 	PreferDirect           *bool  `json:"prefer_direct,omitempty"`
 	ManifestURL            string `json:"manifest_url,omitempty"`
 	PublicKeyPath          string `json:"public_key_path,omitempty"`
@@ -684,7 +685,7 @@ type UpdateConfig struct {
 }
 
 // ValidateAutoUpdateIntervalDays accepts 0 (default daily), 1 (daily), 3 (every
-// 3 days), or 7 (weekly on Sunday) and returns the effective interval in days.
+// 3 days, legacy), or 7 (weekly) and returns the effective interval in days.
 func ValidateAutoUpdateIntervalDays(days int) (int, error) {
 	switch days {
 	case 0, 1:
@@ -692,8 +693,16 @@ func ValidateAutoUpdateIntervalDays(days int) (int, error) {
 	case 3, 7:
 		return days, nil
 	default:
-		return 0, fmt.Errorf("自动升级周期无效 (%d)，仅支持 1（每天）、3（每 3 天）或 7（每周日）", days)
+		return 0, fmt.Errorf("自动升级周期无效 (%d)，仅支持 1（每天）、3（每 3 天）或 7（每周）", days)
 	}
+}
+
+// ValidateAutoUpdateWeekday validates a weekly auto-update weekday (0=Sunday..6=Saturday).
+func ValidateAutoUpdateWeekday(weekday int) (int, error) {
+	if weekday < 0 || weekday > 6 {
+		return 0, fmt.Errorf("自动升级星期无效 (%d)，需在 0（周日）至 6（周六）之间", weekday)
+	}
+	return weekday, nil
 }
 
 // ParseAutoUpdateTime validates a local 24-hour "HH:MM" schedule string.
@@ -749,6 +758,14 @@ func (u UpdateConfig) EffectiveAutoUpdateIntervalDays() int {
 		return d
 	}
 	return DefaultAutoUpdateIntervalDays
+}
+
+// EffectiveAutoUpdateWeekday returns the validated weekly weekday (0=Sunday..6=Saturday).
+func (u UpdateConfig) EffectiveAutoUpdateWeekday() int {
+	if wd, err := ValidateAutoUpdateWeekday(u.AutoUpdateWeekday); err == nil {
+		return wd
+	}
+	return 0
 }
 
 // PreferDirectOrDefault reports whether online updates and marketplace
@@ -822,14 +839,15 @@ func (c PluginConfig) InstallFloor() int64 { return max(5<<20, c.FlashFloorBytes
 
 // DeviceOverride is the persisted per-MAC state.
 type DeviceOverride struct {
-	Alias         string     `json:"alias,omitempty"`
-	Icon          string     `json:"icon,omitempty"`
-	Role          model.Role `json:"role"`
-	AdblockBypass bool       `json:"adblock_bypass"`
-	Known         bool       `json:"known"`
-	UUCoexist     bool       `json:"uu_coexist"`
-	SmartHome     bool       `json:"smart_home,omitempty"`
-	Paused        bool       `json:"internet_paused,omitempty"`
+	Alias            string     `json:"alias,omitempty"`
+	Icon             string     `json:"icon,omitempty"`
+	Role             model.Role `json:"role"`
+	AdblockBypass    bool       `json:"adblock_bypass"`
+	IgnoreHighUpload bool       `json:"ignore_high_upload,omitempty"`
+	Known            bool       `json:"known"`
+	UUCoexist        bool       `json:"uu_coexist"`
+	SmartHome        bool       `json:"smart_home,omitempty"`
+	Paused           bool       `json:"internet_paused,omitempty"`
 }
 
 // ValidDeviceIcon reports whether icon is empty (auto-detect) or one of the
@@ -1072,6 +1090,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if _, err := ValidateAutoUpdateIntervalDays(c.Update.AutoUpdateIntervalDays); err != nil {
+		return err
+	}
+	if _, err := ValidateAutoUpdateWeekday(c.Update.AutoUpdateWeekday); err != nil {
 		return err
 	}
 	return nil

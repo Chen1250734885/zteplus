@@ -777,6 +777,9 @@ func (b *Backend) UpdateDevice(mac string, patch server.DevicePatch) (model.Devi
 	if patch.AdblockBypass != nil {
 		d.AdblockBypass = *patch.AdblockBypass
 	}
+	if patch.IgnoreHighUpload != nil {
+		d.IgnoreHighUpload = *patch.IgnoreHighUpload
+	}
 	if patch.Known != nil {
 		d.Known = *patch.Known
 	}

@@ -4855,45 +4855,51 @@ func TestAutoUpdateWindowAndRollbackMatching(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 
 	// Normal 04:00–04:59 daily window.
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 3, 59, 59, 0, loc), "04:00", 1); ok || key != "" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 3, 59, 59, 0, loc), "04:00", 1, 0); ok || key != "" {
 		t.Fatalf("03:59:59 should be outside 04:00 window: key=%q ok=%v", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 0, 0, 0, loc), "04:00", 1); !ok || key != "2026-12-30T04:00" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 0, 0, 0, loc), "04:00", 1, 0); !ok || key != "2026-12-30T04:00" {
 		t.Fatalf("04:00:00 window = (%q, %v)", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 59, 59, 0, loc), "04:00", 1); !ok || key != "2026-12-30T04:00" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 59, 59, 0, loc), "04:00", 1, 0); !ok || key != "2026-12-30T04:00" {
 		t.Fatalf("04:59:59 window = (%q, %v)", key, ok)
 	}
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 5, 0, 0, 0, loc), "04:00", 1); ok || key != "" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 5, 0, 0, 0, loc), "04:00", 1, 0); ok || key != "" {
 		t.Fatalf("05:00:00 should be outside 04:00 window: key=%q ok=%v", key, ok)
 	}
 
 	// Midnight wrap: 23:30–00:29 uses the same window key across midnight.
-	k1, ok1 := autoUpdateWindowKey(time.Date(2026, 12, 30, 23, 45, 0, 0, loc), "23:30", 1)
-	k2, ok2 := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 15, 0, 0, loc), "23:30", 1)
+	k1, ok1 := autoUpdateWindowKey(time.Date(2026, 12, 30, 23, 45, 0, 0, loc), "23:30", 1, 0)
+	k2, ok2 := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 15, 0, 0, loc), "23:30", 1, 0)
 	if !ok1 || !ok2 || k1 != "2026-12-30T23:30" || k1 != k2 {
 		t.Fatalf("midnight wrap mismatch: (%q,%v) vs (%q,%v)", k1, ok1, k2, ok2)
 	}
-	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 30, 0, 0, loc), "23:30", 1); ok {
+	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 31, 0, 30, 0, 0, loc), "23:30", 1, 0); ok {
 		t.Fatal("00:30 should be outside 23:30 window")
 	}
 
-	// Weekly (7 days = Sunday) and 3-day cadence matching.
-	// 2026-12-27 is Sunday; 2026-12-28 is Monday.
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 27, 4, 15, 0, 0, loc), "04:00", 7); !ok || key != "2026-12-27T04:00" {
+	// Weekly (7 days, default Sunday = 0 or custom weekday) and legacy 3-day cadence matching.
+	// 2026-12-27 is Sunday; 2026-12-28 is Monday; 2026-12-30 is Wednesday (3).
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 27, 4, 15, 0, 0, loc), "04:00", 7, 0); !ok || key != "2026-12-27T04:00" {
 		t.Fatalf("Sunday weekly window = (%q, %v)", key, ok)
 	}
-	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 4, 15, 0, 0, loc), "04:00", 7); ok {
+	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 4, 15, 0, 0, loc), "04:00", 7, 0); ok {
 		t.Fatal("Monday must not match weekly Sunday window")
 	}
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 30, 4, 15, 0, 0, loc), "04:00", 7, int(time.Wednesday)); !ok || key != "2026-12-30T04:00" {
+		t.Fatalf("Wednesday weekly window = (%q, %v)", key, ok)
+	}
+	if _, ok := autoUpdateWindowKey(time.Date(2026, 12, 27, 4, 15, 0, 0, loc), "04:00", 7, int(time.Wednesday)); ok {
+		t.Fatal("Sunday must not match weekly Wednesday window")
+	}
 	// Sunday 23:30 midnight wrap still matches at Monday 00:15.
-	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 0, 15, 0, 0, loc), "23:30", 7); !ok || key != "2026-12-27T23:30" {
+	if key, ok := autoUpdateWindowKey(time.Date(2026, 12, 28, 0, 15, 0, 0, loc), "23:30", 7, 0); !ok || key != "2026-12-27T23:30" {
 		t.Fatalf("Sunday midnight wrap weekly window = (%q, %v)", key, ok)
 	}
 	// Every-3-days matches exactly 1 out of any 3 consecutive days.
 	hits3 := 0
 	for day := 27; day <= 29; day++ {
-		if _, ok := autoUpdateWindowKey(time.Date(2026, 12, day, 4, 15, 0, 0, loc), "04:00", 3); ok {
+		if _, ok := autoUpdateWindowKey(time.Date(2026, 12, day, 4, 15, 0, 0, loc), "04:00", 3, 0); ok {
 			hits3++
 		}
 	}

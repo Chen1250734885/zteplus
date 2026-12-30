@@ -438,6 +438,19 @@ func TestDeviceTrafficPCDNLocalTransferCrossCheck(t *testing.T) {
 	if it := byMAC(repIncomplete)[macNAS]; !it.PossibleLocalTransfer || !it.PCDNSuspect {
 		t.Fatalf("incomplete WAN coverage must not clear PCDNSuspect: %+v", it)
 	}
+
+	// Case 5: Per-device IgnoreHighUpload clears PCDNSuspect while leaving other devices unaffected.
+	repIgnored := ledger.ReportWithWAN(1, []model.Device{
+		{MAC: macNAS, Alias: "Home NAS", IgnoreHighUpload: true},
+		{MAC: macPCDN, Alias: "Other"},
+	}, 0.80, 512, false, 500*mib, 700*mib)
+	im := byMAC(repIgnored)
+	if it := im[macNAS]; it.PCDNSuspect || !it.IgnoreHighUpload {
+		t.Fatalf("ignored NAS must clear PCDNSuspect and report IgnoreHighUpload=true: %+v", it)
+	}
+	if it := im[macPCDN]; !it.PCDNSuspect || it.IgnoreHighUpload {
+		t.Fatalf("non-ignored device should keep PCDNSuspect=true: %+v", it)
+	}
 }
 
 func TestDeviceTrafficLedgerDayRolledAfterCleanSave(t *testing.T) {

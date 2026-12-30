@@ -1301,6 +1301,19 @@ test('ReleaseModal disables primary install during background installation and r
       runner.getTree(),
       (n) => typeof n.type === 'function' && n.props?.kind === 'primary',
     )[0]
+    const findAckBox = () => collectNodes(
+      runner.getTree(),
+      (n) => n.type === 'input' && n.props?.type === 'checkbox',
+    )[0]
+
+    // Third-party repo starts disabled until user acknowledges disclaimer.
+    const btnLocked = findPrimaryBtn()
+    assert.ok(btnLocked)
+    assert.equal(btnLocked.props.disabled, true)
+    const ackBox = findAckBox()
+    assert.ok(ackBox, 'third-party install must render disclaimer checkbox')
+    ackBox.props.onChange({ currentTarget: { checked: true } })
+    runner.render(props)
 
     const btnBefore = findPrimaryBtn()
     assert.ok(btnBefore)
@@ -1813,6 +1826,11 @@ test('ReleaseModal renders USB storage selector when usb_bound and auto-selects 
     assert.equal(targetBtns[1].props['aria-pressed'], true)
     assert.match(flattenText(targetBtns[1]), /USB 扩展存储/)
 
+    const ackBox = collectNodes(runner.getTree(), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0]
+    assert.ok(ackBox)
+    ackBox.props.onChange({ currentTarget: { checked: true } })
+    runner.render(props)
+
     const primaryBtn = collectNodes(
       runner.getTree(),
       (n) => typeof n.type === 'function' && n.props?.kind === 'primary',
@@ -2127,6 +2145,8 @@ test('M23: USB market helpers require fits_usb === true strictly and ReleaseModa
     runnerBound.render(props)
     await new Promise((r) => setImmediate(r))
     runnerBound.render(props)
+    collectNodes(runnerBound.getTree(), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.onChange({ currentTarget: { checked: true } })
+    runnerBound.render(props)
     collectNodes(runnerBound.getTree(), (n) => typeof n.type === 'function' && n.props?.kind === 'primary')[0].props.onClick()
     await new Promise((r) => setImmediate(r))
     runnerBound.unmount()
@@ -2141,6 +2161,8 @@ test('M23: USB market helpers require fits_usb === true strictly and ReleaseModa
     const runnerUnbound = createHookRunner(ReleaseModal)
     runnerUnbound.render(props)
     await new Promise((r) => setImmediate(r))
+    runnerUnbound.render(props)
+    collectNodes(runnerUnbound.getTree(), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.onChange({ currentTarget: { checked: true } })
     runnerUnbound.render(props)
     collectNodes(runnerUnbound.getTree(), (n) => typeof n.type === 'function' && n.props?.kind === 'primary')[0].props.onClick()
     await new Promise((r) => setImmediate(r))
@@ -2167,6 +2189,8 @@ test('M23: USB market helpers require fits_usb === true strictly and ReleaseModa
     const autoGroup = collectNodes(runnerAutoUsb.getTree(), (n) => n.type === 'div' && n.props?.['aria-label'] === '安装位置')[0]
     const autoBtns = collectNodes(autoGroup, (n) => n.type === 'button')
     assert.equal(autoBtns[1].props['aria-pressed'], true)
+    collectNodes(runnerAutoUsb.getTree(), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.onChange({ currentTarget: { checked: true } })
+    runnerAutoUsb.render(props)
     assert.equal(
       collectNodes(runnerAutoUsb.getTree(), (n) => typeof n.type === 'function' && n.props?.kind === 'primary')[0].props.disabled,
       false,

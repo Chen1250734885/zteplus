@@ -108,6 +108,7 @@ type UpdateStatus struct {
 	AutoUpdate             bool              `json:"auto_update"`
 	AutoUpdateTime         string            `json:"auto_update_time"`
 	AutoUpdateIntervalDays int               `json:"auto_update_interval_days"`
+	AutoUpdateWeekday      int               `json:"auto_update_weekday"`
 	PreferDirect           bool              `json:"prefer_direct"`
 	ReclaimableBytes       int64             `json:"reclaimable_bytes"`
 }
@@ -119,6 +120,7 @@ type UpdateSettingsPatch struct {
 	AutoUpdate             *bool   `json:"auto_update,omitempty"`
 	AutoUpdateTime         *string `json:"auto_update_time,omitempty"`
 	AutoUpdateIntervalDays *int    `json:"auto_update_interval_days,omitempty"`
+	AutoUpdateWeekday      *int    `json:"auto_update_weekday,omitempty"`
 	PreferDirect           *bool   `json:"prefer_direct,omitempty"`
 	ManifestURL            *string `json:"manifest_url,omitempty"`
 }

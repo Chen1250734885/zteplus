@@ -52,6 +52,7 @@ type DeviceTrafficItem struct {
 	UploadRatio           float64 `json:"upload_ratio"`
 	UploadRatioInf        bool    `json:"upload_ratio_inf,omitempty"`
 	PCDNSuspect           bool    `json:"pcdn_suspect,omitempty"`
+	IgnoreHighUpload      bool    `json:"ignore_high_upload,omitempty"`
 	PossibleLocalTransfer bool    `json:"possible_local_transfer,omitempty"`
 	TrafficScope          string  `json:"traffic_scope,omitempty"`
 	DaysActive            int     `json:"days_active"`
@@ -713,6 +714,9 @@ func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.De
 		if wanComplete && possibleLocal && wanTx < minUpBytes {
 			suspect = false
 		}
+		if d.IgnoreHighUpload {
+			suspect = false
+		}
 		items = append(items, DeviceTrafficItem{
 			MAC:                   mac,
 			Name:                  resolveDeviceDisplayName(d, mac),
@@ -725,6 +729,7 @@ func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.De
 			UploadRatio:           ratio,
 			UploadRatioInf:        ratioInf,
 			PCDNSuspect:           suspect,
+			IgnoreHighUpload:      d.IgnoreHighUpload,
 			PossibleLocalTransfer: possibleLocal,
 			TrafficScope:          trafficScope,
 			DaysActive:            a.daysActive,

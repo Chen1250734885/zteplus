@@ -91,6 +91,7 @@ func (b *Backend) UpdateStatus() server.UpdateStatus {
 		AutoUpdate:             b.cfg.Update.AutoUpdateOrDefault(),
 		AutoUpdateTime:         b.cfg.Update.EffectiveAutoUpdateTime(),
 		AutoUpdateIntervalDays: b.cfg.Update.EffectiveAutoUpdateIntervalDays(),
+		AutoUpdateWeekday:      b.cfg.Update.EffectiveAutoUpdateWeekday(),
 		PreferDirect:           b.cfg.Update.PreferDirectOrDefault(),
 		CheckState:             checkState,
 	}
@@ -145,6 +146,14 @@ func (b *Backend) UpdateSettings(_ context.Context, patch server.UpdateSettingsP
 		} else {
 			b.cfg.Update.AutoUpdateIntervalDays = days
 		}
+	}
+	if patch.AutoUpdateWeekday != nil {
+		wd, err := config.ValidateAutoUpdateWeekday(*patch.AutoUpdateWeekday)
+		if err != nil {
+			b.mu.Unlock()
+			return server.UpdateStatus{}, err
+		}
+		b.cfg.Update.AutoUpdateWeekday = wd
 	}
 	if patch.OnlineEnabled != nil {
 		v := *patch.OnlineEnabled

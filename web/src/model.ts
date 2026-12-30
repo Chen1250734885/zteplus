@@ -92,6 +92,7 @@ export interface Device {
   uptime_seconds?: number
   role: Role
   adblock_bypass: boolean
+  ignore_high_upload?: boolean
   uu_coexist: boolean
   smart_home: boolean
   internet_paused: boolean
@@ -133,6 +134,9 @@ export interface DeviceTrafficItem {
   upload_ratio: number
   upload_ratio_inf?: boolean
   pcdn_suspect?: boolean
+  ignore_high_upload?: boolean
+  possible_local_transfer?: boolean
+  traffic_scope?: string
   days_active: number
   source?: string
 }
