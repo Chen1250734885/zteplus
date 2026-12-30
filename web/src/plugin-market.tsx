@@ -1022,6 +1022,7 @@ export function Marketplace({
   onInstalled: (item?: PluginItem) => Promise<void>
   onOpenImport: () => void
 }) {
+  const isOnlineDemo = useConsole()?.status?.build === 'online-demo'
   const reqIdRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
   const pendingQueryRef = useRef('')
@@ -1228,7 +1229,7 @@ export function Marketplace({
               aria-pressed={sourceFilter === 'community'}
               onClick={() => setSourceFilter('community')}
             >
-              社区插件 <span class="market-chip-count">{communityCount}</span>
+              社区插件{!isOnlineDemo && <> <span class="market-chip-count">{communityCount}</span></>}
             </button>
           </div>
           {availableCategories.length > 0 && (
@@ -1307,11 +1308,24 @@ export function Marketplace({
       {!showInitialLoading && repos && repos.length > 0 && displayedRepos.length === 0 && (
         <div class="card rpkg-empty">
           <Store />
-          <b>当前筛选条件下暂无插件</b>
-          <small>可切换其他来源或分类，或重置筛选查看全部插件。</small>
-          <div class="row wrap rpkg-gap-sm rpkg-empty-actions">
-            <Button kind="primary" onClick={resetFilters}>重置筛选</Button>
-          </div>
+          {isOnlineDemo && sourceFilter === 'community' ? (
+            <>
+              <b>在线体验仅展示官方 MIT 插件</b>
+              <small>第三方社区插件由独立开发者在 GitHub 公开维护，官网演示不加载外部仓库。请在路由器本地安装 ZTEPlus 后，于控制台内浏览或粘贴仓库地址安装。</small>
+              <div class="row wrap rpkg-gap-sm rpkg-empty-actions">
+                <Button kind="primary" onClick={resetFilters}>查看官方插件</Button>
+                <Button onClick={onOpenImport}>导入本地插件</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <b>当前筛选条件下暂无插件</b>
+              <small>可切换其他来源或分类，或重置筛选查看全部插件。</small>
+              <div class="row wrap rpkg-gap-sm rpkg-empty-actions">
+                <Button kind="primary" onClick={resetFilters}>重置筛选</Button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

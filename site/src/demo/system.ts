@@ -176,6 +176,7 @@ const update = {
   pending: false,
   online_enabled: true,
   auto_check: false,
+  prefer_direct: false,
   manifest_url: 'https://github.com/MiohalationM/zteplus/releases/latest',
   reclaimable_bytes: 0,
 }
