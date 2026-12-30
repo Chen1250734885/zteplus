@@ -191,6 +191,27 @@ if (one('#version')) {
   })
 }
 
+// Download page: non-blocking post-download confirmation & Star prompt on each tool download click.
+const thanksDialog = document.querySelector<HTMLDialogElement>('#download-thanks')
+if (thanksDialog) {
+  const thanksFile = thanksDialog.querySelector<HTMLElement>('#thanks-file')
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-asset],[data-cnb-asset],[data-github-asset]')) {
+    const assetName = link.dataset.asset || link.dataset.cnbAsset || link.dataset.githubAsset || ''
+    if (!assetName.startsWith('ZTEPlus-Tool-')) continue
+    link.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return
+      if (!link.href.endsWith('/' + assetName)) return
+      if (thanksFile) thanksFile.textContent = assetName
+      window.setTimeout(() => {
+        if (!thanksDialog.open && !document.querySelector('dialog[open]')) {
+          thanksDialog.showModal()
+        }
+      }, 240)
+    })
+  }
+}
+
 // Tactile copy buttons (code blocks & Skill raw copy) with race-free timers & aria-live announcements.
 const copyTimers = new WeakMap<HTMLElement, number>()
 async function handleCopyClick(button: HTMLElement, text: string, fallbackNode: HTMLElement | null, idleLabel: string) {

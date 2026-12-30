@@ -44,6 +44,9 @@ for (const file of readdirSync('dist', { recursive: true, encoding: 'utf8' }).fi
     assert.equal(new Set(ghFallbacks.map((link) => link.dataset.githubAsset)).size, 8)
     for (const link of ghFallbacks)
       assert.equal(link.href, `${github}/releases/download/${latestRelease}/` + link.dataset.githubAsset)
+    const starCta = doc.querySelector<HTMLAnchorElement>('#download-thanks [data-star-cta]')
+    assert.ok(starCta, 'Missing post-download Star prompt dialog on /download/')
+    assert.equal(starCta.href, github)
 
     const full = { tag_name: 'v2.4.0', assets: downloads.map(link => ({ name: link.dataset.asset! })) }
     const older = { tag_name: 'v2.3.3', assets: full.assets.filter(a => !a.name.endsWith('.ipa')) }
