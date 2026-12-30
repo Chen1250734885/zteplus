@@ -82,7 +82,7 @@ func (s *Server) checkUpdates(ctx context.Context) {
 			seq := s.pluginUpdateSeq.Add(1)
 			c := prepareMarketDownloadClient(b.MarketClient())
 			c.Jar = nil
-			check, done := context.WithTimeout(ctx, marketMetaTimeout+marketDownloadMaxTimeout+marketInstallTimeout)
+			check, done := context.WithTimeout(s.marketCtx(ctx), marketMetaTimeout+marketDownloadMaxTimeout+marketInstallTimeout)
 			status, latest := s.checkReleaseDetailedWithSeq(check, c, b, t, true, seq)
 			done()
 			s.commitPluginUpdateResult(b, t, status, latest, seq)
@@ -135,7 +135,7 @@ func (s *Server) handleRPKGCheckUpdates(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(s.marketCtx(r.Context()), 25*time.Second)
 	defer cancel()
 
 	client := prepareMarketMetaClient(b.MarketClient())

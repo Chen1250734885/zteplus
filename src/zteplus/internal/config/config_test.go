@@ -291,6 +291,7 @@ func (e *testErr) Error() string { return e.s }
 
 func TestCloneIsDeep(t *testing.T) {
 	c := Default()
+	c.Update.PreferDirect = new(true)
 	c.Devices["aa:bb:cc:dd:ee:01"] = DeviceOverride{Role: model.RoleAdblockOnly}
 	c.Adblock.Whitelist = []string{"allowed.example"}
 	c.Adblock.Blacklist = []string{"blocked.example"}
@@ -302,6 +303,7 @@ func TestCloneIsDeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	clone := c.Clone()
+	*clone.Update.PreferDirect = false
 	clone.Devices["aa:bb:cc:dd:ee:01"] = DeviceOverride{Role: model.RoleDirectClean}
 	clone.Dataplane.UUDPorts[0]++
 	clone.Adblock.Lists[0] = ""

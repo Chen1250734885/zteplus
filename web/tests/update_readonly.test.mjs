@@ -479,3 +479,10 @@ test('shouldAutoCheckUpdate refreshes stale or unreachable checks on entering /s
     false,
   )
 })
+
+test('UpdateCard exposes prefer_direct GitHub toggle with automatic mirror fallback wording', () => {
+  const maintenanceSrc = readFileSync(new URL('../src/maintenance.tsx', import.meta.url), 'utf8')
+  assert.equal(maintenanceSrc.includes('prefer_direct'), true)
+  assert.equal(maintenanceSrc.includes('优先直连 GitHub（失败仍自动回退镜像）'), true)
+  assert.equal(maintenanceSrc.includes('同时作用于系统更新与插件市场'), true)
+})

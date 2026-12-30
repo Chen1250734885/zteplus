@@ -108,17 +108,26 @@ var (
 		"https://edgeone.gh-proxy.org/",
 		"https://gh-proxy.com/",
 	}
-	updateMirrorPrefixes             = defaultUpdateMirrorPrefixes
-	updateManifestDirectTimeout      = 5 * time.Second
-	updateManifestProxyTimeout       = 10 * time.Second
-	updateManifestMirrorTimeout      = 6 * time.Second
-	updateMirrorHedgeDelay           = 1500 * time.Millisecond
-	updatePackageDirectTimeout       = 15 * time.Second
-	updatePackageProxyTimeout        = 45 * time.Second
-	updatePackageMirrorTimeout       = 30 * time.Second
-	updatePackageIdleTimeout         = 30 * time.Second
-	updatePackageCandidateMaxTimeout = 240 * time.Second
+	updateMirrorPrefixes               = defaultUpdateMirrorPrefixes
+	updateManifestDirectTimeout        = 5 * time.Second
+	updateManifestProxyTimeout         = 10 * time.Second
+	updateManifestMirrorTimeout        = 6 * time.Second
+	updateMirrorHedgeDelay             = 1500 * time.Millisecond
+	updatePackageDirectTimeout         = 15 * time.Second
+	updatePackageProxyTimeout          = 45 * time.Second
+	updatePackageMirrorTimeout         = 30 * time.Second
+	updatePackageIdleTimeout           = 30 * time.Second
+	updatePackageCandidateMaxTimeout   = 240 * time.Second
+	updatePackageFallbackDialTimeout   = 3 * time.Second
+	updatePackageFallbackHeaderTimeout = 6 * time.Second
+	updatePackageFallbackFirstByte     = 8 * time.Second
+	updatePackageFallbackIdleTimeout   = 10 * time.Second
+	updatePackageSlowGrace             = 8 * time.Second
+	updatePackageMinSpeedBps           = int64(24 << 10)
+	updatePackageSlowMinRemaining      = int64(256 << 10)
 )
+
+const updateSourceDirect = "__direct__"
 
 func (a *App) updatePackagePath() string { return filepath.Join(a.binDir, "zteplus.xz") }
 func (a *App) updateSHAFile() string     { return filepath.Join(a.binDir, "zteplus.xz.sha256") }
@@ -1240,10 +1249,25 @@ type remoteFetchOpts struct {
 	validateURL           func(string) error
 	directTLS             *tls.Config
 	directTimeout         time.Duration
+	firstByteTimeout      time.Duration
 	idleTimeout           time.Duration
+	slowGrace             time.Duration
+	minSpeedBps           int64
+	slowMinRemaining      int64
+	manifestSize          int64
 	tlsHandshakeTimeout   time.Duration
 	responseHeaderTimeout time.Duration
 	onProgress            func(downloaded, total, speedBps int64, gotBytes bool)
+}
+
+type remoteAttemptOpts struct {
+	firstByteTimeout time.Duration
+	idleTimeout      time.Duration
+	slowGrace        time.Duration
+	minSpeedBps      int64
+	slowMinRemaining int64
+	manifestSize     int64
+	onProgress       func(downloaded, total, speedBps int64, gotBytes bool)
 }
 
 type updateSpeedSample struct {
@@ -1370,15 +1394,35 @@ func (a *App) fetchRemoteAttempt(
 	raw string,
 	limit int64,
 	dst io.Writer,
-	idleTimeout time.Duration,
-	onProgress func(downloaded, total, speedBps int64, gotBytes bool),
+	opts remoteAttemptOpts,
 ) (int64, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, raw, nil)
 	if err != nil {
 		return 0, false, errors.New("地址格式无效")
 	}
 	req.Header.Set("User-Agent", "zteplus-update")
+
+	var (
+		headersReceived   atomic.Bool
+		firstByteTimedOut atomic.Bool
+		firstByteTimer    *time.Timer
+	)
+	if opts.firstByteTimeout > 0 {
+		firstByteTimer = time.AfterFunc(opts.firstByteTimeout, func() {
+			if !headersReceived.Load() {
+				firstByteTimedOut.Store(true)
+				reqCancel()
+			}
+		})
+	}
 	resp, err := client.Do(req)
+	headersReceived.Store(true)
+	if firstByteTimer != nil {
+		firstByteTimer.Stop()
+	}
 	if err != nil {
 		var policyErr feedPolicyError
 		if errors.As(err, &policyErr) {
@@ -1386,6 +1430,9 @@ func (a *App) fetchRemoteAttempt(
 		}
 		if errors.Is(err, errFeedPolicy) {
 			return 0, false, err
+		}
+		if firstByteTimedOut.Load() && ctx.Err() == nil {
+			return 0, true, errors.New("连接或首包响应超时")
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return 0, false, context.Canceled
@@ -1414,8 +1461,8 @@ func (a *App) fetchRemoteAttempt(
 	}
 
 	var idleTimer *time.Timer
-	if idleTimeout > 0 {
-		idleTimer = time.AfterFunc(idleTimeout, func() {
+	if opts.idleTimeout > 0 {
+		idleTimer = time.AfterFunc(opts.idleTimeout, func() {
 			stalled.Store(true)
 			closeBody()
 		})
@@ -1423,13 +1470,14 @@ func (a *App) fetchRemoteAttempt(
 	}
 
 	totalExpected := resp.ContentLength
-	if totalExpected < 0 {
-		totalExpected = 0
+	if totalExpected <= 0 {
+		totalExpected = max(opts.manifestSize, 0)
 	}
+	bodyStart := time.Now()
 	var tracker updateSpeedTracker
-	tracker.reset(time.Now())
-	if onProgress != nil {
-		onProgress(0, totalExpected, 0, false)
+	tracker.reset(bodyStart)
+	if opts.onProgress != nil {
+		opts.onProgress(0, totalExpected, 0, false)
 	}
 
 	buf := make([]byte, 32<<10)
@@ -1450,7 +1498,7 @@ func (a *App) fetchRemoteAttempt(
 		firstBytes := false
 		if gotBytes {
 			if idleTimer != nil && !stalled.Load() {
-				idleTimer.Reset(idleTimeout)
+				idleTimer.Reset(opts.idleTimeout)
 			}
 			written, werr := dst.Write(chunk[:n])
 			totalRead += int64(written)
@@ -1463,10 +1511,10 @@ func (a *App) fetchRemoteAttempt(
 				firstBytes = true
 			}
 		}
-		if onProgress != nil && (firstBytes || rerr != nil || totalRead-tracker.lastBytes >= 64<<10 || now.Sub(tracker.lastEmit) >= 120*time.Millisecond) {
+		if opts.onProgress != nil && (firstBytes || rerr != nil || totalRead-tracker.lastBytes >= 64<<10 || now.Sub(tracker.lastEmit) >= 120*time.Millisecond) {
 			tracker.lastEmit = now
 			tracker.lastBytes = totalRead
-			onProgress(totalRead, totalExpected, tracker.speedBps(now), gotBytes)
+			opts.onProgress(totalRead, totalExpected, tracker.speedBps(now), gotBytes)
 		}
 		if totalRead > limit {
 			return totalRead, false, fmt.Errorf("远端文件超过 %d 字节限制", limit)
@@ -1484,6 +1532,9 @@ func (a *App) fetchRemoteAttempt(
 			if stalled.Load() {
 				return totalRead, true, errors.New("下载停滞超时")
 			}
+			if firstByteTimedOut.Load() && ctx.Err() == nil {
+				return totalRead, true, errors.New("连接或首包响应超时")
+			}
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return totalRead, false, context.Canceled
 			}
@@ -1491,6 +1542,17 @@ func (a *App) fetchRemoteAttempt(
 				return totalRead, true, errors.New("下载升级包超时")
 			}
 			return totalRead, true, errors.New("下载中断")
+		}
+		if opts.slowGrace > 0 && opts.minSpeedBps > 0 {
+			elapsed := now.Sub(bodyStart)
+			if elapsed >= opts.slowGrace {
+				avgBps := int64(float64(totalRead) / elapsed.Seconds())
+				recentBps := tracker.speedBps(now)
+				nearEnd := totalExpected > 0 && totalExpected-totalRead <= opts.slowMinRemaining
+				if !nearEnd && avgBps < opts.minSpeedBps && recentBps < opts.minSpeedBps {
+					return totalRead, true, errors.New("下载速率过低，切换备用源")
+				}
+			}
 		}
 	}
 }
@@ -1543,7 +1605,15 @@ func (a *App) fetchRemoteWithOpts(ctx context.Context, raw string, limit int64, 
 	}
 	directCtx, directCancel := context.WithTimeout(ctx, directTimeout)
 	defer directCancel()
-	n, _, err := a.fetchRemoteAttempt(directCtx, directClient, raw, limit, dst, opts.idleTimeout, opts.onProgress)
+	n, _, err := a.fetchRemoteAttempt(directCtx, directClient, raw, limit, dst, remoteAttemptOpts{
+		firstByteTimeout: opts.firstByteTimeout,
+		idleTimeout:      opts.idleTimeout,
+		slowGrace:        opts.slowGrace,
+		minSpeedBps:      opts.minSpeedBps,
+		slowMinRemaining: opts.slowMinRemaining,
+		manifestSize:     opts.manifestSize,
+		onProgress:       opts.onProgress,
+	})
 	return n, err
 }
 
@@ -1554,7 +1624,7 @@ func (a *App) fetchRemote(ctx context.Context, raw string, limit int64, dst io.W
 	if a.opts.UpdateHTTPClient != nil {
 		tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		n, _, err := a.fetchRemoteAttempt(tctx, a.remoteHTTPClient(), raw, limit, dst, 0, nil)
+		n, _, err := a.fetchRemoteAttempt(tctx, a.remoteHTTPClient(), raw, limit, dst, remoteAttemptOpts{})
 		return n, err
 	}
 	return a.fetchRemoteWithOpts(ctx, raw, limit, dst, remoteFetchOpts{
@@ -1592,32 +1662,12 @@ func (a *App) manifestMirrorFetchOpts() remoteFetchOpts {
 	}
 }
 
-func (a *App) packageCandidateFetchOpts(cand updateMirrorCandidate) remoteFetchOpts {
+func (a *App) packageCandidateFetchOpts(cand updateMirrorCandidate, hasFallback bool) remoteFetchOpts {
 	maxTimeout := updatePackageCandidateMaxTimeout
 	if maxTimeout <= 0 {
 		maxTimeout = 240 * time.Second
 	}
-	if cand.mirror != "" {
-		return remoteFetchOpts{
-			caPath:                a.updateCAPath(),
-			validateURL:           a.validateRemoteURL,
-			directTimeout:         maxTimeout,
-			idleTimeout:           updatePackageIdleTimeout,
-			tlsHandshakeTimeout:   6 * time.Second,
-			responseHeaderTimeout: 12 * time.Second,
-		}
-	}
-	if isOfficialGitHubReleaseURL(cand.url) {
-		return remoteFetchOpts{
-			caPath:                a.updateCAPath(),
-			validateURL:           a.validateRemoteURL,
-			directTimeout:         maxTimeout,
-			idleTimeout:           updatePackageIdleTimeout,
-			tlsHandshakeTimeout:   6 * time.Second,
-			responseHeaderTimeout: 10 * time.Second,
-		}
-	}
-	return remoteFetchOpts{
+	opts := remoteFetchOpts{
 		caPath:                a.updateCAPath(),
 		validateURL:           a.validateRemoteURL,
 		directTimeout:         maxTimeout,
@@ -1625,6 +1675,28 @@ func (a *App) packageCandidateFetchOpts(cand updateMirrorCandidate) remoteFetchO
 		tlsHandshakeTimeout:   6 * time.Second,
 		responseHeaderTimeout: 12 * time.Second,
 	}
+	if cand.mirror == "" && isOfficialGitHubReleaseURL(cand.url) {
+		opts.responseHeaderTimeout = 10 * time.Second
+	}
+	if hasFallback {
+		if updatePackageFallbackDialTimeout > 0 {
+			opts.directDial = dialPublicWithTimeout(updatePackageFallbackDialTimeout)
+		}
+		if updatePackageFallbackHeaderTimeout > 0 {
+			opts.tlsHandshakeTimeout = min(opts.tlsHandshakeTimeout, updatePackageFallbackHeaderTimeout)
+			opts.responseHeaderTimeout = min(opts.responseHeaderTimeout, updatePackageFallbackHeaderTimeout)
+		}
+		if updatePackageFallbackFirstByte > 0 {
+			opts.firstByteTimeout = updatePackageFallbackFirstByte
+		}
+		if updatePackageFallbackIdleTimeout > 0 && (opts.idleTimeout <= 0 || updatePackageFallbackIdleTimeout < opts.idleTimeout) {
+			opts.idleTimeout = updatePackageFallbackIdleTimeout
+		}
+		opts.slowGrace = updatePackageSlowGrace
+		opts.minSpeedBps = updatePackageMinSpeedBps
+		opts.slowMinRemaining = updatePackageSlowMinRemaining
+	}
+	return opts
 }
 
 func updateMirrorLabel(mirror string) string {
@@ -1699,11 +1771,12 @@ func (a *App) fetchManifestMirror(ctx context.Context, mirroredURL string, dst i
 }
 
 func (a *App) fetchPackageCandidateWithLimit(ctx context.Context, cand updateMirrorCandidate, limit int64, dst io.Writer) (int64, error) {
-	return a.fetchPackageCandidateWithMeta(ctx, cand, limit, 0, dst)
+	return a.fetchPackageCandidateWithMeta(ctx, cand, limit, 0, false, dst)
 }
 
-func (a *App) fetchPackageCandidateWithMeta(ctx context.Context, cand updateMirrorCandidate, limit, manifestSize int64, dst io.Writer) (int64, error) {
-	opts := a.packageCandidateFetchOpts(cand)
+func (a *App) fetchPackageCandidateWithMeta(ctx context.Context, cand updateMirrorCandidate, limit, manifestSize int64, hasFallback bool, dst io.Writer) (int64, error) {
+	opts := a.packageCandidateFetchOpts(cand, hasFallback)
+	opts.manifestSize = manifestSize
 	opts.onProgress = packageProgressCallback(ctx, manifestSize)
 	if a.opts.UpdateHTTPClient != nil {
 		if err := a.validateRemoteURL(cand.url); err != nil {
@@ -1720,7 +1793,15 @@ func (a *App) fetchPackageCandidateWithMeta(ctx context.Context, cand updateMirr
 		}
 		candCtx, candCancel := context.WithTimeout(ctx, candTimeout)
 		defer candCancel()
-		n, _, err := a.fetchRemoteAttempt(candCtx, &cp, cand.url, limit, dst, opts.idleTimeout, opts.onProgress)
+		n, _, err := a.fetchRemoteAttempt(candCtx, &cp, cand.url, limit, dst, remoteAttemptOpts{
+			firstByteTimeout: opts.firstByteTimeout,
+			idleTimeout:      opts.idleTimeout,
+			slowGrace:        opts.slowGrace,
+			minSpeedBps:      opts.minSpeedBps,
+			slowMinRemaining: opts.slowMinRemaining,
+			manifestSize:     opts.manifestSize,
+			onProgress:       opts.onProgress,
+		})
 		return n, err
 	}
 	return a.fetchRemoteWithOpts(ctx, cand.url, limit, dst, opts)
@@ -2112,75 +2193,119 @@ func buildUpdateMirrorURL(prefix, rawURL string) (string, bool) {
 }
 
 type mirrorManifestResult struct {
-	prefix string
-	man    server.UpdateManifest
-	sigErr error
-	err    error
+	source    string
+	winner    string
+	man       server.UpdateManifest
+	sigErr    error
+	directErr error
+	fatalErr  error
+	err       error
 }
 
-// fetchVerifiedManifestFromMirrors probes deduplicated mirror prefixes with
-// staggered concurrency (hedging). Fast-failing or rejected mirrors advance
-// immediately to the next prefix in order; stalled mirrors trigger the next
-// prefix after updateMirrorHedgeDelay so a single blackholed CDN cannot stall
-// update checks. Every mirror response must carry a valid Ed25519
-// manifest_signature and a policy-valid package URL.
-func (a *App) fetchVerifiedManifestFromMirrors(ctx context.Context, rawURL, pubKeyPath string, prefixes []string, directErr error) (server.UpdateManifest, string, error) {
-	mirrorCtx, cancel := context.WithCancel(ctx)
+// fetchVerifiedManifestHedged probes deduplicated manifest sources (canonical
+// direct GitHub + mirrors) with staggered concurrency (hedging). Fast-failing
+// or rejected sources advance immediately to the next source in order; stalled
+// sources trigger the next source after updateMirrorHedgeDelay so a blackholed
+// CDN or blocked direct link cannot stall update checks.
+//
+// Security invariants:
+//   - Any mirror response must carry a valid Ed25519 manifest_signature and a
+//     policy-valid package URL.
+//   - If the canonical direct origin responds with an unparseable, tampered,
+//     or policy-violating manifest (or hits errFeedPolicy), we fail closed
+//     immediately and cancel all remaining sources without trusting mirrors.
+func (a *App) fetchVerifiedManifestHedged(ctx context.Context, rawURL, pubKeyPath string, sources []string) (server.UpdateManifest, string, error) {
+	hedgeCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
 		cancel()
 		wg.Wait()
 	}()
 
-	resCh := make(chan mirrorManifestResult, len(prefixes))
-	launch := func(prefix string) {
-		mirrored, ok := buildUpdateMirrorURL(prefix, rawURL)
+	resCh := make(chan mirrorManifestResult, len(sources))
+	launch := func(source string) {
+		if source == "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var buf bytes.Buffer
+				if _, err := a.fetchManifestCanonical(hedgeCtx, rawURL, &buf); err != nil {
+					if errors.Is(err, errFeedPolicy) {
+						resCh <- mirrorManifestResult{source: "", fatalErr: err, err: err}
+						return
+					}
+					if a.log != nil && hedgeCtx.Err() == nil {
+						a.log.Printf("update: direct manifest fetch failed: %v", err)
+					}
+					resCh <- mirrorManifestResult{source: "", directErr: err, err: err}
+					return
+				}
+				man, err := parseUpdateManifest(buf.Bytes())
+				if err != nil {
+					resCh <- mirrorManifestResult{source: "", fatalErr: err, err: err}
+					return
+				}
+				if err := verifyManifestSignature(man, pubKeyPath); err != nil {
+					resCh <- mirrorManifestResult{source: "", fatalErr: err, err: err}
+					return
+				}
+				if err := a.validateRemoteURL(man.URL); err != nil {
+					wrapped := fmt.Errorf("发布清单安装包地址无效: %w", err)
+					resCh <- mirrorManifestResult{source: "", fatalErr: wrapped, err: wrapped}
+					return
+				}
+				resCh <- mirrorManifestResult{source: "", winner: updateSourceDirect, man: man}
+			}()
+			return
+		}
+
+		mirrored, ok := buildUpdateMirrorURL(source, rawURL)
 		if !ok {
-			resCh <- mirrorManifestResult{prefix: prefix, err: errors.New("不支持该发布地址的官方加速映射")}
+			resCh <- mirrorManifestResult{source: source, err: errors.New("不支持该发布地址的官方加速映射")}
 			return
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var mbuf bytes.Buffer
-			if _, err := a.fetchManifestMirror(mirrorCtx, mirrored, &mbuf); err != nil {
-				if a.log != nil && mirrorCtx.Err() == nil {
-					a.log.Printf("update: manifest mirror %s fetch failed: %v", prefix, err)
+			if _, err := a.fetchManifestMirror(hedgeCtx, mirrored, &mbuf); err != nil {
+				if a.log != nil && hedgeCtx.Err() == nil {
+					a.log.Printf("update: manifest mirror %s fetch failed: %v", source, err)
 				}
-				resCh <- mirrorManifestResult{prefix: prefix, err: err}
+				resCh <- mirrorManifestResult{source: source, err: err}
 				return
 			}
 			man, err := parseUpdateManifest(mbuf.Bytes())
 			if err != nil {
 				if a.log != nil {
-					a.log.Printf("update: manifest mirror %s parse failed: %v", prefix, err)
+					a.log.Printf("update: manifest mirror %s parse failed: %v", source, err)
 				}
-				resCh <- mirrorManifestResult{prefix: prefix, err: err}
+				resCh <- mirrorManifestResult{source: source, err: err}
 				return
 			}
 			if strings.TrimSpace(man.ManifestSignature) == "" {
 				sigErr := errors.New("镜像返回的发布清单缺少 Ed25519 签名（manifest_signature）")
 				if a.log != nil {
-					a.log.Printf("update: manifest mirror %s rejected: missing manifest_signature", prefix)
+					a.log.Printf("update: manifest mirror %s rejected: missing manifest_signature", source)
 				}
-				resCh <- mirrorManifestResult{prefix: prefix, sigErr: sigErr, err: sigErr}
+				resCh <- mirrorManifestResult{source: source, sigErr: sigErr, err: sigErr}
 				return
 			}
 			if err := verifyManifestSignature(man, pubKeyPath); err != nil {
 				if a.log != nil {
-					a.log.Printf("update: manifest mirror %s rejected: %v", prefix, err)
+					a.log.Printf("update: manifest mirror %s rejected: %v", source, err)
 				}
-				resCh <- mirrorManifestResult{prefix: prefix, sigErr: err, err: err}
+				resCh <- mirrorManifestResult{source: source, sigErr: err, err: err}
 				return
 			}
 			if err := a.validateRemoteURL(man.URL); err != nil {
 				if a.log != nil {
-					a.log.Printf("update: manifest mirror %s rejected invalid package url: %v", prefix, err)
+					a.log.Printf("update: manifest mirror %s rejected invalid package url: %v", source, err)
 				}
-				resCh <- mirrorManifestResult{prefix: prefix, err: err}
+				resCh <- mirrorManifestResult{source: source, err: err}
 				return
 			}
-			resCh <- mirrorManifestResult{prefix: prefix, man: man}
+			resCh <- mirrorManifestResult{source: source, winner: source, man: man}
 		}()
 	}
 
@@ -2216,15 +2341,15 @@ func (a *App) fetchVerifiedManifestFromMirrors(ctx context.Context, rawURL, pubK
 	nextIdx := 0
 	inFlight := 0
 	startNext := func() {
-		if nextIdx >= len(prefixes) || ctx.Err() != nil {
+		if nextIdx >= len(sources) || ctx.Err() != nil {
 			stopHedge()
 			return
 		}
-		prefix := prefixes[nextIdx]
+		source := sources[nextIdx]
 		nextIdx++
 		inFlight++
-		launch(prefix)
-		if nextIdx < len(prefixes) {
+		launch(source)
+		if nextIdx < len(sources) {
 			armHedge()
 		} else {
 			stopHedge()
@@ -2232,26 +2357,55 @@ func (a *App) fetchVerifiedManifestFromMirrors(ctx context.Context, rawURL, pubK
 	}
 
 	startNext()
-	var lastSigErr error
+	var (
+		lastSigErr error
+		directErr  error
+		lastErr    error
+	)
 	for inFlight > 0 {
 		select {
 		case res := <-resCh:
 			inFlight--
+			if res.fatalErr != nil {
+				stopHedge()
+				cancel()
+				return server.UpdateManifest{}, "", res.fatalErr
+			}
 			if res.err == nil {
-				if a.log != nil {
-					a.log.Printf("update: manifest verified via mirror %s", res.prefix)
+				stopHedge()
+				cancel()
+				// A direct response may already be under validation when a
+				// mirror wins. Honor a policy or signature failure even then.
+				for range inFlight {
+					if other := <-resCh; other.fatalErr != nil {
+						return server.UpdateManifest{}, "", other.fatalErr
+					}
 				}
-				return res.man, res.prefix, nil
+				if err := ctx.Err(); err != nil {
+					return server.UpdateManifest{}, "", err
+				}
+				if a.log != nil {
+					if res.winner == updateSourceDirect {
+						a.log.Printf("update: manifest verified via direct GitHub")
+					} else {
+						a.log.Printf("update: manifest verified via mirror %s", res.winner)
+					}
+				}
+				return res.man, res.winner, nil
 			}
 			if res.sigErr != nil {
 				lastSigErr = res.sigErr
 			}
-			if nextIdx < len(prefixes) && ctx.Err() == nil {
+			if res.directErr != nil {
+				directErr = res.directErr
+			}
+			lastErr = res.err
+			if nextIdx < len(sources) && ctx.Err() == nil {
 				startNext()
 			}
 		case <-hedgeCh:
 			hedgeCh = nil
-			if nextIdx < len(prefixes) && ctx.Err() == nil {
+			if nextIdx < len(sources) && ctx.Err() == nil {
 				startNext()
 			}
 		case <-ctx.Done():
@@ -2260,13 +2414,25 @@ func (a *App) fetchVerifiedManifestFromMirrors(ctx context.Context, rawURL, pubK
 			if lastSigErr != nil {
 				return server.UpdateManifest{}, "", lastSigErr
 			}
-			return server.UpdateManifest{}, "", directErr
+			if directErr != nil {
+				return server.UpdateManifest{}, "", directErr
+			}
+			if lastErr != nil {
+				return server.UpdateManifest{}, "", lastErr
+			}
+			return server.UpdateManifest{}, "", ctx.Err()
 		}
 	}
 	if lastSigErr != nil {
 		return server.UpdateManifest{}, "", lastSigErr
 	}
-	return server.UpdateManifest{}, "", directErr
+	if directErr != nil {
+		return server.UpdateManifest{}, "", directErr
+	}
+	if lastErr != nil {
+		return server.UpdateManifest{}, "", lastErr
+	}
+	return server.UpdateManifest{}, "", errors.New("下载失败，请检查路由器联网、DNS、时间及 HTTPS 证书")
 }
 
 func hasOfficialUpdateCDN(prefixes []string) string {
@@ -2279,65 +2445,22 @@ func hasOfficialUpdateCDN(prefixes []string) string {
 }
 
 // fetchVerifiedUpdateManifest fetches and verifies an update manifest. For
-// official GitHub Releases URLs, when defaultOfficialUpdateCDNBase is present
-// in updateMirrorPrefixes, it tries the official CDN first (requiring a valid
-// Ed25519 manifest_signature). If that fails or is unsigned, it falls back to
-// the canonical rawURL directly, and finally hedges across any remaining
-// mirrors in updateMirrorPrefixes.
+// official GitHub Releases URLs, it hedges across the official CDN, canonical
+// direct GitHub, and built-in mirrors (ordered direct-first when
+// Update.PreferDirect is enabled, otherwise CDN -> direct -> remaining mirrors).
+// Non-official custom URLs are always fetched directly without mirrors.
 func (a *App) fetchVerifiedUpdateManifest(ctx context.Context, rawURL, pubKeyPath string) (server.UpdateManifest, string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if err := a.validateRemoteURL(rawURL); err != nil {
 		return server.UpdateManifest{}, "", err
 	}
 
-	var triedCDN string
-	var cdnSigErr error
-	if isOfficialGitHubReleaseURL(rawURL) {
-		if cdn := hasOfficialUpdateCDN(updateMirrorPrefixes); cdn != "" {
-			if cdnURL, ok := buildUpdateMirrorURL(cdn, rawURL); ok {
-				triedCDN = cdn
-				var cdnBuf bytes.Buffer
-				if _, err := a.fetchManifestMirror(ctx, cdnURL, &cdnBuf); err != nil {
-					if ctx.Err() != nil {
-						return server.UpdateManifest{}, "", ctx.Err()
-					}
-					if a.log != nil {
-						a.log.Printf("update: official CDN manifest %s fetch failed: %v", cdn, err)
-					}
-				} else {
-					man, err := parseUpdateManifest(cdnBuf.Bytes())
-					if err != nil {
-						if a.log != nil {
-							a.log.Printf("update: official CDN manifest %s parse failed: %v", cdn, err)
-						}
-					} else if strings.TrimSpace(man.ManifestSignature) == "" {
-						cdnSigErr = errors.New("官方加速返回的发布清单缺少 Ed25519 签名（manifest_signature）")
-						if a.log != nil {
-							a.log.Printf("update: official CDN manifest %s rejected: missing manifest_signature", cdn)
-						}
-					} else if err := verifyManifestSignature(man, pubKeyPath); err != nil {
-						cdnSigErr = err
-						if a.log != nil {
-							a.log.Printf("update: official CDN manifest %s rejected: %v", cdn, err)
-						}
-					} else if err := a.validateRemoteURL(man.URL); err != nil {
-						if a.log != nil {
-							a.log.Printf("update: official CDN manifest %s rejected invalid package url: %v", cdn, err)
-						}
-					} else {
-						if a.log != nil {
-							a.log.Printf("update: manifest verified via mirror %s", cdn)
-						}
-						return man, cdn, nil
-					}
-				}
-			}
+	if !isOfficialGitHubReleaseURL(rawURL) {
+		var buf bytes.Buffer
+		_, directErr := a.fetchManifestCanonical(ctx, rawURL, &buf)
+		if directErr != nil {
+			return server.UpdateManifest{}, "", directErr
 		}
-	}
-
-	var buf bytes.Buffer
-	_, directErr := a.fetchManifestCanonical(ctx, rawURL, &buf)
-	if directErr == nil {
 		man, err := parseUpdateManifest(buf.Bytes())
 		if err != nil {
 			return server.UpdateManifest{}, "", err
@@ -2354,27 +2477,46 @@ func (a *App) fetchVerifiedUpdateManifest(ctx context.Context, rawURL, pubKeyPat
 		return man, "", nil
 	}
 
-	if errors.Is(directErr, errFeedPolicy) || ctx.Err() != nil || !isOfficialGitHubReleaseURL(rawURL) {
-		return server.UpdateManifest{}, "", directErr
+	preferDirect := a.PreferDirectGitHub()
+	sources := make([]string, 0, len(updateMirrorPrefixes)+1)
+	seen := make(map[string]bool, len(updateMirrorPrefixes)+1)
+	addSource := func(src string) {
+		key := src
+		if key != "" {
+			key = normalizeUpdateMirrorPrefix(key)
+			if key == "" {
+				return
+			}
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		if src != "" {
+			src = normalizeUpdateMirrorPrefix(src)
+		}
+		sources = append(sources, src)
 	}
 
-	seen := make(map[string]bool, len(updateMirrorPrefixes))
-	prefixes := make([]string, 0, len(updateMirrorPrefixes))
+	cdn := hasOfficialUpdateCDN(updateMirrorPrefixes)
+	if preferDirect {
+		addSource("")
+		if cdn != "" {
+			addSource(cdn)
+		}
+	} else {
+		if cdn != "" {
+			addSource(cdn)
+		}
+		addSource("")
+	}
 	for _, rawPrefix := range updateMirrorPrefixes {
-		prefix := normalizeUpdateMirrorPrefix(rawPrefix)
-		if prefix == "" || seen[prefix] || (triedCDN != "" && strings.EqualFold(prefix, triedCDN)) {
-			continue
+		if prefix := normalizeUpdateMirrorPrefix(rawPrefix); prefix != "" {
+			addSource(prefix)
 		}
-		seen[prefix] = true
-		prefixes = append(prefixes, prefix)
 	}
-	if len(prefixes) == 0 {
-		if cdnSigErr != nil {
-			return server.UpdateManifest{}, "", cdnSigErr
-		}
-		return server.UpdateManifest{}, "", directErr
-	}
-	return a.fetchVerifiedManifestFromMirrors(ctx, rawURL, pubKeyPath, prefixes, directErr)
+	return a.fetchVerifiedManifestHedged(ctx, rawURL, pubKeyPath, sources)
 }
 
 type updateMirrorCandidate struct {
@@ -2397,7 +2539,12 @@ func (a *App) fetchUpdatePackageWithMirrorsAndLimit(ctx context.Context, targetU
 func (a *App) fetchUpdatePackageWithMirrorsAndMeta(ctx context.Context, targetURL, expectedSHA, preferredMirror string, limit, manifestSize int64, dst *os.File) (int64, error) {
 	targetURL = strings.TrimSpace(targetURL)
 	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
-	preferredMirror = normalizeUpdateMirrorPrefix(preferredMirror)
+	directPreferred := strings.TrimSpace(preferredMirror) == updateSourceDirect
+	if directPreferred {
+		preferredMirror = ""
+	} else {
+		preferredMirror = normalizeUpdateMirrorPrefix(preferredMirror)
+	}
 	hooks := server.UpdateProgressFromContext(ctx)
 
 	var candidates []updateMirrorCandidate
@@ -2412,13 +2559,27 @@ func (a *App) fetchUpdatePackageWithMirrorsAndMeta(ctx context.Context, targetUR
 	}
 
 	if isOfficialGitHubReleaseURL(targetURL) && isSHA256Hex(expectedSHA) {
-		if preferredMirror != "" {
+		preferDirect := a.PreferDirectGitHub()
+		switch {
+		case directPreferred:
+			// Stage 1 won via direct GitHub (e.g. CDN failed/stalled or user prefers direct):
+			// keep direct first so stage 2 never re-stalls on the mirror that just lost.
+			addCandidate("")
+		case preferredMirror != "":
 			addCandidate(preferredMirror)
 		}
-		if cdn := hasOfficialUpdateCDN(updateMirrorPrefixes); cdn != "" {
-			addCandidate(cdn)
+		cdn := hasOfficialUpdateCDN(updateMirrorPrefixes)
+		if preferDirect || directPreferred {
+			addCandidate("")
+			if cdn != "" {
+				addCandidate(cdn)
+			}
+		} else {
+			if cdn != "" {
+				addCandidate(cdn)
+			}
+			addCandidate("")
 		}
-		addCandidate("")
 		for _, rawPrefix := range updateMirrorPrefixes {
 			if prefix := normalizeUpdateMirrorPrefix(rawPrefix); prefix != "" {
 				addCandidate(prefix)
@@ -2460,7 +2621,8 @@ func (a *App) fetchUpdatePackageWithMirrorsAndMeta(ctx context.Context, targetUR
 				p.StalledSec = 0
 			})
 		}
-		n, err := a.fetchPackageCandidateWithMeta(ctx, cand, limit, manifestSize, dst)
+		hasFallback := i < len(candidates)-1
+		n, err := a.fetchPackageCandidateWithMeta(ctx, cand, limit, manifestSize, hasFallback, dst)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				return 0, context.Canceled
@@ -4147,6 +4309,12 @@ func (a *App) DeleteUpdateBackup(ctx context.Context) (server.UpdateResult, erro
 	return server.UpdateResult{OK: true, Pending: false, FreedBytes: freed, State: state}, nil
 }
 
+// PreferDirectGitHub reports whether online updates and plugin marketplace
+// downloads should prefer direct GitHub connections before mirror fallback.
+func (a *App) PreferDirectGitHub() bool {
+	return a.store.Get().Update.PreferDirectOrDefault()
+}
+
 func (a *App) UpdateStatus() server.UpdateStatus {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
@@ -4162,6 +4330,7 @@ func (a *App) UpdateStatus() server.UpdateStatus {
 		DefaultManifestURL: config.DefaultUpdateManifestURL,
 		OnlineEnabled:      cfg.Update.OnlineEnabledOrDefault(),
 		AutoCheck:          cfg.Update.AutoCheckOrDefault(),
+		PreferDirect:       cfg.Update.PreferDirectOrDefault(),
 	}
 	curInfo, hasCur := regularFile(out.PackagePath)
 	if hasCur {
@@ -4249,6 +4418,14 @@ func (a *App) UpdateSettings(_ context.Context, patch server.UpdateSettingsPatch
 			if v && !c.Update.OnlineEnabledOrDefault() {
 				t := true
 				c.Update.OnlineEnabled = &t
+			}
+		}
+		if patch.PreferDirect != nil {
+			v := *patch.PreferDirect
+			if v {
+				c.Update.PreferDirect = &v
+			} else {
+				c.Update.PreferDirect = nil
 			}
 		}
 		if patch.ManifestURL != nil {
