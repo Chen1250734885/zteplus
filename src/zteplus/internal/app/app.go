@@ -691,7 +691,10 @@ func (a *App) verifyStartupEngine(ctx context.Context) error {
 // and ARP/LinkMeter classification. Explicit dataplane.wan_port takes highest
 // priority; otherwise Linux bridge membership (/sys/class/net/<br>/brif) is
 // checked to auto-detect blind-mate WAN remapping (e.g. SR7410 ONT on eth4).
-// When resolved, ports is updated in place so display and switch stats match.
+// If the firmware-declared wan_lport is confirmed to be inside the LAN bridge
+// and no unique non-bridge physical uplink exists, source is "unverified" and
+// ports has its WAN role cleared so callers fall back to logical counters
+// instead of misattributing a LAN port as WAN.
 func resolveStartupWANPort(fs hwprofile.FSReader, dp config.DataplaneConfig, ports []hwprofile.EthPort) (activeWAN, source, ignored string) {
 	origWAN := hwprofile.WANPortName(ports)
 	if port := strings.TrimSpace(dp.WanPort); port != "" {
@@ -702,6 +705,10 @@ func resolveStartupWANPort(fs hwprofile.FSReader, dp config.DataplaneConfig, por
 	}
 	if detected, ok := hwprofile.DetectBridgeWANPort(fs, dp.BrIface, ports); ok && hwprofile.ApplyWANPort(ports, detected) {
 		return detected, "bridge", ""
+	}
+	if origWAN != "" && hwprofile.IsBridgeMember(fs, dp.BrIface, origWAN) {
+		hwprofile.ClearWANPort(ports)
+		return "", "unverified", ""
 	}
 	return origWAN, "", ""
 }
@@ -739,12 +746,17 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 				a.log.Printf("dataplane: auto-detected WAN port %s via %s bridge membership (wan_lport was %s)",
 					activeWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"), firstNonEmpty(origWAN, "unset"))
 			}
+		case "unverified":
+			hw.ExplicitWANPort = false
+			a.log.Printf("dataplane: declared WAN port %s is bridged in %s without a unique uplink; falling back to logical WAN counters",
+				origWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"))
 		case "ignored":
 			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
 		}
-		if activeWAN != origWAN && activeWAN != "" {
+		if activeWAN != origWAN || source == "unverified" {
 			a.hwMu.Lock()
 			a.hw.Ports = slices.Clone(hw.Ports)
+			a.hw.ExplicitWANPort = hw.ExplicitWANPort
 			a.hwMu.Unlock()
 		}
 		if activeWAN != "" {

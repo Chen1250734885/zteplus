@@ -903,3 +903,40 @@ func WANPortName(ports []EthPort) string {
 	}
 	return ""
 }
+
+// ClearWANPort marks every mapped ethN port as "lan" so switch-based WAN
+// accounting falls back to logical interfaces (ppp0/nbif0) when the declared
+// wan_lport is bridged but no unique physical uplink can be proven.
+func ClearWANPort(ports []EthPort) {
+	for i := range ports {
+		if isEthPortName(ports[i].Name) {
+			ports[i].Role = "lan"
+		}
+	}
+}
+
+// IsBridgeMember reports whether iface currently appears in
+// /sys/class/net/<brIface>/brif/.
+func IsBridgeMember(fs FSReader, brIface, iface string) bool {
+	iface = strings.TrimSpace(iface)
+	if iface == "" {
+		return false
+	}
+	if fs == nil {
+		fs = OSReader{}
+	}
+	brIface = strings.TrimSpace(brIface)
+	if brIface == "" {
+		brIface = "br0"
+	}
+	entries, err := fs.ReadDir(filepath.Join("/sys/class/net", brIface, "brif"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == iface {
+			return true
+		}
+	}
+	return false
+}

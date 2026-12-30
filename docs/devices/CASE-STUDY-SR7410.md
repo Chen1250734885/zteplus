@@ -49,6 +49,10 @@ BE7200 Pro+ 与 BE5100 虽然同属中兴自研主控家族，但外围硬件几
   - `ParseARP`（[`src/zteplus/internal/stewards/devicepolicy.go`](../../src/zteplus/internal/stewards/devicepolicy.go)）显式过滤 `nbif*`、`eth0`、`ppp*`、`nas*`、`wan*`、`tun*` 等非局域网桥接口；
   - `netmon`（[`src/zteplus/internal/stewards/netmon.go`](../../src/zteplus/internal/stewards/netmon.go)）在未命中 `ppp*` 时优先探测活跃的 `nbif*` 逻辑 WAN 接口，避免被物理口 `eth0` 遮蔽。
 
+### 坑 3b：双 2.5G 盲插时 `wan_lport` 与真实 WAN 口不符（Issue #59）
+- **现象**：光猫接在 1G 口（如 `eth4`）、双 2.5G 口（`eth0`/`eth1`）均接内网设备时，`/proc/capability/ethernetmac` 的 `wan_lport` 仍静态声明 `eth0`，导致 WAN 交换口统计镜像 `eth0` 上的内网设备，同时 `eth0` 上的设备丢失 `port` 级实时速率。
+- **修复**：启动时按「手动配置 `dataplane.wan_port`（`eth0`..`eth8`）> LAN 网桥 `/sys/class/net/<br>/brif/` 成员自动识别 > `wan_lport`」确定物理 WAN 口并同步更新 `hw.Ports`、`SwitchStats`、`DeviceRegistry` ARP 过滤与 `LinkMeter`；若 `wan_lport` 声明口已在网桥内且无法唯一确定桥外物理 WAN 口，则主动关闭物理口 WAN 统计并回退 `ppp0`/`nbif0` 逻辑口（感谢 `@Chen1250734885` 的 PR #60 / #64 与 SR7410 实机验证）。
+
 ### 坑 4：`/sys/class/net/eth*/speed` 未实现，且物理内存与 `MemTotal` 差 360 MiB
 - **现象 A（物理口速率）**：SR7410 的 5 个物理网口（`eth0`–`eth4`）内核驱动未暴露 sysfs `speed` 节点（读取报错），仅提供 `carrier`（`1`/`0`）与 `operstate`。
   - **解法**：从 `/proc/capability/ethernetmac` 读取静态物理速率表（`eth0`/`eth1` `2500Mbps`，`eth2`–`eth4` `1000Mbps`）与 `wan_lport`，再叠加 `/sys/class/net/<iface>/carrier` 拿到实时插拔状态。

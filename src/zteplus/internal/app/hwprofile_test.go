@@ -402,6 +402,16 @@ func TestResolveStartupWANPortPrecedenceAndDiagnostics(t *testing.T) {
 		t.Fatalf("ignored override = (%q, %q, %q) ports=%+v", wan, src, ign, ports)
 	}
 
+	// 3b. Declared WAN bridged in br0 with ambiguous non-bridge uplinks fails closed (unverified).
+	ambigFS := fakeBridgeFS{dirs: map[string][]string{
+		"/sys/class/net/br0/brif": {"eth0", "eth2", "eth3", "wlan0"},
+	}}
+	ports = makePorts()
+	wan, src, ign = resolveStartupWANPort(ambigFS, config.DataplaneConfig{BrIface: "br0"}, ports)
+	if wan != "" || src != "unverified" || ign != "" || hwprofile.WANPortName(ports) != "" {
+		t.Fatalf("unverified bridged WAN = (%q, %q, %q) ports=%+v", wan, src, ign, ports)
+	}
+
 	// 4. ExportDiagnostics includes ports and explicit_wan_port for blind-mate triage.
 	dir := t.TempDir()
 	hw := hwprofile.Profile{
