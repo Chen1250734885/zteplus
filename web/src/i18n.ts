@@ -177,8 +177,8 @@ export const t = {
   ranking: '在线设备流量',
   dailyRatio: '今日上下行比',
   estimate: '估算',
-  estimateHelp: '无线与单设备有线口显示实时速率，含局域网流量；≈ 仅按公网活跃连接占比粗略估算，非单设备真实网速。',
-  estimateRateTitle: '仅按公网活跃连接数占比粗略估算，非该设备真实实时网速',
+  estimateHelp: '实时速率含设备之间的传输；带 ≈ 的数字是按公网连接占比估算的，仅供参考。外网与内网流量拆分见「流量监控 → 按设备累计流量」。',
+  estimateRateTitle: '该设备没有独立速率计数，此数字按公网连接占比估算，仅供参考',
   adblockProgressDefault: '正在下载、去重并写入规则…',
   roles: {
     adblock_only: '域名过滤 + 原厂直连',

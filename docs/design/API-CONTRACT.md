@@ -74,6 +74,7 @@ go run -tags devmock . --dev-mock --listen 127.0.0.1:9099
 * **`GET /api/v1/telemetry/live?limit=60`**：最近 `1..120` 个实时采样点。
 * **`GET /api/v1/traffic/devices?days=1..30`**：按 MAC 跨 Wi-Fi 重连累计的设备上下行流量（本地滚动保留 30 天，含 `upload_ratio`、`pcdn_suspect`、`possible_local_transfer`、`traffic_scope`、`wan_total_rx_bytes`/`wan_total_tx_bytes`、`last_exported_at` 与 7 天导出提醒 `export_overdue`；链路层来源 `"wifi"`/`"port"`/`"mixed"` 标注 `traffic_scope="lan_and_wan"`，当 `wan_total_tx_bytes > 0` 且设备发送量超 `1.2×` WAN 发送总量时标记 `possible_local_transfer=true`，且仅在 WAN 遥测无缺口地连续覆盖请求自然日窗口全部 15 分钟桶且低于阈值时清除 `pcdn_suspect`，避免把 NAS 局域网传输误判为 PCDN）。
 * **`GET | POST /api/v1/traffic/devices/export?days=1..30&format=csv|json`**：导出按设备累计流量报表（CSV 带 UTF-8 BOM 与公式注入转义；JSON 附按日明细 `daily`）；`GET` 为只读下载，`POST`（需 CSRF）同步更新 `last_exported_at` 并重置 7 天提醒。
+* **`POST /api/v1/traffic/wan-breakdown`**（需 CSRF，body `{"enabled":true|false}`）：开关「外网流量拆分」。开启时写内存态 `nf_conntrack_acct=1` 并每 5 秒采样 `/proc/net/nf_conntrack`，按 5-tuple 增量统计各设备外网字节（估算级，累计为 `wan_rx_bytes`/`wan_tx_bytes`，内网 ≈ 设备总量 − 外网）；关闭恢复 `nf_conntrack_acct=0` 并停止采样。内核不支持时返回 409 `wan_breakdown_unsupported`；开关状态持久化在 `config.traffic.wan_breakdown`（默认 `false`），`GET /api/v1/traffic/devices` 返回 `wan_breakdown{enabled,supported,source,active_flows}`，CSV 末尾追加外网下载/上传两列。
 
 ---
 

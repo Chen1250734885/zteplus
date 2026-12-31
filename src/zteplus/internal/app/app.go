@@ -58,6 +58,10 @@ type Options struct {
 	// Plane overrides the iptables engine.  Production leaves it nil; tests
 	// inject a fake so no real kernel is touched.
 	Plane Plane
+	// ConntrackPath/ConntrackAcctPath override /proc/net/nf_conntrack and
+	// /proc/sys/net/netfilter/nf_conntrack_acct (tests).
+	ConntrackPath     string
+	ConntrackAcctPath string
 	// PluginDecompressor overrides payload.xz extraction (tests).
 	PluginDecompressor Decompressor
 	// PluginDir/PluginConfigDir override the on-flash plugin locations.  They
@@ -154,6 +158,8 @@ type App struct {
 	devTrafficPath string
 	devTrafficMu   sync.Mutex
 	devTrafficSave time.Time
+	wanAcct        *stewards.WANAccounting
+	wanAcctLastErr string
 	telemetry      *stewards.TelemetryStore
 	teleState      telemetryRuntimeState
 	ip6NeighRunner func(context.Context) ([]byte, error)
@@ -427,6 +433,17 @@ func New(opts Options) (*App, error) {
 	a.devTrafficPath = filepath.Join(filepath.Dir(store.Path()), "device-traffic.json.gz")
 	if err := a.devTraffic.Load(a.devTrafficPath); err != nil {
 		a.log.Printf("device traffic ledger load skipped: %v", err)
+	}
+	a.wanAcct = stewards.NewWANAccounting(stewards.WANAccountingOptions{
+		ProcPath: opts.ConntrackPath,
+		AcctPath: opts.ConntrackAcctPath,
+	})
+	if cfg.Traffic.WANBreakdown {
+		if err := a.wanAcct.Enable(); err != nil {
+			a.log.Printf("wan breakdown: %v (falling back to total-traffic accounting)", err)
+		} else {
+			a.log.Printf("wan breakdown: enabled per-connection WAN accounting")
+		}
 	}
 	a.telemetry = stewards.NewTelemetryStore(a.hw.Tier, a.now)
 	a.links.OnDelta = func(mac string, rxBytes, txBytes uint64, source string, at time.Time) {
@@ -858,6 +875,7 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	// 7. Background loops.
 	go a.automationLoop(ctx)
 	go a.monitorLoop(ctx)
+	go a.wanAccountLoop(ctx)
 	go a.deviceLoop(ctx)
 	go a.feedLoop(ctx)
 	go a.reconcileLoop(ctx)
@@ -1013,7 +1031,12 @@ func (a *App) DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficR
 		days = 7
 	}
 	wanRx, wanTx, wanComplete := a.windowWANTotals(days)
-	return a.devTraffic.ReportWithWANCoverage(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily, wanRx, wanTx, wanComplete)
+	rep := a.devTraffic.ReportWithWANCoverage(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily, wanRx, wanTx, wanComplete)
+	if a.wanAcct != nil {
+		st := a.wanAcct.Status()
+		rep.WANBreakdown = &st
+	}
+	return rep
 }
 
 // MarkDeviceTrafficExported records a manual export timestamp and persists the
