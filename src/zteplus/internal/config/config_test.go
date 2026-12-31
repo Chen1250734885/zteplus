@@ -472,3 +472,36 @@ func TestAutoUpdateConfigDefaultsValidateAndClone(t *testing.T) {
 		t.Fatal("cloning Update.AutoUpdate mutated original")
 	}
 }
+
+func TestTrafficWANBreakdownConfigDefaultsOffAndRoundTrips(t *testing.T) {
+	c := Default()
+	if c.Traffic.WANBreakdown {
+		t.Fatal("traffic.wan_breakdown must default to false")
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("defaults with traffic section invalid: %v", err)
+	}
+	c.Traffic.WANBreakdown = true
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"traffic":{"wan_breakdown":true}`) {
+		t.Fatalf("wan_breakdown not serialized: %s", data)
+	}
+	var back Config
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.Traffic.WANBreakdown {
+		t.Fatal("wan_breakdown lost after JSON round-trip")
+	}
+	c.Traffic.WANBreakdown = false
+	data, err = json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "wan_breakdown") {
+		t.Fatalf("disabled wan_breakdown should be omitted: %s", data)
+	}
+}

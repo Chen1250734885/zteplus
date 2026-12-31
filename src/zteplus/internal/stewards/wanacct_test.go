@@ -1,0 +1,187 @@
+package stewards
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeTestConntrack(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write conntrack fixture: %v", err)
+	}
+}
+
+func readTestAcct(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read acct: %v", err)
+	}
+	return string(b)
+}
+
+const testWANConntrack = `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=8 bytes=9000 [ASSURED] mark=0 use=1
+ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=192.168.5.10 sport=50000 dport=445 packets=5 bytes=50000 src=192.168.5.10 dst=192.168.5.23 sport=445 dport=50000 packets=4 bytes=40000 [ASSURED] mark=0 use=1
+ipv4     2 tcp      6 119 SYN_SENT src=192.168.5.24 dst=1.1.1.1 sport=40000 dport=443 packets=1 bytes=60 [UNREPLIED] src=1.1.1.1 dst=192.168.5.24 sport=443 dport=40000 packets=0 bytes=0 mark=0 use=1
+ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport=52000 dport=443 packets=2 bytes=200 src=2606:4700::1111 dst=2408:1::2 sport=443 dport=52000 packets=2 bytes=1800 [ASSURED] mark=0 use=1
+`
+
+func TestWANAccountingEnableScanDisable(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "nf_conntrack_acct")
+	procPath := filepath.Join(dir, "nf_conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConntrack(t, procPath, testWANConntrack)
+
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath})
+	if !w.Probe() {
+		t.Fatal("Probe should report supported with acct file present")
+	}
+	st := w.Status()
+	if st.Enabled || !st.Supported || st.Source != "" {
+		t.Fatalf("initial status mismatch: %+v", st)
+	}
+
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if got := readTestAcct(t, acctPath); got != "1\n" {
+		t.Fatalf("acct after Enable = %q, want 1", got)
+	}
+	st = w.Status()
+	if !st.Enabled || !st.Supported || st.Source != "conntrack-acct" {
+		t.Fatalf("enabled status mismatch: %+v", st)
+	}
+
+	// First scan credits each WAN flow's full current bytes, splits upload
+	// (original) vs download (reply), and ignores LAN + unreplied flows.
+	deltas, err := w.Scan()
+	if err != nil {
+		t.Fatalf("Scan 1: %v", err)
+	}
+	byIP := map[string]WANFlowDelta{}
+	for _, d := range deltas {
+		byIP[d.IP] = d
+	}
+	if len(byIP) != 2 {
+		t.Fatalf("Scan 1 IPs = %+v, want 2 WAN sources", byIP)
+	}
+	if d := byIP["192.168.5.23"]; d.RxBytes != 9000 || d.TxBytes != 1000 {
+		t.Fatalf("Scan 1 v4 delta = %+v, want rx=9000 tx=1000", d)
+	}
+	if d := byIP["2408:1::2"]; d.RxBytes != 1800 || d.TxBytes != 200 {
+		t.Fatalf("Scan 1 v6 delta = %+v, want rx=1800 tx=200", d)
+	}
+	if _, ok := byIP["192.168.5.24"]; ok {
+		t.Fatal("unreplied flow must not be credited as WAN")
+	}
+	if _, ok := byIP["192.168.5.10"]; ok {
+		t.Fatal("LAN-to-LAN flow must not be credited as WAN")
+	}
+	if st := w.Status(); st.ActiveFlows != 2 {
+		t.Fatalf("ActiveFlows = %d, want 2", st.ActiveFlows)
+	}
+
+	// Second scan: only growth is credited; unchanged IPv6 flow yields nothing;
+	// a newly replied flow is credited in full.
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=15 bytes=1500 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=12 bytes=12000 [ASSURED] mark=0 use=1
+ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.24 dst=1.1.1.1 sport=40000 dport=443 packets=2 bytes=300 src=1.1.1.1 dst=192.168.5.24 sport=443 dport=40000 packets=2 bytes=700 [ASSURED] mark=0 use=1
+ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport=52000 dport=443 packets=2 bytes=200 src=2606:4700::1111 dst=2408:1::2 sport=443 dport=52000 packets=2 bytes=1800 [ASSURED] mark=0 use=1
+`)
+	deltas, err = w.Scan()
+	if err != nil {
+		t.Fatalf("Scan 2: %v", err)
+	}
+	byIP = map[string]WANFlowDelta{}
+	for _, d := range deltas {
+		byIP[d.IP] = d
+	}
+	if len(byIP) != 2 {
+		t.Fatalf("Scan 2 IPs = %+v, want 2", byIP)
+	}
+	if d := byIP["192.168.5.23"]; d.RxBytes != 3000 || d.TxBytes != 500 {
+		t.Fatalf("Scan 2 growth delta = %+v, want rx=3000 tx=500", d)
+	}
+	if d := byIP["192.168.5.24"]; d.RxBytes != 700 || d.TxBytes != 300 {
+		t.Fatalf("Scan 2 newly replied delta = %+v, want rx=700 tx=300", d)
+	}
+	if _, ok := byIP["2408:1::2"]; ok {
+		t.Fatal("unchanged IPv6 flow must not produce a delta")
+	}
+
+	// Shrinking counters (reset) must never produce negative/underflow credits.
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=1 bytes=100 [ASSURED] mark=0 use=1
+`)
+	deltas, err = w.Scan()
+	if err != nil {
+		t.Fatalf("Scan 3: %v", err)
+	}
+	if len(deltas) != 0 {
+		t.Fatalf("Scan 3 deltas = %+v, want none on counter shrink", deltas)
+	}
+	// Stale entries were pruned; only the remaining flow is tracked.
+	if st := w.Status(); st.ActiveFlows != 1 {
+		t.Fatalf("ActiveFlows after prune = %d, want 1", st.ActiveFlows)
+	}
+
+	if err := w.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if got := readTestAcct(t, acctPath); got != "0\n" {
+		t.Fatalf("acct after Disable = %q, want restored 0", got)
+	}
+	st = w.Status()
+	if st.Enabled || st.ActiveFlows != 0 {
+		t.Fatalf("disabled status mismatch: %+v", st)
+	}
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("Scan while disabled = %+v, %v; want nil, nil", deltas, err)
+	}
+}
+
+func TestWANAccountingUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	w := NewWANAccounting(WANAccountingOptions{
+		ProcPath: filepath.Join(dir, "nf_conntrack"),
+		AcctPath: filepath.Join(dir, "missing_acct"),
+	})
+	if w.Probe() {
+		t.Fatal("Probe should be false when acct path is missing")
+	}
+	err := w.Enable()
+	if !errors.Is(err, ErrWANAccountingUnsupported) {
+		t.Fatalf("Enable err = %v, want ErrWANAccountingUnsupported", err)
+	}
+	st := w.Status()
+	if st.Enabled || st.Supported {
+		t.Fatalf("unsupported status mismatch: %+v", st)
+	}
+}
+
+func TestWANAccountingFlowCap(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "acct")
+	procPath := filepath.Join(dir, "conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=8 bytes=9000 [ASSURED] mark=0 use=1
+ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.24 dst=1.1.1.1 sport=40000 dport=443 packets=2 bytes=300 src=1.1.1.1 dst=192.168.5.24 sport=443 dport=40000 packets=2 bytes=700 [ASSURED] mark=0 use=1
+`)
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath, MaxFlows: 1})
+	if err := w.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	deltas, err := w.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deltas) != 1 || w.Status().ActiveFlows != 1 {
+		t.Fatalf("flow cap not enforced: deltas=%+v flows=%d", deltas, w.Status().ActiveFlows)
+	}
+}
