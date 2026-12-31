@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -855,7 +857,12 @@ func (a *App) handleSaveConfig(w io.Writer, req httpReq) {
 	a.setConfig(cfg)
 	a.dns.ApplyConfig(cfg)
 	var applyErrs []string
-	if prevAdblockEnabled != cfg.AdblockEnabled || prevMaxRules != cfg.MaxRules {
+	_, touchedAdblockURL := obj["adblock_url"]
+	clearedAdblockURL := cfg.AdblockURL == "" && (prevAdblockURL != "" || touchedAdblockURL)
+	if clearedAdblockURL {
+		_ = os.Remove(filepath.Join(a.runDir, "ads-live.txt"))
+	}
+	if prevAdblockEnabled != cfg.AdblockEnabled || prevMaxRules != cfg.MaxRules || clearedAdblockURL {
 		if _, _, err := a.adblock.Reload(cfg, a.dataDir, a.runDir); err != nil {
 			logMsg("adblock reload error: %v", err)
 			applyErrs = append(applyErrs, "adblock reload failed: "+err.Error())

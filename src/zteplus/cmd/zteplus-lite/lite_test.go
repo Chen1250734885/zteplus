@@ -4568,3 +4568,55 @@ func TestDecodeDNSNameBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestClearingAdblockURLRemovesRAMLiveFeedImmediately(t *testing.T) {
+	mr := &mockRunner{prerout: "-P PREROUTING ACCEPT\n"}
+	app, addr := newTestApp(t, mr)
+	defer app.CloseHTTP()
+	tok, _ := app.auth.NewSession()
+	hdr := map[string]string{"Cookie": sessionCookieName + "=" + tok}
+
+	// Seed an active RAM subscription feed and matching config URL.
+	livePath := filepath.Join(app.runDir, "ads-live.txt")
+	if err := os.WriteFile(livePath, []byte("ads1.example.com\nads2.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := app.getConfig()
+	cfg.AdblockEnabled = true
+	cfg.AdblockURL = "https://lists.example.com/ads.txt"
+	app.setConfig(cfg)
+	if n, src, err := app.adblock.Reload(cfg, app.dataDir, app.runDir); err != nil || n != 2 || src != "ram:ads-live.txt" {
+		t.Fatalf("initial Reload = (%d, %s, %v), want (2, ram:ads-live.txt, nil)", n, src, err)
+	}
+
+	// Clearing adblock_url via POST /api/config must delete ads-live.txt and reload immediately.
+	st, _, body := doRawHTTP(t, addr, "POST", "/api/config", `{"adblock_url":""}`, hdr)
+	if st != 200 || !strings.Contains(body, `"ok":true`) {
+		t.Fatalf("clear adblock_url = (%d, %s), want 200 ok", st, body)
+	}
+	if _, err := os.Stat(livePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ads-live.txt still exists after clearing adblock_url: %v", err)
+	}
+	rules, src, _ := app.adblock.Stats()
+	if rules != 0 || src != "none" {
+		t.Fatalf("after clearing adblock_url: rules=%d src=%q, want 0 none", rules, src)
+	}
+	if blocked, _ := app.adblock.Match("ads1.example.com"); blocked {
+		t.Fatal("stale subscription rule still blocked after unsubscribe")
+	}
+
+	// Even if adblock_url in config was already empty (e.g. one-off refresh), saving adblock_url="" also clears ads-live.txt.
+	if err := os.WriteFile(livePath, []byte("oneoff.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, src, err := app.adblock.Reload(app.getConfig(), app.dataDir, app.runDir); err != nil || n != 1 || src != "ram:ads-live.txt" {
+		t.Fatalf("one-off Reload = (%d, %s, %v)", n, src, err)
+	}
+	st, _, body = doRawHTTP(t, addr, "POST", "/api/config", `{"adblock_url":""}`, hdr)
+	if st != 200 || !strings.Contains(body, `"ok":true`) {
+		t.Fatalf("second clear adblock_url = (%d, %s)", st, body)
+	}
+	if rules, src, _ := app.adblock.Stats(); rules != 0 || src != "none" {
+		t.Fatalf("after second clear: rules=%d src=%q, want 0 none", rules, src)
+	}
+}

@@ -1970,6 +1970,13 @@ func setupSSHLiteCore(
 		}
 	}
 	res.BackupDir = backup.Dir
+	if backup != nil && backup.Firmware != "" {
+		minimum := firstNonEmpty(profile.FirmwareMin, FirmwareMin)
+		if !ztecfg.FirmwareSupported(backup.Firmware, minimum) {
+			return nil, fmt.Errorf("workflow: 当前固件 %s 低于 %s 支持的最低版本 %s，请先在原厂后台升级原厂固件后再固化 SSH",
+				backup.Firmware, firstNonEmpty(profile.DisplayName, profile.ID), minimum)
+		}
+	}
 
 	write, telnetBootstrapped, activeTelnetPW, err := openWriteTransportWithTelnetPassword(ctx, req, deps, backup, emit)
 	if err != nil {
