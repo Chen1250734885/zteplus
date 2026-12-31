@@ -2797,7 +2797,7 @@
     }
     var incomplete = totalSwitches > 0 && !upgradeSwitchesComplete(data.upgrade_switches);
     var upgLabel = incomplete ? "读取不完整" : totalSwitches === 0
-      ? (sshAuthed ? "未读取" : "待检测")
+      ? (sshAuthed ? "未读取" : "需 SSH 检测")
       : (openSwitches === 0 ? ("已全部关闭 (" + totalSwitches + "/" + totalSwitches + ")") : ("开启 (" + openSwitches + "/" + totalSwitches + " 项)"));
     var upgCls = incomplete ? "warn" : totalSwitches === 0 ? "muted-v" : (openSwitches === 0 ? "ok" : "warn");
 
@@ -2809,7 +2809,7 @@
     var sshUpgPill = $("ssh-upgrade-pill");
     if (sshUpgPill) {
       sshUpgPill.textContent = incomplete ? "读取不完整" : totalSwitches === 0
-        ? "待检测"
+        ? (sshAuthed ? "未读取" : "需 SSH 检测")
         : (openSwitches === 0 ? "当前已关闭" : ("开启 " + openSwitches + " 项"));
       sshUpgPill.className = "tag " + (upgCls === "ok" ? "ok" : (upgCls === "warn" ? "warn" : "neutral"));
     }
@@ -2826,6 +2826,9 @@
       } else if (totalSwitches > 0) {
         upgDesc.textContent = "当前仍有 " + openSwitches + " 项原厂自动升级开关处于开启状态，建议立即关闭，避免固件静默更新覆盖 SSH 或插件。";
         upgBtn.textContent = "立即关闭原厂自动升级";
+      } else if (!sshAuthed) {
+        upgDesc.textContent = "关闭原厂 4 项后台静默升级开关，避免固件自动更新覆盖 SSH 或插件（需先登录 SSH 才能检测当前状态）。";
+        upgBtn.textContent = "关闭原厂自动升级";
       } else {
         upgDesc.textContent = "关闭原厂 4 项后台静默升级开关，避免固件自动更新覆盖 SSH 或插件。";
         upgBtn.textContent = "关闭原厂自动升级";
