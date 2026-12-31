@@ -756,10 +756,7 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 	// cannot re-insert rules and /var/run/zteplus is not busy at umount.
 	_ = run("执行 stop.sh", "/bin/sh "+AppDir+"/stop.sh 2>/dev/null || true")
 	_ = run("结束残留进程", stopZTEPlusProcessCmd(profile))
-	if err := deps.sleep(ctx, time.Second); err != nil {
-		return nil, err
-	}
-	if err := verifyMainStopped(ctx, tr); err != nil {
+	if err := waitMainStopped(ctx, tr, deps, ""); err != nil {
 		return nil, err
 	}
 	_ = run("停止 zteplus 服务", "if [ -x "+AppDir+"/zteplus-watchdog-cleanup.sh ]; then ZTEPLUS_RUN_DIR=/var/run/zteplus /bin/sh "+AppDir+"/zteplus-watchdog-cleanup.sh; fi")

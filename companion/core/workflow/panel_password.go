@@ -228,12 +228,10 @@ func ResetPanelPassword(ctx context.Context, req Request, deps Deps, opts ResetP
 		Emit(emit, StepPatch, TotalSteps, "暂停 ZTEPlus 以安全更新密码配置", "", LevelInfo, 65)
 		_, _, _, _ = tr.Run(ctx, "test -f "+AppDir+"/stop.sh && /bin/sh "+AppDir+"/stop.sh >/dev/null 2>&1 || true")
 		_, _, _, _ = tr.Run(ctx, stopZTEPlusProcessCmd(profile))
-		if err := deps.sleep(ctx, 1500*time.Millisecond); err != nil {
+		if err := waitMainStopped(ctx, tr, deps, ""); err != nil {
 			return nil, err
 		}
-	}
-
-	if err := verifyMainStopped(ctx, tr); err != nil {
+	} else if err := verifyMainStopped(ctx, tr); err != nil {
 		return nil, err
 	}
 	rawBytes, readErr := tr.DownloadBytes(ctx, ConfigPath)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1012,11 +1013,36 @@ func TestInstallZTEPlusOptionalCoreLocalDaemonOnly(t *testing.T) {
 	}
 }
 
+// The listener can close on SIGTERM while the process is still cleaning up.
+func simulateSlowMainExit(t *testing.T, env *testEnv) {
+	t.Helper()
+	var cleanup time.Duration
+	onRun := env.shell.onRun
+	env.shell.onRun = func(cmd string) {
+		onRun(cmd)
+		switch {
+		case strings.Contains(cmd, "pkill") && strings.Contains(cmd, "[z]teplus"):
+			cleanup = 2 * time.Second
+		case strings.HasPrefix(cmd, "test -r /proc/self/stat"):
+			env.shell.commands[cmd] = fakeResult{}
+			if cleanup > 0 {
+				env.shell.commands[cmd] = fakeResult{code: 1}
+			}
+		case cleanup > 0 && (strings.Contains(cmd, "mkdir -p "+PkgDir) ||
+			strings.Contains(cmd, installMarker) || strings.Contains(cmd, "rm -rf "+PkgDir)):
+			t.Fatal("changed installation while the daemon was still running")
+		}
+	}
+	env.deps.Sleep = func(ctx context.Context, d time.Duration) error {
+		cleanup -= d
+		return ctx.Err()
+	}
+}
+
 func TestInstallZTEPlusStopsRunningDaemonBeforeUpload(t *testing.T) {
 	env := newTestEnv(t)
 	daemon, _ := installFixtures(t)
-	// Simulate an already-running ZTEPlus on :9099 that shuts down after pkill,
-	// then starts up again only when start.sh is launched.
+	simulateSlowMainExit(t, env)
 	consoleUp := true
 	stoppedBeforeUpload := false
 	env.deps.Probe = func(ctx context.Context, host string, port int, timeout time.Duration) bool {
@@ -1062,8 +1088,94 @@ func TestInstallZTEPlusStopsRunningDaemonBeforeUpload(t *testing.T) {
 	}
 }
 
+func TestInstallZTEPlusUnconfirmedStopBlocksUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rc       int
+		runErr   error
+		cancel   bool
+		wantText string
+	}{
+		{"still running", 1, nil, false, "等待超时"},
+		{"unreadable proc", 2, nil, false, "无法读取设备进程状态"},
+		{"lost connection", 1, errors.New("ssh disconnected"), false, "维护连接"},
+		{"cancel while waiting", 1, nil, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			daemon, _ := installFixtures(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
+				return "", "", tc.rc, tc.runErr, strings.HasPrefix(cmd, "test -r /proc/self/stat")
+			}}
+			env.deps.OpenSSH = func(context.Context, Request) (Transport, error) { return tr, nil }
+			var waited time.Duration
+			env.deps.Sleep = func(ctx context.Context, d time.Duration) error {
+				waited += d
+				if tc.cancel {
+					cancel()
+				}
+				return ctx.Err()
+			}
+			_, err := InstallZTEPlus(ctx, env.req(), env.deps, InstallOptions{
+				ZteplusXZPath: daemon,
+				SSHOptions:    SetupSSHOptions{LockUpgrade: true},
+			}, nil)
+			if tc.cancel {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("expected %q, got %v", tc.wantText, err)
+			}
+			if tc.runErr != nil || tc.rc != 1 {
+				if waited != 0 {
+					t.Fatalf("retried an inconclusive check for %v", waited)
+				}
+			} else if !tc.cancel && (waited < 15*time.Second || waited > 20*time.Second) {
+				t.Fatalf("shutdown grace period = %v", waited)
+			}
+			if len(env.shell.uploads) != 0 || env.shell.wroteCommand(installMarker) || env.shell.wroteCommand("mkdir -p "+PkgDir) {
+				t.Fatal("installation proceeded without a confirmed stop")
+			}
+			if env.shell.switches["CloudServer.AutoUpgrade"] != "1" || !env.shell.wroteCommand("rmdir "+maintenancePath) {
+				t.Fatal("failed stop did not restore upgrade switches and release the lock")
+			}
+		})
+	}
+}
+
+func TestInstallZTEPlusRejectsEmptyProcessList(t *testing.T) {
+	if _, err := exec.LookPath("/bin/sh"); err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	env := newTestEnv(t)
+	daemon, _ := installFixtures(t)
+	// /proc/self/stat is readable, but the PID glob has no matches.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "self-stat"), []byte("2 (sh) S\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sh := shEvalTransport{prefix: "cd " + shellQuote(dir) + " || exit 2"}
+	tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
+		if !strings.HasPrefix(cmd, "test -r /proc/self/stat") {
+			return "", "", 0, nil, false
+		}
+		probe := strings.NewReplacer("/proc/self/stat", "./self-stat", "/proc/", "./").Replace(cmd)
+		out, stderr, rc, err := sh.Run(context.Background(), probe)
+		return out, stderr, rc, err, true
+	}}
+	env.deps.OpenSSH = func(context.Context, Request) (Transport, error) { return tr, nil }
+	_, err := InstallZTEPlus(context.Background(), env.req(), env.deps, InstallOptions{ZteplusXZPath: daemon}, nil)
+	if err == nil || !strings.Contains(err.Error(), "无法读取设备进程状态") || len(env.shell.uploads) != 0 {
+		t.Fatalf("empty process list: err=%v, uploads=%v", err, env.shell.uploads)
+	}
+}
+
 func TestRestoreStandardKeepsSSH(t *testing.T) {
 	env := newTestEnv(t)
+	simulateSlowMainExit(t, env)
 	env.shell.pluginRows = []PluginInfoRow{
 		{Row: 0, ID: "uu", StartCMD: "/bin/sh /apps/apps/uu/start.sh", Fields: map[string]string{"ID": "uu", "StartCMD": "/bin/sh /apps/apps/uu/start.sh"}},
 		{Row: 1, ID: "zteplus", StartCMD: ExpectedStartCMD("zteplus"), Fields: map[string]string{"ID": "zteplus", "StartCMD": ExpectedStartCMD("zteplus")}},
@@ -2825,6 +2937,7 @@ func TestAudit08AlwaysOpenPort9099AbortsAndHTTPReadiness(t *testing.T) {
 		env.shell.files[DaemonSHA] = append([]byte(nil), oldSHA...)
 
 		started := false
+		simulateSlowMainExit(t, env)
 		env.deps.Probe = func(_ context.Context, _ string, port int, _ time.Duration) bool {
 			return port == ConsolePort && started
 		}

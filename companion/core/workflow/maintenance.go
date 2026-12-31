@@ -73,14 +73,70 @@ func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport
 	return fmt.Errorf("维护锁可能残留，请核对后重启设备: %w", err)
 }
 
+var errMainRunning = errors.New("主程序仍在运行，请重新核对设备状态")
+
+// Only a positive process match is retryable. An unreadable /proc is unknown.
 func verifyMainStopped(ctx context.Context, tr Transport) error {
-	_, _, rc, err := tr.Run(ctx, `test -r /proc/self/stat || exit 1
-for f in /proc/[0-9]*/stat; do
- if ! read -r pid comm rest < "$f" 2>/dev/null; then [ ! -e "$f" ] || exit 1; continue; fi
- case "$comm" in "(zteplus)"|"(zteplus-lite)") exit 1;; esac
-done`)
-	if err != nil || rc != 0 {
-		return errors.New("未能确认主程序已停止，请重新核对设备状态")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return nil
+	_, _, rc, err := tr.Run(ctx, `test -r /proc/self/stat || exit 2
+seen=0
+for f in /proc/[0-9]*/stat; do
+ if ! read -r pid comm rest < "$f" 2>/dev/null; then [ ! -e "$f" ] || exit 2; continue; fi
+ case "$comm" in "(zteplus)"|"(zteplus-lite)") exit 1;; esac
+ seen=1
+done
+[ "$seen" = 1 ] || exit 2`)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err != nil {
+		return errors.New("未能确认主程序已停止，请检查维护连接后重新检测")
+	}
+	switch rc {
+	case 0:
+		return nil
+	case 1:
+		return errMainRunning
+	default:
+		return errors.New("未能确认主程序已停止，无法读取设备进程状态")
+	}
+}
+
+// The daemon can spend 15s in App.Close after the HTTP listener closes.
+// Only installs also require the old console port to be free for the new daemon.
+const mainStopTimeout = 20 * time.Second
+
+func waitMainStopped(ctx context.Context, tr Transport, deps Deps, consoleHost string) error {
+	const interval = 400 * time.Millisecond
+	waitCtx, cancel := context.WithTimeout(ctx, mainStopTimeout)
+	defer cancel()
+
+	var consoleOpen bool
+	for waited := time.Duration(0); waitCtx.Err() == nil; waited += interval {
+		consoleOpen = consoleHost != "" && deps.probe(waitCtx, consoleHost, ConsolePort, 500*time.Millisecond)
+		if !consoleOpen {
+			err := verifyMainStopped(waitCtx, tr)
+			if waitCtx.Err() != nil {
+				break
+			}
+			if !errors.Is(err, errMainRunning) {
+				return err
+			}
+		}
+		if waited >= mainStopTimeout {
+			break
+		}
+		if err := deps.sleep(waitCtx, interval); err != nil && waitCtx.Err() == nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if consoleOpen {
+		return fmt.Errorf("workflow: 旧版 ZTEPlus 控制台（:%d）未能停止，已中止安装", ConsolePort)
+	}
+	return errors.New("未能确认主程序已停止，等待超时，请重新检测设备状态")
 }
