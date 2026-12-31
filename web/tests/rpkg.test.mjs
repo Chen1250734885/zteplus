@@ -2678,9 +2678,18 @@ test('smart install plan, light-variant eligibility, space shortage detection, a
       id: 'ddns',
       market_repo: 'MiohalationM/zteplus-plugin-ddns',
       manifest: { format: 1, id: 'ddns', name: 'DDNS', version: '1.0.0', arch: 'arm64', kind: 'service', requires_pkg: { id: OFFICIAL_RUNTIME_ID } },
-      disk_bytes: 120 * 1024,
+      disk_bytes: 3729 * 1024,
     }, true),
     false,
+  )
+  assert.equal(
+    canSwitchToLightVariant({
+      id: 'ddns',
+      market_repo: 'MiohalationM/zteplus-plugin-ddns',
+      manifest: { format: 1, id: 'ddns', name: 'DDNS', version: '1.0.0', arch: 'arm64', kind: 'service', requires_pkg: { id: OFFICIAL_RUNTIME_ID, optional: true } },
+      disk_bytes: 2 * 1024 * 1024,
+    }, true),
+    true,
   )
   assert.equal(
     canSwitchToLightVariant({
