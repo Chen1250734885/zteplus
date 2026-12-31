@@ -426,3 +426,61 @@ func TestSR7420WANSwapWithSharedPortCache(t *testing.T) {
 		t.Fatalf("wrong port at 30s calibration: %+v", w)
 	}
 }
+
+// eth0 becomes a LAN socket on blind-mate SR7410 wiring. The dashboard label
+// must come from the stock chassis silkscreen (DevInfo.DeviceSummary) when it
+// is known, and fall back to "eth0" (never a guessed LAN number) otherwise.
+func TestEth0LANLabelUsesStockSilkscreen(t *testing.T) {
+	proc, cmd := customWANFixture()
+	hw := proc.liveProfile(t)
+	sw := probeProfileSwitch(hw, cmd, nil, proc)
+	arp := filepath.Join(t.TempDir(), "arp")
+	data := "IP address HW type Flags HW address Mask Device\n" +
+		"192.0.2.1 0x1 0x2 02:00:00:00:00:01 * eth0\n"
+	if err := os.WriteFile(arp, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := NewDeviceRegistry(arp, "", nil, nil)
+	r.SetSwitchStats(sw)
+
+	// Without silkscreen data the legacy "eth0" fallback stays.
+	devs := r.Refresh()
+	r.ApplyDeviceLinkMeta(devs, nil)
+	if len(devs) != 1 || devs[0].PortLabel != "eth0" {
+		t.Fatalf("eth0 label without silk = %+v", devs)
+	}
+
+	// With DevInfo.DeviceSummary silk on SR7410, eth0 shows its chassis name.
+	r.SetPortSilk(map[string]string{
+		"eth0": "W-2.5-WAN", "eth1": "E-2.5-LAN1", "eth2": "E-1-LAN2", "eth3": "E-1-LAN3", "eth4": "E-1-LAN4",
+	})
+	devs = r.Refresh()
+	r.ApplyDeviceLinkMeta(devs, nil)
+	if len(devs) != 1 || devs[0].Interface != "eth0" || devs[0].PortLabel != "W-2.5-WAN" {
+		t.Fatalf("eth0 label with silk = %+v", devs)
+	}
+
+	// An explicit alias already supplied by stock LaninfoDev wins over the
+	// silkscreen fallback; silk only fills an unset label.
+	devs[0].PortLabel = "LAN1"
+	r.ApplyDeviceLinkMeta(devs, nil)
+	if devs[0].PortLabel != "LAN1" {
+		t.Fatalf("existing stock label must win over silk: %+v", devs[0])
+	}
+}
+
+// A non-eth0 LAN client still receives its existing LANn fallback and never a
+// silkscreen override, so the change is scoped to the old WAN socket only.
+func TestSilkDoesNotOverrideOtherLANPorts(t *testing.T) {
+	roles := portRoles{wan: "eth4", lan: 0x0f, silk: map[string]string{
+		"eth0": "W-2.5-WAN", "eth1": "E-2.5-LAN1", "eth2": "E-1-LAN2", "eth3": "E-1-LAN3",
+	}}
+	devs := []model.Device{
+		{MAC: "02:00:00:00:00:01", Interface: "eth1", Online: true},
+		{MAC: "02:00:00:00:00:02", Interface: "eth2", Online: true},
+	}
+	roles.applyDeviceLinkMeta(devs, nil)
+	if devs[0].PortLabel != "LAN1" || devs[1].PortLabel != "LAN2" {
+		t.Fatalf("other LAN ports changed label: %+v", devs)
+	}
+}

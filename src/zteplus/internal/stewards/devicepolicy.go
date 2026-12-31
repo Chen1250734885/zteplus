@@ -41,7 +41,8 @@ type DeviceRegistry struct {
 	staleARP   map[string]bool // suppressed ARP-only candidates, still eligible for live sampling
 
 	switchStats *SwitchStats
-	roles       portRoles // snapshot corresponding to the last discovery
+	roles       portRoles         // snapshot corresponding to the last discovery
+	portSilk    map[string]string // ethN -> DevInfo.DeviceSummary silkscreen
 }
 
 // NewDeviceRegistry creates a registry.  Paths may be empty to disable a source.
@@ -95,6 +96,14 @@ func (r *DeviceRegistry) SetSwitchStats(s *SwitchStats) {
 	r.mu.Unlock()
 }
 
+// SetPortSilk stores the stock chassis silkscreen names parsed from
+// DevInfo.DeviceSummary (ethN -> silkscreen). Used only as a display label.
+func (r *DeviceRegistry) SetPortSilk(silk map[string]string) {
+	r.mu.Lock()
+	r.portSilk = silk
+	r.mu.Unlock()
+}
+
 // SetLANCIDR restricts /tmp/dhcp.leases discovery to the configured LAN subnet
 // when paired with a non-br0 bridge, preventing sibling VLAN bridges (such as
 // guest or IoT bridges sharing dnsmasq) from leaking into the main LAN.
@@ -136,9 +145,13 @@ func (r *DeviceRegistry) Refresh() []model.Device {
 	wanPort := r.wanPort
 	sw := r.switchStats
 	lanPrefix := r.lanPrefix
+	silk := r.portSilk
 	r.mu.Unlock()
 
 	roles := sw.rolesOrDefault(wanPort)
+	if len(silk) > 0 {
+		roles.silk = silk
+	}
 	arp := map[string]model.Device{}
 	if arpPath != "" {
 		if b, err := os.ReadFile(arpPath); err == nil {
@@ -781,7 +794,11 @@ func ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta
 func (r *DeviceRegistry) ApplyDeviceLinkMeta(devices []model.Device, links map[string]DeviceLinkMeta) {
 	r.mu.Lock()
 	roles := r.roles
+	silk := r.portSilk
 	r.mu.Unlock()
+	if len(silk) > 0 {
+		roles.silk = silk
+	}
 	roles.applyDeviceLinkMeta(devices, links)
 }
 
@@ -853,8 +870,18 @@ func (p portRoles) applyDeviceLinkMeta(devices []model.Device, links map[string]
 			switch {
 			case p.bridged && d.Interface == "eth4": // SR7420 SFP+ socket
 				d.PortLabel = "SFP+"
-			case d.PortLabel == "" && d.Interface == "eth0":
-				d.PortLabel = "eth0"
+			case d.Interface == "eth0":
+				// eth0 was the factory WAN socket. When blind-mate remapping
+				// turns it into a LAN port, show the stock chassis silkscreen
+				// from DevInfo.DeviceSummary (e.g. "W-2.5-WAN" / "E-2.5-LAN1");
+				// if firmware exposes none, keep "eth0" rather than guess LANx.
+				if d.PortLabel == "" {
+					if silk := p.silkName("eth0"); silk != "" {
+						d.PortLabel = silk
+					} else {
+						d.PortLabel = "eth0"
+					}
+				}
 			}
 		}
 	}

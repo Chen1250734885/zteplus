@@ -44,6 +44,17 @@ type portRoles struct {
 	lan        uint16 // One bit per logical ethN.
 	bridged    bool   // LAN membership confirmed from br0, not factory defaults.
 	generation [9]uint32
+	// silk maps ethN to the stock chassis silkscreen from DevInfo.DeviceSummary.
+	silk map[string]string
+}
+
+// silkName returns the chassis silkscreen name for iface, or "" when the
+// firmware exposes none.
+func (p *portRoles) silkName(iface string) string {
+	if p == nil || len(p.silk) == 0 {
+		return ""
+	}
+	return p.silk[iface]
 }
 
 type portIdentity struct {

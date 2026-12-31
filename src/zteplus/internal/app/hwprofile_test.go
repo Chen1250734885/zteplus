@@ -14,6 +14,7 @@ import (
 
 	"zteplus/internal/config"
 	"zteplus/internal/hwprofile"
+	"zteplus/internal/model"
 	"zteplus/internal/server"
 	"zteplus/internal/stocktune"
 )
@@ -497,5 +498,56 @@ func TestResolveStartupWANPortPrecedenceAndDiagnostics(t *testing.T) {
 	}
 	if !diag.Hardware.ExplicitWANPort || len(diag.Hardware.Ports) != 5 || hwprofile.WANPortName(diag.Hardware.Ports) != "eth4" {
 		t.Fatalf("diagnostics hardware ports = %+v", diag.Hardware)
+	}
+}
+
+func TestStartupLoadsPortSilkIntoHardwareAndDevices(t *testing.T) {
+	dir := t.TempDir()
+	hw := hwprofile.Profile{
+		BoardType:       "SR7410",
+		Tier:            hwprofile.TierStandard,
+		ExplicitWANPort: true,
+		Ports: []hwprofile.EthPort{
+			{Name: "eth0", MaxSpeedMbps: 2500, Role: "wan", LinkUp: true},
+			{Name: "eth1", MaxSpeedMbps: 2500, Role: "lan", LinkUp: true},
+			{Name: "eth2", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+			{Name: "eth3", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+			{Name: "eth4", MaxSpeedMbps: 1000, Role: "lan", LinkUp: true},
+		},
+		Limits: hwprofile.LimitsForTier(hwprofile.TierStandard),
+	}
+	a, err := New(Options{
+		ConfigPath:         filepath.Join(dir, "config", "config.json"),
+		RuntimeDir:         filepath.Join(dir, "run"),
+		Plane:              &fakePlane{guard: true},
+		PluginDir:          filepath.Join(dir, "plugins"),
+		PluginConfigDir:    filepath.Join(dir, "plugin-config"),
+		PluginDecompressor: fakeXZ{},
+		Hardware:           &hw,
+		FreeSpace:          func(string) (int64, error) { return 20 << 20, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	// Simulate stock DevInfo.DeviceSummary silk as startup would read it.
+	if !hwprofile.ApplyPortSilk(a.hw.Ports, []byte(`<DM name="DeviceSummary" val="E-1-LAN4,E-1-LAN3,E-1-LAN2,E-2.5-LAN1,W-2.5-WAN"/>`), "eth0") {
+		t.Fatal("ApplyPortSilk failed")
+	}
+	silk := hwprofile.PortSilkMap(a.hw.Ports)
+	if len(silk) != 5 || silk["eth0"] != "W-2.5-WAN" || silk["eth4"] != "E-1-LAN4" {
+		t.Fatalf("silk map = %v", silk)
+	}
+	a.devs.SetPortSilk(silk)
+	// Blind-mate remap: eth4 becomes WAN so eth0 joins the LAN role set.
+	hwprofile.ApplyWANPort(a.hw.Ports, "eth4")
+	a.devs.SetWANPort("eth4")
+	a.devs.Refresh()
+
+	devs := []model.Device{{MAC: "02:00:00:00:00:01", Interface: "eth0", ConnectionType: "wired", Online: true}}
+	a.devs.ApplyDeviceLinkMeta(devs, nil)
+	if devs[0].PortLabel != "W-2.5-WAN" {
+		t.Fatalf("device label from silk = %+v", devs[0])
 	}
 }
