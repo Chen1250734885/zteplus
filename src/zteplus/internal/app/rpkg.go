@@ -210,9 +210,11 @@ func (a *App) signedHostOptions() rpkghost.Options {
 	case hwprofile.TierCompact:
 		maxExecCache = 16 << 20
 	case hwprofile.TierStandard:
-		maxExecCache = 32 << 20
-	default:
 		maxExecCache = 48 << 20
+	case hwprofile.TierUltra:
+		maxExecCache = 96 << 20
+	default:
+		maxExecCache = 72 << 20
 	}
 	return rpkghost.Options{
 		Root:                filepath.Join(cfg.Plugins.Dir, "rpkg-v1"),
