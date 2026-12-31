@@ -369,15 +369,34 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 		return "", "", 0, nil
 	case strings.HasPrefix(cmd, "rm -rf "):
 		for _, tok := range strings.Fields(strings.TrimPrefix(cmd, "rm -rf ")) {
-			if tok == "&&" || tok == "sync" {
+			if tok == "&&" || tok == "sync" || strings.HasPrefix(tok, ";") {
 				break
 			}
-			prefix := strings.Trim(tok, "'")
+			prefix := strings.Trim(strings.TrimSuffix(tok, ";"), "'")
 			delete(s.files, prefix)
 			for k := range s.files {
 				if strings.HasPrefix(k, prefix+"/") {
 					delete(s.files, k)
 				}
+			}
+		}
+		return "", "", 0, nil
+	case strings.Contains(cmd, "; rm -rf "+LiteSSHDir):
+		idx := strings.Index(cmd, "; rm -rf "+LiteSSHDir) + len("; rm -rf ")
+		for _, tok := range strings.Fields(cmd[idx:]) {
+			if tok == "&&" || tok == "sync" || strings.HasPrefix(tok, ";") || tok == "if" {
+				break
+			}
+			stopAfter := strings.HasSuffix(tok, ";")
+			prefix := strings.Trim(strings.TrimSuffix(tok, ";"), "'")
+			delete(s.files, prefix)
+			for k := range s.files {
+				if strings.HasPrefix(k, prefix+"/") {
+					delete(s.files, k)
+				}
+			}
+			if stopAfter {
+				break
 			}
 		}
 		return "", "", 0, nil
