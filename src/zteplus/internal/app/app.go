@@ -696,6 +696,15 @@ func (a *App) healStockDevAndLegacySSH(ctx context.Context, cfg config.Config) {
 	} else if patched {
 		a.log.Printf("devheal: patched legacy /Plugin/ssh32/start.sh to preserve factory /dev nodes on reboot")
 	}
+	if startPatched, startErr := platform.PatchLegacyPluginStartWrapper(
+		"/Plugin/apps/zteplus/start.sh",
+		cfg.Plugins.FlashFloorBytes,
+		a.flashFree,
+	); startErr != nil {
+		a.log.Printf("devheal: patch /Plugin/apps/zteplus/start.sh skipped: %v", startErr)
+	} else if startPatched {
+		a.log.Printf("devheal: patched legacy /Plugin/apps/zteplus/start.sh to detach init.sh and avoid blocking PluginInfo/pc on boot")
+	}
 }
 
 func (a *App) recheckStockDevAfterBoot(ctx context.Context, delay time.Duration) {
