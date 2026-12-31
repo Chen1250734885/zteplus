@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"zteplus/internal/util"
 )
@@ -677,13 +678,20 @@ func ParseDeviceSummaryPorts(raw []byte) []string {
 	if idx < 0 {
 		return nil
 	}
-	rest := text[idx+len(marker):]
-	// The value attribute may appear before or after name= inside the same <DM>.
-	dmEnd := strings.IndexByte(rest, '>')
-	if dmEnd >= 0 {
-		rest = rest[:dmEnd]
+	// Isolate the enclosing <DM ...> tag so val="..." works whether it appears
+	// before or after name="DeviceSummary".
+	tagStart := strings.LastIndexByte(text[:idx], '<')
+	if tagStart < 0 {
+		tagStart = idx
 	}
-	_, after, ok := strings.Cut(rest, `val="`)
+	tagEnd := strings.IndexByte(text[idx:], '>')
+	var tag string
+	if tagEnd >= 0 {
+		tag = text[tagStart : idx+tagEnd]
+	} else {
+		tag = text[tagStart:]
+	}
+	_, after, ok := strings.Cut(tag, `val="`)
 	if !ok {
 		return nil
 	}
@@ -775,6 +783,11 @@ func ApplyPortSilk(ports []EthPort, raw []byte, wanPort string) bool {
 		return false
 	}
 	sort.Slice(lans, func(i, j int) bool { return lans[i].index < lans[j].index })
+	for i := 1; i < len(lans); i++ {
+		if lans[i].index == lans[i-1].index {
+			return false
+		}
+	}
 	wanPort = strings.TrimSpace(wanPort)
 	if wanPort == "" {
 		wanPort = WANPortName(ports)
@@ -801,7 +814,14 @@ func ApplyPortSilk(ports []EthPort, raw []byte, wanPort string) bool {
 	if len(rest) != len(lans) {
 		return false
 	}
-	sort.Slice(rest, func(i, j int) bool { return ports[rest[i]].Name < ports[rest[j]].Name })
+	sort.Slice(rest, func(i, j int) bool {
+		ni, ei := strconv.Atoi(strings.TrimPrefix(ports[rest[i]].Name, "eth"))
+		nj, ej := strconv.Atoi(strings.TrimPrefix(ports[rest[j]].Name, "eth"))
+		if ei == nil && ej == nil && ni != nj {
+			return ni < nj
+		}
+		return ports[rest[i]].Name < ports[rest[j]].Name
+	})
 	type pair struct {
 		idx  int
 		silk string
@@ -824,13 +844,16 @@ func ApplyPortSilk(ports []EthPort, raw []byte, wanPort string) bool {
 	return true
 }
 
-// LoadPortSilk queries DevInfo once and attaches DeviceSummary silkscreen
-// names to ports. Read-only and safe on models without the field.
+// LoadPortSilk queries DevInfo once with a bounded timeout and attaches
+// DeviceSummary silkscreen names to ports. Read-only and safe on models
+// without the field.
 func LoadPortSilk(ctx context.Context, cmd CmdRunner, ports []EthPort, wanPort string) bool {
 	if cmd == nil || len(ports) == 0 {
 		return false
 	}
-	out, _, err := cmd.Run(ctx, "sendcmd", "1", "DB", "p", "DevInfo")
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, _, err := cmd.Run(runCtx, "sendcmd", "1", "DB", "p", "DevInfo")
 	if err != nil {
 		return false
 	}

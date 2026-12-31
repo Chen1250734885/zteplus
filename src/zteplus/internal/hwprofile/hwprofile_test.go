@@ -895,6 +895,10 @@ func TestParseDeviceSummaryPorts(t *testing.T) {
 	if len(got) != 5 || got[0] != "E-1-LAN4" || got[3] != "E-2.5-LAN1" || got[4] != "W-2.5-WAN" {
 		t.Fatalf("DeviceSummary tokens = %v", got)
 	}
+	rev := `<Tbl name="DevInfo"><Row No="0"><DM val="E-1-LAN4,E-1-LAN3,E-1-LAN2,E-2.5-LAN1,W-2.5-WAN" name="DeviceSummary"/></Row></Tbl>`
+	if gotRev := ParseDeviceSummaryPorts([]byte(rev)); len(gotRev) != 5 || gotRev[4] != "W-2.5-WAN" {
+		t.Fatalf("reversed-attr DeviceSummary tokens = %v", gotRev)
+	}
 	for _, bad := range []string{"", `<DM name="ModelName" val="ZXSLC SR7410"/>`, `<DM name="DeviceSummary" val=""/>`} {
 		if g := ParseDeviceSummaryPorts([]byte(bad)); len(g) != 0 {
 			t.Fatalf("unexpected tokens for %q: %v", bad, g)
@@ -943,10 +947,14 @@ func TestApplyPortSilkFailsClosedOnSpeedOrLayoutMismatch(t *testing.T) {
 	if ApplyPortSilk(ports, []byte(`<DM name="DeviceSummary" val="W-2.5-WAN,E-2.5-LAN1"/>`), "eth0") {
 		t.Fatal("short DeviceSummary must not be applied")
 	}
-	// Duplicate/missing WAN tokens are rejected.
+	// Duplicate/missing WAN tokens or duplicate LAN indices are rejected.
 	ports = sr7410SilkPorts()
 	if ApplyPortSilk(ports, []byte(`<DM name="DeviceSummary" val="W-2.5-WAN,W-2.5-WAN,E-1-LAN1,E-1-LAN2,E-1-LAN3"/>`), "eth0") {
 		t.Fatal("duplicate WAN token must not be applied")
+	}
+	ports = sr7410SilkPorts()
+	if ApplyPortSilk(ports, []byte(`<DM name="DeviceSummary" val="W-2.5-WAN,E-2.5-LAN1,E-1-LAN2,E-1-LAN2,E-1-LAN4"/>`), "eth0") {
+		t.Fatal("duplicate LAN index must not be applied")
 	}
 	// Unknown WAN port leaves every port unlabelled.
 	ports = sr7410SilkPorts()

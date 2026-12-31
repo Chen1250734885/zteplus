@@ -99,8 +99,15 @@ func (r *DeviceRegistry) SetSwitchStats(s *SwitchStats) {
 // SetPortSilk stores the stock chassis silkscreen names parsed from
 // DevInfo.DeviceSummary (ethN -> silkscreen). Used only as a display label.
 func (r *DeviceRegistry) SetPortSilk(silk map[string]string) {
+	var cloned map[string]string
+	if len(silk) > 0 {
+		cloned = make(map[string]string, len(silk))
+		for k, v := range silk {
+			cloned[k] = v
+		}
+	}
 	r.mu.Lock()
-	r.portSilk = silk
+	r.portSilk = cloned
 	r.mu.Unlock()
 }
 
