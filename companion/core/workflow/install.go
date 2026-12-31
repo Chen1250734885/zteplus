@@ -589,6 +589,7 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		preExistingSSHDir bool
 		preExistingSSHRow bool
 		originalSwitches  map[string]string
+		preStaged         *stagedInstallArtifacts
 		pf                *installPreflightState
 	)
 	if sshErr != nil || tr == nil {
@@ -599,7 +600,8 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		// Stage local/remote ZTEPlus artifacts BEFORE opening Telnet so slow
 		// network downloads never keep an idle Telnet session open (or reboot
 		// the router unnecessarily when artifacts cannot be fetched).
-		preStaged, stageErr := stageInstallArtifacts(ctx, deps, opts, emit)
+		var stageErr error
+		preStaged, stageErr = stageInstallArtifacts(ctx, deps, opts, emit)
 		if stageErr != nil {
 			return nil, stageErr
 		}
@@ -648,7 +650,32 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		}
 	}
 
-	// Load any prior install record or SSH ownership metadata before mutating switches.
+	// Run read-only preflight + remote artifact download BEFORE acquiring
+	// /tmp/.zteplus-maintenance on the existing-SSH path so pre-download gates
+	// (firmware, NAND bad blocks, QDUU conflict, flash preview) still reject
+	// early and slow/interrupted mobile downloads never hold or strand the
+	// device lock. Once the lock is held below, all router-side ownership,
+	// config, PluginInfo and space state are re-read atomically using the
+	// already-staged bytes (zero network I/O under lock).
+	if preStaged == nil {
+		previewOpts := opts
+		previewPF, previewErr := runInstallPreflight(ctx, req, deps, &previewOpts, tr, backup.Dir, backup.ProfileID, configMode, 0, nil, emit)
+		if previewErr != nil {
+			return nil, previewErr
+		}
+		preStaged = &stagedInstallArtifacts{
+			daemon:          previewPF.daemon,
+			manifestVersion: previewPF.manifestVersion,
+		}
+		pf = previewPF
+	}
+	release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, sshMaintenanceReconnect(req, tr, deps))
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer release()
+
+	// Load any prior install record or SSH ownership metadata under the lock.
 	priorRec, _ := readRemoteInstallRecord(ctx, tr)
 	priorSSHMeta, _ := readSSHCompanionMeta(ctx, tr)
 	isBackupQDUU := false
@@ -702,23 +729,17 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 	localSw := readLocalUpgradeSwitchesFallbackForIdentity(req.WorkDirOrDefault(), host, res.SSHHostKeyFingerprint, liveInstProfile, backup.Firmware)
 	originalSwitches = mergeSwitchOriginals(originalSwitches, localSw)
 
-	// 3-7) Run read-only preflight on the existing-SSH path, or re-check live
-	// /Plugin free space after ssh32 landed on the auto-SSH path.
-	if pf == nil {
-		pf, err = runInstallPreflight(ctx, req, deps, &opts, tr, backup.Dir, backup.ProfileID, configMode, 0, nil, emit)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		free, dfErr := dfBytes(ctx, tr, PluginRoot)
-		if dfErr != nil {
-			return nil, fmt.Errorf("workflow: 无法读取 /Plugin 剩余空间: %w", dfErr)
-		}
-		pf.freeBefore = free
-		if free-pf.actualPeak < FlashFloorBytes {
-			return nil, fmt.Errorf("%w: 实际安装包峰值占用 %s，/Plugin 剩余 %s，安装后仅剩 %s（底线 %s）",
-				ErrFlashFloor, humanBytes(pf.actualPeak), humanBytes(free), humanBytes(free-pf.actualPeak), humanBytes(FlashFloorBytes))
-		}
+	// 3-7) Run read-only preflight atomically under the maintenance lock using
+	// the pre-staged artifacts (no remote downloads under lock). On the
+	// auto-SSH path, re-probing silently also closes any race window between
+	// setupSSH finishing and acquiring the install lock.
+	preflightEmit := emit
+	if pf != nil {
+		preflightEmit = nil
+	}
+	pf, err = runInstallPreflight(ctx, req, deps, &opts, tr, backup.Dir, backup.ProfileID, configMode, 0, preStaged, preflightEmit)
+	if err != nil {
+		return nil, err
 	}
 
 	res.Firmware = pf.firmware
@@ -742,16 +763,6 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 	if pf.manifestVersion != "" {
 		version = pf.manifestVersion
 	}
-
-	// Acquire the device-local maintenance lock AFTER read-only preflight and
-	// remote artifact downloads complete so a slow or interrupted mobile
-	// download never strands /tmp/.zteplus-maintenance on the router. Reconnect
-	// with the pinned SSH host key if the primary session drops before release.
-	release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, sshMaintenanceReconnect(req, tr, deps))
-	if lockErr != nil {
-		return nil, lockErr
-	}
-	defer release()
 
 	// Fail closed when inspecting pre-existing directories so a transient SSH
 	// error can never make rollback misclassify an upgrade as a fresh install.

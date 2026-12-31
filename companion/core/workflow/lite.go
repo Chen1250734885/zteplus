@@ -1722,11 +1722,12 @@ func setupSSHLiteCore(
 	// After SSH verification Telnet may be closed. Transfer lock cleanup
 	// to the verified SSH transport before closing either connection.
 	lockTransport := write
-	if err := takeMaintenance(ctx, write); err != nil {
+	lockOwner, err := takeMaintenance(ctx, write)
+	if err != nil {
 		return nil, err
 	}
 	release := sync.OnceValue(func() error {
-		return releaseMaintenance(lockTransport, func(c context.Context) (Transport, func(), error) {
+		return releaseMaintenance(lockTransport, lockOwner, func(c context.Context) (Transport, func(), error) {
 			return acquireRecoveryTransport(c, nil, telnetBootstrapped, req, deps, backup)
 		})
 	})

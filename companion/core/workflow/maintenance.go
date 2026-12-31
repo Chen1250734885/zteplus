@@ -20,10 +20,11 @@ func acquireMaintenanceWithReconnect(
 	tr Transport,
 	reconnect func(context.Context) (Transport, func(), error),
 ) (func(), error) {
-	if err := takeMaintenance(ctx, tr); err != nil {
+	owner, err := takeMaintenance(ctx, tr)
+	if err != nil {
 		return nil, err
 	}
-	return sync.OnceFunc(func() { _ = releaseMaintenance(tr, reconnect) }), nil
+	return sync.OnceFunc(func() { _ = releaseMaintenance(tr, owner, reconnect) }), nil
 }
 
 // sshMaintenanceReconnect builds a bounded reconnect helper pinned to the
@@ -46,28 +47,61 @@ func sshMaintenanceReconnect(req Request, tr Transport, deps Deps) func(context.
 	}
 }
 
-const maintenancePath = "/tmp/.zteplus-maintenance"
+const (
+	maintenancePath        = "/tmp/.zteplus-maintenance"
+	maintenanceOwnerPrefix = maintenancePath + "/owner-"
+)
 
-func takeMaintenance(ctx context.Context, tr Transport) error {
+func takeMaintenance(ctx context.Context, tr Transport) (string, error) {
 	if tr == nil {
-		return errors.New("无法取得维护锁：连接已关闭")
+		return "", errors.New("无法取得维护锁：连接已关闭")
 	}
-	_, _, rc, err := tr.Run(ctx, "umask 077; mkdir "+maintenancePath+" 2>/dev/null")
+	owner, err := randomHex(8)
 	if err != nil {
-		return fmt.Errorf("维护通道异常，未能取得维护锁: %w", err)
+		return "", fmt.Errorf("无法生成维护锁标识: %w", err)
+	}
+	ownerDir := maintenanceOwnerPrefix + owner
+	cmd := fmt.Sprintf(
+		"umask 077; mkdir %s 2>/dev/null || exit 1; mkdir %s 2>/dev/null || { rmdir %s 2>/dev/null; exit 2; }",
+		maintenancePath, ownerDir, maintenancePath,
+	)
+	_, _, rc, err := tr.Run(ctx, cmd)
+	if err != nil {
+		return "", fmt.Errorf("维护通道异常，未能取得维护锁: %w", err)
+	}
+	if rc == 1 {
+		return "", errors.New("无法取得维护锁，请先核对其他维护操作是否完成。若上次维护意外中断，可重启路由器，或在 SSH 执行 rm -rf /tmp/.zteplus-maintenance 后重试")
 	}
 	if rc != 0 {
-		return errors.New("无法取得维护锁，请先核对其他维护操作是否完成。若上次维护意外中断，可重启路由器，或在 SSH 执行 rmdir /tmp/.zteplus-maintenance 后重试")
+		return "", fmt.Errorf("维护锁写入失败（rc=%d），请检查 /tmp 可写状态后重试", rc)
 	}
-	return nil
+	return owner, nil
 }
 
-func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport, func(), error)) error {
+func releaseMaintenanceCmd(owner string) string {
+	ownerDir := maintenanceOwnerPrefix + owner
+	return fmt.Sprintf(
+		"if [ ! -e %s ]; then exit 0; fi; [ -d %s ] || exit 3; rmdir %s && rmdir %s",
+		maintenancePath, ownerDir, ownerDir, maintenancePath,
+	)
+}
+
+func releaseMaintenance(tr Transport, owner string, reconnect func(context.Context) (Transport, func(), error)) error {
+	if strings.TrimSpace(owner) == "" {
+		return errors.New("维护锁缺少归属标识，已保留当前锁")
+	}
+	cmd := releaseMaintenanceCmd(owner)
 	remove := func(t Transport) (int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		_, _, rc, err := t.Run(ctx, "rmdir "+maintenancePath)
+		_, _, rc, err := t.Run(ctx, cmd)
 		return rc, err
+	}
+	formatRC := func(rc int) error {
+		if rc == 3 {
+			return errors.New("维护锁已变更或归属不匹配，已保留当前锁")
+		}
+		return fmt.Errorf("rmdir rc=%d", rc)
 	}
 	err := errors.New("维护连接已关闭")
 	transportFailed := tr == nil
@@ -80,7 +114,7 @@ func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport
 			err = runErr
 			transportFailed = true
 		} else {
-			err = fmt.Errorf("rmdir rc=%d", rc)
+			err = formatRC(rc)
 		}
 	}
 	if transportFailed && reconnect != nil {
@@ -98,7 +132,7 @@ func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport
 			if retryErr != nil {
 				err = errors.Join(err, retryErr)
 			} else {
-				err = errors.Join(err, fmt.Errorf("rmdir rc=%d", rc))
+				err = errors.Join(err, formatRC(rc))
 			}
 		} else {
 			err = errors.Join(err, dialErr)
