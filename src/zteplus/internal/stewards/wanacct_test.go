@@ -271,3 +271,43 @@ ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport
 		t.Fatalf("shared dual-stack flow cap not enforced: deltas=%+v flows=%d", deltas, w.Status().ActiveFlows)
 	}
 }
+
+func TestWANAccountingBaselineOverflowNeverDoubleCountsOnSlotRelease(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "acct")
+	procPath := filepath.Join(dir, "conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		flowA = "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.20 dst=1.1.1.1 sport=40001 dport=443 packets=10 bytes=1000 src=1.1.1.1 dst=192.168.5.20 sport=443 dport=40001 packets=10 bytes=2000 [ASSURED] mark=0 use=1\n"
+		flowB = "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.21 dst=8.8.8.8 sport=40002 dport=443 packets=10000 bytes=1073741824 src=8.8.8.8 dst=192.168.5.21 sport=443 dport=40002 packets=10000 bytes=1073741824 [ASSURED] mark=0 use=1\n"
+	)
+	// Two pre-existing flows exceed MaxFlows=1 at Enable() time (flowB overflows).
+	writeTestConntrack(t, procPath, flowA+flowB)
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath, MaxFlows: 1})
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	// Flow A exits, freeing its slot after scan 1 prunes it; flow B stays at 1 GiB.
+	writeTestConntrack(t, procPath, flowB)
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("Scan 1 (slot prune) = %+v, %v; want no delta", deltas, err)
+	}
+	// Scan 2 admits flow B into the freed slot as baseline-only (0 GiB credited!).
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("Scan 2 double-counted overflowed 1 GiB pre-existing flow: deltas=%+v err=%v", deltas, err)
+	}
+	if got := w.Status().ActiveFlows; got != 1 {
+		t.Fatalf("ActiveFlows after admitting flowB = %d, want 1", got)
+	}
+
+	// Scan 3: subsequent growth on flow B is credited accurately.
+	flowBGrown := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.21 dst=8.8.8.8 sport=40002 dport=443 packets=10001 bytes=1073742324 src=8.8.8.8 dst=192.168.5.21 sport=443 dport=40002 packets=10002 bytes=1073742824 [ASSURED] mark=0 use=1\n"
+	writeTestConntrack(t, procPath, flowBGrown)
+	deltas, err := w.Scan()
+	if err != nil || len(deltas) != 1 || deltas[0].TxBytes != 500 || deltas[0].RxBytes != 1000 {
+		t.Fatalf("Scan 3 post-admission growth = %+v, %v; want tx=500 rx=1000", deltas, err)
+	}
+}

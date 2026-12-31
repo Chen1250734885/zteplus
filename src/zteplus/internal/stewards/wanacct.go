@@ -66,6 +66,7 @@ type WANAccounting struct {
 	flows4     map[ctTuple4Key]wanFlowState
 	flows6     map[ctTuple6Key]wanFlowState
 	gen        uint32
+	overflowed bool
 	enabled    bool
 	supported  bool
 	origValue  string
@@ -267,7 +268,10 @@ func (w *WANAccounting) seedBaselineLocked() error {
 		if parsed.txBytes == 0 && parsed.rxBytes == 0 {
 			continue
 		}
-		_, _ = w.accountFlowLocked(parsed, w.gen)
+		_, _, overflow := w.accountFlowLocked(parsed, w.gen, true)
+		if overflow {
+			w.overflowed = true
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return err
@@ -280,6 +284,7 @@ func (w *WANAccounting) resetLocked() {
 	w.flows4 = nil
 	w.flows6 = nil
 	w.gen = 0
+	w.overflowed = false
 	w.active = 0
 }
 
@@ -326,6 +331,8 @@ func (w *WANAccounting) Scan() ([]WANFlowDelta, error) {
 		w.gen = 1
 	}
 	gen := w.gen
+	baselineOnly := w.overflowed
+	scanOverflow := false
 	deltas := make(map[netip.Addr]wanIPBytes, 32)
 
 	sc := bufio.NewScanner(f)
@@ -342,7 +349,10 @@ func (w *WANAccounting) Scan() ([]WANFlowDelta, error) {
 		if parsed.txBytes == 0 && parsed.rxBytes == 0 {
 			continue
 		}
-		dtx, drx := w.accountFlowLocked(parsed, gen)
+		dtx, drx, overflow := w.accountFlowLocked(parsed, gen, baselineOnly)
+		if overflow {
+			scanOverflow = true
+		}
 		if dtx == 0 && drx == 0 {
 			continue
 		}
@@ -366,6 +376,7 @@ func (w *WANAccounting) Scan() ([]WANFlowDelta, error) {
 			delete(w.flows6, k)
 		}
 	}
+	w.overflowed = scanOverflow
 	w.active = len(w.flows4) + len(w.flows6)
 	w.lastScanAt = time.Now()
 	w.lastErr = ""
@@ -383,7 +394,7 @@ type wanIPBytes struct {
 	Tx uint64
 }
 
-func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx, drx uint64) {
+func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32, baselineOnly bool) (dtx, drx uint64, overflow bool) {
 	if parsed.is4 {
 		if w.flows4 == nil {
 			w.flows4 = make(map[ctTuple4Key]wanFlowState, 256)
@@ -391,17 +402,20 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 		st, ok := w.flows4[parsed.key4]
 		if !ok {
 			if len(w.flows4)+len(w.flows6) >= w.maxFlows {
-				return 0, 0
+				return 0, 0, true
 			}
 			w.flows4[parsed.key4] = wanFlowState{rx: parsed.rxBytes, tx: parsed.txBytes, seen: gen}
-			return parsed.txBytes, parsed.rxBytes
+			if baselineOnly {
+				return 0, 0, false
+			}
+			return parsed.txBytes, parsed.rxBytes, false
 		}
 		dtx, drx = byteGrowth(st.tx, parsed.txBytes), byteGrowth(st.rx, parsed.rxBytes)
 		st.tx = parsed.txBytes
 		st.rx = parsed.rxBytes
 		st.seen = gen
 		w.flows4[parsed.key4] = st
-		return dtx, drx
+		return dtx, drx, false
 	}
 	if w.flows6 == nil {
 		w.flows6 = make(map[ctTuple6Key]wanFlowState, 64)
@@ -409,17 +423,20 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 	st, ok := w.flows6[parsed.key6]
 	if !ok {
 		if len(w.flows4)+len(w.flows6) >= w.maxFlows {
-			return 0, 0
+			return 0, 0, true
 		}
 		w.flows6[parsed.key6] = wanFlowState{rx: parsed.rxBytes, tx: parsed.txBytes, seen: gen}
-		return parsed.txBytes, parsed.rxBytes
+		if baselineOnly {
+			return 0, 0, false
+		}
+		return parsed.txBytes, parsed.rxBytes, false
 	}
 	dtx, drx = byteGrowth(st.tx, parsed.txBytes), byteGrowth(st.rx, parsed.rxBytes)
 	st.tx = parsed.txBytes
 	st.rx = parsed.rxBytes
 	st.seen = gen
 	w.flows6[parsed.key6] = st
-	return dtx, drx
+	return dtx, drx, false
 }
 
 func byteGrowth(prev, cur uint64) uint64 {
