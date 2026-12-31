@@ -781,7 +781,12 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		if installCommitted {
 			return
 		}
-		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		rollbackTimeout := 15 * time.Second
+		if tx.startedNewDaemon {
+			// Leave the original rollback budget available after stopping the candidate.
+			rollbackTimeout += mainStopTimeout
+		}
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 		defer cancel()
 		if rbErr := rollbackInstallTx(rbCtx, tr, deps, host, &tx); rbErr != nil {
 			retErr = errors.Join(retErr, rbErr)
@@ -842,26 +847,11 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 
 	// 8) Stop any running ZTEPlus instance before overwriting binaries so the
 	// post-install :9099 readiness check probes the newly uploaded daemon.
-	Emit(emit, StepUpload, TotalSteps, "停止旧版 ZTEPlus（如正在运行）", "", LevelInfo, 52)
+	Emit(emit, StepUpload, TotalSteps, "停止旧版 ZTEPlus（如正在运行）",
+		fmt.Sprintf("等待控制台关闭和主程序退出，最长 %.0f 秒", mainStopTimeout.Seconds()), LevelInfo, 52)
 	_, _, _, _ = tr.Run(ctx, "/bin/sh "+AppDir+"/stop.sh 2>/dev/null || true")
 	_, _, _, _ = tr.Run(ctx, stopZTEPlusProcessCmd(pf.profile))
-	stopped := false
-	for attempt := 0; attempt < 6; attempt++ {
-		if !deps.probe(ctx, host, ConsolePort, 500*time.Millisecond) {
-			stopped = true
-			break
-		}
-		if err := deps.sleep(ctx, 500*time.Millisecond); err != nil {
-			return nil, err
-		}
-	}
-	if !stopped && !deps.probe(ctx, host, ConsolePort, 500*time.Millisecond) {
-		stopped = true
-	}
-	if !stopped {
-		return nil, fmt.Errorf("workflow: 旧版 ZTEPlus 控制台（:%d）未能停止，已中止安装", ConsolePort)
-	}
-	if err := verifyMainStopped(ctx, tr); err != nil {
+	if err := waitMainStopped(ctx, tr, deps, host); err != nil {
 		return nil, err
 	}
 	tx.stoppedOldDaemon = true
@@ -1289,9 +1279,12 @@ func rollbackInstallTx(ctx context.Context, tr Transport, deps Deps, host string
 	if tx.startedNewDaemon {
 		_, _, _, _ = tr.Run(ctx, "/bin/sh "+AppDir+"/stop.sh 2>/dev/null || true")
 		_, _, _, _ = tr.Run(ctx, stopZTEPlusProcessCmd(tx.profile))
-	}
-	if tx.startedNewDaemon && (verifyMainStopped(ctx, tr) != nil || markInstalling(ctx, tr, tx.txID) != nil) {
-		return errors.New("安装回滚前未能确认主程序停止和维护标记")
+		if err := waitMainStopped(ctx, tr, deps, ""); err != nil {
+			return fmt.Errorf("安装回滚中止：%w", err)
+		}
+		if err := markInstalling(ctx, tr, tx.txID); err != nil {
+			return fmt.Errorf("安装回滚中止：%w", err)
+		}
 	}
 	rbErr := tx.qduu.rollbackWithErr(ctx, tr)
 	if tx.registeredNewPluginRow && !tx.profile.UsesQDUUAutostart() {
