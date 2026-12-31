@@ -1143,4 +1143,73 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 			t.Fatalf("current stock .version = %q, want 2.3.16", got)
 		}
 	})
+
+	t.Run("preexisting_ssh_without_hook_dir_cleans_new_hook_on_failure", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			failStopSh bool
+		}{
+			{name: "stop_sh_upload_fails_after_start_sh_timeout", failStopSh: true},
+			{name: "ssh_verify_fails_after_start_sh_timeout", failStopSh: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				workDir := t.TempDir()
+				blob := syntheticE2631ConfigBlob(t, true)
+				sh := newLiteFakeShell(4700)
+				sh.firmware = "V1.0.0.8B8.8000"
+				sh.hookFreeKB = 300
+				sh.hookFreeKBSet = true
+				sh.qdCfg["OwdptsplugindEnable"] = "0"
+				// Pre-existing LiteSSHDir, but NO LiteHookDir at all.
+				sh.files[liteAuthorizedKeysPath] = []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOldKey old@host\n")
+				sh.files[liteSSHStartPath] = []byte("#!/bin/sh\n# existing ssh start\n")
+
+				var startTimedOut atomic.Bool
+				tr := &customResultTransport{
+					Transport: sh,
+					onCmd: func(cmd string) (string, string, int, error, bool) {
+						if strings.Contains(cmd, LiteHookDir+"/start.sh.tmp") && (strings.HasPrefix(cmd, "curl ") || strings.Contains(cmd, "printf '")) {
+							if startTimedOut.CompareAndSwap(false, true) {
+								return "", "", 0, telnet.ErrTimeout, true
+							}
+						}
+						if tc.failStopSh && strings.Contains(cmd, LiteHookDir+"/stop.sh.tmp") && (strings.HasPrefix(cmd, "curl ") || strings.Contains(cmd, "printf '")) {
+							return "", "curl: (23) Failed writing body: Input/output error", 23, nil, true
+						}
+						return "", "", 0, nil, false
+					},
+				}
+				web := &fakeWeb{
+					password:   "stock-admin-password",
+					configBlob: blob,
+					deviceInfo: WebDeviceInfo{Model: "ZXHN E2631", Firmware: "V1.0.0.8B8.8000"},
+				}
+				deps := Deps{
+					NewWeb:     func(Request) WebAPI { return web },
+					OpenSSH:    func(context.Context, Request) (Transport, error) { return nil, errors.New("ssh closed") },
+					OpenTelnet: func(context.Context, Request) (Transport, error) { return tr, nil },
+					Probe:      func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort },
+					Sleep:      func(context.Context, time.Duration) error { return nil },
+				}
+				req := Request{
+					Host:        "192.168.5.1",
+					ProfileID:   "e2631",
+					WebPassword: "stock-admin-password",
+					WorkDir:     workDir,
+					SSHKeyPath:  filepath.Join(workDir, "keys", "zteplus_ed25519"),
+				}
+				if _, err := SetupSSH(context.Background(), req, deps, SetupSSHOptions{LockUpgrade: true}, nil); err == nil {
+					t.Fatal("expected SetupSSH to fail")
+				}
+				if !startTimedOut.Load() {
+					t.Fatal("expected start.sh timeout fault to trigger retry path")
+				}
+				for k := range sh.files {
+					if strings.HasPrefix(k, LiteHookDir+"/") || strings.HasPrefix(k, liteHookPrevBackupDir+"/") {
+						t.Fatalf("expected newly created hook dir removed on rollback, left %q", k)
+					}
+				}
+			})
+		}
+	})
 }

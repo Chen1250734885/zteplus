@@ -2268,12 +2268,27 @@ func setupSSHLiteCore(
 					rbClose()
 				}()
 			}
+			rollbackHookDir := func() error {
+				if hookSnap.taken {
+					return hookSnap.restoreIfTaken(rbCtx, rbTr)
+				}
+				if !hookDirExists {
+					out, errOut, code, err := runWithMinTimeout(rbCtx, rbTr, "rm -rf "+LiteHookDir+" && sync", liteTelnetWriteTimeout)
+					if err != nil {
+						return fmt.Errorf("清理新建挂钩目录 %s 失败: %w", LiteHookDir, err)
+					}
+					if code != 0 {
+						return fmt.Errorf("清理新建挂钩目录 %s 失败（rc=%d%s）", LiteHookDir, code, remoteErrDetail(out, errOut))
+					}
+				}
+				return nil
+			}
+			var rbErrs error
 			if res.PreExistingDir {
-				var rbErrs error
 				if _, _, rbCode, rbErr := rbTr.Run(rbCtx, "if [ -d /tmp/zteplus-lite-ssh.prev ]; then rm -rf "+LiteSSHDir+" && mv /tmp/zteplus-lite-ssh.prev "+LiteSSHDir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
 					rbErrs = errors.Join(rbErrs, fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", LiteSSHDir, rbCode, rbErr))
 				}
-				if hookRbErr := hookSnap.restoreIfTaken(rbCtx, rbTr); hookRbErr != nil {
+				if hookRbErr := rollbackHookDir(); hookRbErr != nil {
 					rbErrs = errors.Join(rbErrs, hookRbErr)
 				}
 				_, _, _, _ = rbTr.Run(rbCtx, "rm -f "+shellQuote(LiteRunDir+"/bin/dropbear")+" "+shellQuote(LiteRunDir+"/bin/.dropbear.md5"))
@@ -2284,17 +2299,13 @@ func setupSSHLiteCore(
 				shellQuote(LiteRunDir+"/bin/dropbear") + " " +
 				shellQuote(LiteRunDir+"/bin/.dropbear.md5") + " " +
 				shellQuote(LiteRunDir+"/bin/dropbearkey") + " " +
-				shellQuote(liteDropbearPIDFile)
-			if !hookDirExists {
-				rmCmd += " " + LiteHookDir
-			}
-			rmCmd += "; if [ ! -e " + shellQuote(LiteBinaryXZ) + " ]; then rm -f " + shellQuote(liteMasterStartPath) + " " + shellQuote(liteMasterStopPath) + "; fi" +
+				shellQuote(liteDropbearPIDFile) +
+				"; if [ ! -e " + shellQuote(LiteBinaryXZ) + " ]; then rm -f " + shellQuote(liteMasterStartPath) + " " + shellQuote(liteMasterStopPath) + "; fi" +
 				"; rmdir " + LiteBinDir + " " + LiteDir + " 2>/dev/null || true; sync"
-			var rbErrs error
 			if _, _, rmCode, rmErr := rbTr.Run(rbCtx, rmCmd); rmErr != nil || rmCode != 0 {
 				rbErrs = errors.Join(rbErrs, fmt.Errorf("清理未完成的 Lite SSH 残留失败（rc=%d, err=%v）", rmCode, rmErr))
 			}
-			if hookRbErr := hookSnap.restoreIfTaken(rbCtx, rbTr); hookRbErr != nil {
+			if hookRbErr := rollbackHookDir(); hookRbErr != nil {
 				rbErrs = errors.Join(rbErrs, hookRbErr)
 			}
 			return rbErrs
