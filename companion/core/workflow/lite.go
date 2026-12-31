@@ -1716,27 +1716,30 @@ func stopLiteDropbearCmd(detached bool) string {
 
 // Check the live process table, not a removable pidfile. Include the
 // supervisor since it may otherwise launch another daemon during repair.
-// BusyBox v1.17.2 on ZTE routers omits readlink and grep -x: fall back to
-// `ls -l` for /proc/<pid>/exe when available, and match daemon, supervisor,
-// and plugin cmdline arguments with POSIX case.
-const liteStoppedCheck = `test -r /proc/self/cmdline || exit 1; tab=$(printf '\t'); for d in /proc/[0-9]*; do [ -d "$d" ] || continue; if command -v readlink >/dev/null 2>&1; then exe=$(readlink "$d/exe" 2>/dev/null); elif command -v ls >/dev/null 2>&1; then entry=$(ls -l "$d/exe" 2>/dev/null); case "$entry" in *" -> "*) exe=${entry#* -> };; *) exe=;; esac; else exe=; fi; case "$exe" in /tmp/zteplus-lite/bin/zteplus-lite*|*/rpkg-v1/*) exit 1;; esac; pid=${d##*/}; if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && [ -r "$d/cmdline" ]; then tr "\000" "\n" < "$d/cmdline" 2>/dev/null | sed -n "1,2p" | while IFS= read -r a || [ -n "$a" ]; do case "$a" in /tmp/zteplus-lite/supervise.sh|/tmp/zteplus-lite/bin/zteplus-lite) exit 1;; /*/rpkg-v1/*) case "$a" in *" "*|*"$tab"*) ;; *) exit 1;; esac;; esac; done || exit 1; fi; done; true`
+// BusyBox v1.17.2 on ZTE routers omits readlink and grep -x: batch `ls -l`
+// across /proc/[0-9]*/exe once (instead of forking per PID on slow ARMv5)
+// when readlink is absent, and match daemon, supervisor, and plugin cmdline
+// arguments with POSIX case.
+const liteStoppedCheck = `test -r /proc/self/cmdline||exit 1;t=$(printf '\t');n=$(printf '\n_');n=${n%_};r=0;l=0;command -v readlink >/dev/null 2>&1&&r=1||{ command -v ls >/dev/null 2>&1&&l=1||:;};[ "$r$l" = 01 ]&&{ ls -l /proc/[0-9]*/exe 2>/dev/null|while IFS= read -r e;do case "$e" in *" -> "*) case "${e#* -> }" in /tmp/zteplus-lite/bin/zteplus-lite*|*/rpkg-v1/*) exit 1;;esac;;esac;done||exit 1;};for d in /proc/[0-9]*;do [ -d "$d" ]||continue;[ "$r" = 1 ]&&case "$(readlink "$d/exe" 2>/dev/null)" in /tmp/zteplus-lite/bin/zteplus-lite*|*/rpkg-v1/*) exit 1;;esac;p=${d##*/};[ "$p" != "$$" ]&&[ "$p" != "$PPID" ]&&[ -r "$d/cmdline" ]||continue;a=$(tr "\000" "\n"<"$d/cmdline" 2>/dev/null|sed -n "1,2p");[ -n "$a" ]||continue;case "$a" in *"$n"*) a0=${a%%"$n"*};a1=${a#*"$n"};;*) a0=$a;a1=;;esac;for g in "$a0" "$a1";do case "$g" in /tmp/zteplus-lite/supervise.sh|/tmp/zteplus-lite/bin/zteplus-lite) exit 1;;/*/rpkg-v1/*) case "$g" in *" "*|*"$t"*) ;;*) exit 1;;esac;;esac;done;done;true`
 
 func stopLiteDaemonBody() string {
 	return `[ -x /status/zteplus-lite/bin/stop.sh ]&&/bin/sh /status/zteplus-lite/bin/stop.sh 2>/dev/null||:; ` +
-		`B=/tmp/zteplus-lite; ` +
-		`k(){ kill "$s" "$1" 2>/dev/null||:; }; ` +
+		`B=/tmp/zteplus-lite; nl=$(printf "\n_"); nl=${nl%_}; hit=0; ` +
+		`k(){ kill "$s" "$1" 2>/dev/null&&hit=1||:; }; ` +
 		`ck(){ case "$1" in ""|*[!0-9]*) return 1;; esac; [ "$1" != "$$" ]&&[ "$1" != "$PPID" ]&&[ -r "/proc/$1/cmdline" ]; }; ` +
-		`ks(){ ck "$1"||return; a=$(tr "\000" "\n"<"/proc/$1/cmdline" 2>/dev/null|sed -n "1,2p"); ` +
-		`case "$(printf "%s\n" "$a"|sed -n 1p)" in $B/supervise.sh) k "$1";; /bin/sh|sh|*/sh) case "$(printf "%s\n" "$a"|sed -n 2p)" in $B/supervise.sh) k "$1";; esac;; esac; }; ` +
+		`km(){ ck "$1"||return; a=$(tr "\000" "\n"<"/proc/$1/cmdline" 2>/dev/null|sed -n "1,2p"); [ -n "$a" ]||return; ` +
+		`case "$a" in *"$nl"*) a0=${a%%"$nl"*}; a1=${a#*"$nl"};; *) a0=$a; a1=;; esac; ` +
+		`case "$a0" in $B/supervise.sh|$B/bin/zteplus-lite|*/zteplus-lite|zteplus-lite) k "$1";; /bin/sh|sh|*/sh) case "$a1" in $B/supervise.sh) k "$1";; esac;; esac; }; ` +
 		`kp(){ s=$1; ` +
-		`for p in $(cat /var/run/zteplus-lite-sup.pid 2>/dev/null) $(pgrep -f "[/]tmp/zteplus-lite/supervise.sh" 2>/dev/null); do ks "$p"; done; ` +
-		`for p in $(cat /var/run/zteplus-lite.pid 2>/dev/null) $(pgrep -f "[/]tmp/zteplus-lite/bin/zteplus-lite" 2>/dev/null); do ck "$p"&&case "$(tr "\000" "\n"<"/proc/$p/cmdline" 2>/dev/null|sed -n 1p)" in $B/bin/zteplus-lite|*/zteplus-lite|zteplus-lite) k "$p";; esac; done; ` +
-		`for d in /proc/[0-9]*; do p=${d#/proc/}; ck "$p"||continue; ks "$p"; ` +
-		`case "$(tr "\000" "\n"<"$d/cmdline" 2>/dev/null|sed -n 1p)" in $B/bin/zteplus-lite|*/zteplus-lite|zteplus-lite) k "$p";; esac; done; }; ` +
-		`kp -TERM; killall -TERM zteplus-lite 2>/dev/null||:; sleep 1; kp -KILL; killall -KILL zteplus-lite 2>/dev/null||:; rm -f /var/run/zteplus-lite-sup.pid /var/run/zteplus-lite.pid`
+		`for p in $(cat /var/run/zteplus-lite-sup.pid /var/run/zteplus-lite.pid 2>/dev/null) $(pgrep -f "[/]tmp/zteplus-lite/supervise.sh" 2>/dev/null) $(pgrep -f "[/]tmp/zteplus-lite/bin/zteplus-lite" 2>/dev/null); do km "$p"; done; ` +
+		`for d in /proc/[0-9]*; do km "${d#/proc/}"; done; }; ` +
+		`kp -TERM; killall -TERM zteplus-lite 2>/dev/null&&hit=1||:; if [ "$hit" -eq 1 ]; then sleep 1; kp -KILL; fi; killall -KILL zteplus-lite 2>/dev/null||:; rm -f /var/run/zteplus-lite-sup.pid /var/run/zteplus-lite.pid`
 }
 
-const liteStopScriptPath = "/tmp/zteplus-lite-stop.sh"
+const (
+	liteStopScriptPath      = "/tmp/zteplus-lite-stop.sh"
+	liteStopCheckScriptPath = "/tmp/zteplus-lite-check.sh"
+)
 
 // liteStopRunCmd intentionally omits liteStoppedCheck so the outer `sh -c`
 // cmdline never contains "/tmp/zteplus-lite/supervise.sh" — preventing even
@@ -1746,14 +1749,19 @@ func liteStopRunCmd() string {
 	return "( /bin/sh " + liteStopScriptPath + "; rc=$?; rm -f " + liteStopScriptPath + "; exit $rc )"
 }
 
+func liteStopCheckRunCmd() string {
+	return "( /bin/sh " + liteStopCheckScriptPath + "; rc=$?; rm -f " + liteStopCheckScriptPath + "; exit $rc )"
+}
+
 func stopLiteDaemonCmd() string {
 	return stopLiteDaemonBody() + "; " + liteStoppedCheck
 }
 
-// runLiteStopDaemon stages stopLiteDaemonBody() to tmpfs using uploadFileLite
-// (SSH stdin or Telnet-safe printf chunks without base64/sha256sum) so the
-// executed command stays safely under E2631's ~1,024-byte telnetd line buffer,
-// then verifies stopped state in a separate command invocation.
+// runLiteStopDaemon stages both stopLiteDaemonBody() and liteStoppedCheck to
+// tmpfs using uploadFileLite (SSH stdin or Telnet-safe printf chunks without
+// base64/sha256sum) so every executed command stays well under E2631's ~1 KiB
+// telnetd line buffer, and bounds each step with liteTelnetWriteTimeout (25s)
+// so single-core ARMv5 devices never trip the 10s default Telnet timeout.
 func runLiteStopDaemon(ctx context.Context, tr Transport) (string, string, int, error) {
 	script := []byte("#!/bin/sh\n" + stopLiteDaemonBody() + "\n")
 	if err := uploadFileLite(ctx, tr, "", liteStopScriptPath, script, 0o700); err != nil {
@@ -1763,13 +1771,23 @@ func runLiteStopDaemon(ctx context.Context, tr Transport) (string, string, int, 
 		if _, isTelnet := tr.(*telnet.Client); isTelnet {
 			return "", "", 1, err
 		}
-		return tr.Run(ctx, stopLiteDaemonCmd())
+		return runWithMinTimeout(ctx, tr, stopLiteDaemonCmd(), liteTelnetWriteTimeout)
 	}
-	out, stderr, code, err := tr.Run(ctx, liteStopRunCmd())
+	out, stderr, code, err := runWithMinTimeout(ctx, tr, liteStopRunCmd(), liteTelnetWriteTimeout)
 	if err != nil || code != 0 {
 		return out, stderr, code, err
 	}
-	return tr.Run(ctx, liteStoppedCheck)
+	checkScript := []byte("#!/bin/sh\n" + liteStoppedCheck + "\n")
+	if err := uploadFileLite(ctx, tr, "", liteStopCheckScriptPath, checkScript, 0o700); err != nil {
+		if ctx.Err() != nil {
+			return "", "", 1, ctx.Err()
+		}
+		if _, isTelnet := tr.(*telnet.Client); isTelnet {
+			return "", "", 1, err
+		}
+		return runWithMinTimeout(ctx, tr, liteStoppedCheck, liteTelnetWriteTimeout)
+	}
+	return runWithMinTimeout(ctx, tr, liteStopCheckRunCmd(), liteTelnetWriteTimeout)
 }
 
 func joinShellOneLine(script string) string {
@@ -1819,9 +1837,15 @@ func runLiteFlushFirewall(ctx context.Context, tr Transport) (string, string, in
 		if _, isTelnet := tr.(*telnet.Client); isTelnet {
 			return "", "", 1, err
 		}
-		return tr.Run(ctx, flushLiteFirewallCmd())
+		return runWithMinTimeout(ctx, tr, flushLiteFirewallCmd(), liteTelnetWriteTimeout)
 	}
-	return tr.Run(ctx, liteFlushRunCmd())
+	return runWithMinTimeout(ctx, tr, liteFlushRunCmd(), liteTelnetWriteTimeout)
+}
+
+const liteResidueScriptPath = "/tmp/zteplus-lite-residue.sh"
+
+func liteResidueRunCmd() string {
+	return "( /bin/sh " + liteResidueScriptPath + "; rc=$?; rm -f " + liteResidueScriptPath + "; exit $rc )"
 }
 
 var requiredLiteResidueKeys = []string{"nat_dns", "nat_proxy", "filter_guard", "filter_proxy", "filter_paused", "ip6_dns6", "ip6_paused", "bin_dir", "run_bin"}
@@ -1849,7 +1873,20 @@ func liteResidueCheckCommand() string {
 // /status/zteplus-lite/bin and /tmp/zteplus-lite/bin/zteplus-lite are gone.
 // It fails closed on non-zero exit status, missing fields, or invalid values.
 func checkLiteResidue(ctx context.Context, tr Transport) ([]string, error) {
-	out, _, code, err := tr.Run(ctx, liteResidueCheckCommand())
+	var (
+		out  string
+		code int
+		err  error
+	)
+	if _, isTelnet := tr.(*telnet.Client); isTelnet {
+		script := []byte("#!/bin/sh\n" + liteResidueCheckCommand() + "\n")
+		if upErr := uploadFileLite(ctx, tr, "", liteResidueScriptPath, script, 0o700); upErr != nil {
+			return nil, upErr
+		}
+		out, _, code, err = runWithMinTimeout(ctx, tr, liteResidueRunCmd(), liteTelnetWriteTimeout)
+	} else {
+		out, _, code, err = runWithMinTimeout(ctx, tr, liteResidueCheckCommand(), liteTelnetWriteTimeout)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3525,7 +3562,7 @@ func runLiteRestoreCore(
 	release = sync.OnceFunc(release)
 	defer release()
 	run := func(label, cmd string) error {
-		if _, errOut, code, err := tr.Run(ctx, cmd); err != nil {
+		if _, errOut, code, err := runWithMinTimeout(ctx, tr, cmd, liteTelnetWriteTimeout); err != nil {
 			return err
 		} else if code != 0 {
 			return fmt.Errorf("%s 失败（rc=%d）：%s", label, code, truncate(strings.TrimSpace(errOut), 160))
@@ -3672,7 +3709,7 @@ func runLiteRestoreCore(
 		}
 		if liteMeta != nil && liteMeta.OriginalUUEnable == "1" {
 			if qd := readQDCfgFields(ctx, tr); qd["QdUUplugindEnable"] == "0" {
-				if _, _, code, err := tr.Run(ctx, "sendcmd 1 DB set QDCfg 0 QdUUplugindEnable 1 && sendcmd 1 DB save && sync"); err == nil && code == 0 {
+				if _, _, code, err := runWithMinTimeout(ctx, tr, "sendcmd 1 DB set QDCfg 0 QdUUplugindEnable 1 && sendcmd 1 DB save && sync", liteTelnetWriteTimeout); err == nil && code == 0 {
 					res.Executed = append(res.Executed, "恢复原厂 UU 插件开关")
 				} else {
 					res.Partial = true

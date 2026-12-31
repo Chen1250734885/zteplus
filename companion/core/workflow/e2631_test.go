@@ -2533,6 +2533,8 @@ func TestLiteScriptsValidPOSIXSyntax(t *testing.T) {
 		"stopLiteDaemonBody":      stopLiteDaemonBody(),
 		"stopLiteDaemonCmd":       stopLiteDaemonCmd(),
 		"liteStopRunCmd":          liteStopRunCmd(),
+		"liteStopCheckRunCmd":     liteStopCheckRunCmd(),
+		"liteResidueRunCmd":       liteResidueRunCmd(),
 		"liteResidueCheckCommand": liteResidueCheckCommand(),
 	}
 	for name, body := range scripts {
@@ -2549,6 +2551,8 @@ func TestLiteScriptsValidPOSIXSyntax(t *testing.T) {
 		"stopLiteDaemonBody":      stopLiteDaemonBody(),
 		"stopLiteDaemonCmd":       stopLiteDaemonCmd(),
 		"liteStopRunCmd":          liteStopRunCmd(),
+		"liteStopCheckRunCmd":     liteStopCheckRunCmd(),
+		"liteResidueRunCmd":       liteResidueRunCmd(),
 		"liteResidueCheckCommand": liteResidueCheckCommand(),
 	} {
 		if strings.Contains(body, "\n") {
@@ -2561,8 +2565,14 @@ func TestLiteScriptsValidPOSIXSyntax(t *testing.T) {
 	if n := len(stopLiteDaemonCmd()); n >= 2200 {
 		t.Fatalf("stopLiteDaemonCmd length = %d, want < 2200", n)
 	}
-	if n := len(liteStopRunCmd()); n >= 900 {
-		t.Fatalf("liteStopRunCmd length = %d, want < 900", n)
+	if n := len(liteStopRunCmd()); n >= 256 {
+		t.Fatalf("liteStopRunCmd length = %d, want < 256", n)
+	}
+	if n := len(liteStopCheckRunCmd()); n >= 256 {
+		t.Fatalf("liteStopCheckRunCmd length = %d, want < 256", n)
+	}
+	if n := len(liteResidueRunCmd()); n >= 256 {
+		t.Fatalf("liteResidueRunCmd length = %d, want < 256", n)
 	}
 	if n := len(liteResidueCheckCommand()); n >= 900 {
 		t.Fatalf("liteResidueCheckCommand length = %d, want < 900", n)
@@ -2588,35 +2598,88 @@ func TestLiteRunStopDaemonStagingAndFallback(t *testing.T) {
 	if got := string(sh.files[liteStopScriptPath]); !strings.HasPrefix(got, "#!/bin/sh\n") || !strings.Contains(got, "killall -TERM zteplus-lite") {
 		t.Fatalf("staged stop script unexpected: %q", got)
 	}
+	if got := string(sh.files[liteStopCheckScriptPath]); !strings.HasPrefix(got, "#!/bin/sh\n") || !strings.Contains(got, "rpkg-v1") {
+		t.Fatalf("staged stop-check script unexpected: %q", got)
+	}
 	var sawRun, sawCheck bool
 	for _, cmd := range sh.seen {
 		if cmd == liteStopRunCmd() {
 			sawRun = true
 		}
-		if cmd == liteStoppedCheck {
+		if cmd == liteStopCheckRunCmd() {
 			sawCheck = true
+		}
+		if cmd == liteStoppedCheck {
+			t.Fatalf("staged runLiteStopDaemon must not send raw liteStoppedCheck inline: %q", cmd)
 		}
 	}
 	if !sawRun || !sawCheck {
-		t.Fatalf("expected staged exec %q followed by liteStoppedCheck, seen=%v", liteStopRunCmd(), sh.seen)
+		t.Fatalf("expected staged exec %q followed by %q, seen=%v", liteStopRunCmd(), liteStopCheckRunCmd(), sh.seen)
 	}
-	// Regression: outer staged command must never embed supervise.sh in sh -c
+	// Regression: outer staged commands must never embed supervise.sh in sh -c
 	// cmdline (otherwise legacy /status/zteplus-lite/bin/stop.sh pgrep -f kills
 	// its own grandparent SSH shell with SIGTERM / rc=143).
-	if strings.Contains(liteStopRunCmd(), "supervise.sh") {
-		t.Fatalf("liteStopRunCmd must not mention supervise.sh in outer sh -c cmdline: %q", liteStopRunCmd())
+	if strings.Contains(liteStopRunCmd(), "supervise.sh") || strings.Contains(liteStopCheckRunCmd(), "supervise.sh") {
+		t.Fatalf("staged run cmds must not mention supervise.sh in outer sh -c cmdline: %q / %q", liteStopRunCmd(), liteStopCheckRunCmd())
 	}
 	if strings.Contains(liteBinStopScript, `*"/tmp/zteplus-lite/supervise.sh"*`) || strings.Contains(stopLiteDaemonBody(), `*"$B/supervise.sh"*`) {
 		t.Fatal("is_lite_sup_pid must match arg0/arg1 strictly rather than substring-matching sh -c cmdline")
 	}
 
-	// Fallback to stopLiteDaemonCmd() when tmpfs upload fails.
+	// Fallback to stopLiteDaemonCmd() when tmpfs upload fails on non-Telnet transport.
 	failUpload := &rollbackSimShell{liteFakeShell: newLiteFakeShell(6 * 1024), failCmdSub: "mkdir -p '/tmp'"}
 	if _, _, code, err := runLiteStopDaemon(context.Background(), failUpload); err != nil || code != 0 {
 		t.Fatalf("runLiteStopDaemon fallback = (code=%d, err=%v)", code, err)
 	}
 	if !containsSubstring(failUpload.seen, stopLiteDaemonCmd()) {
 		t.Fatalf("expected fallback to stopLiteDaemonCmd(), seen=%v", failUpload.seen)
+	}
+
+	// Fallback to raw liteStoppedCheck on non-Telnet transport if only check script staging fails.
+	failCheckUpload := &rollbackSimShell{liteFakeShell: newLiteFakeShell(6 * 1024), failCmdSub: liteStopCheckScriptPath + ".tmp"}
+	if _, _, code, err := runLiteStopDaemon(context.Background(), failCheckUpload); err != nil || code != 0 {
+		t.Fatalf("runLiteStopDaemon check fallback = (code=%d, err=%v)", code, err)
+	}
+	if !containsSubstring(failCheckUpload.seen, liteStopRunCmd()) || !containsSubstring(failCheckUpload.seen, liteStoppedCheck) {
+		t.Fatalf("expected staged stop + fallback liteStoppedCheck, seen=%v", failCheckUpload.seen)
+	}
+}
+
+type timeoutRecordingShell struct {
+	*liteFakeShell
+	minTimeouts map[string]time.Duration
+}
+
+func (s *timeoutRecordingShell) RunWithTimeout(ctx context.Context, cmd string, timeout time.Duration) (string, string, int, error) {
+	if s.minTimeouts == nil {
+		s.minTimeouts = map[string]time.Duration{}
+	}
+	s.minTimeouts[cmd] = timeout
+	return s.liteFakeShell.Run(ctx, cmd)
+}
+
+func TestLiteStopAndFlushUseMinTimeout(t *testing.T) {
+	sh := &timeoutRecordingShell{liteFakeShell: newLiteFakeShell(6 * 1024)}
+	if _, _, code, err := runLiteStopDaemon(context.Background(), sh); err != nil || code != 0 {
+		t.Fatalf("runLiteStopDaemon = (code=%d, err=%v)", code, err)
+	}
+	if _, _, code, err := runLiteFlushFirewall(context.Background(), sh); err != nil || code != 0 {
+		t.Fatalf("runLiteFlushFirewall = (code=%d, err=%v)", code, err)
+	}
+	for _, want := range []string{liteStopRunCmd(), liteStopCheckRunCmd(), liteFlushRunCmd()} {
+		got, ok := sh.minTimeouts[want]
+		if !ok {
+			t.Fatalf("command %q did not invoke RunWithTimeout (seen=%v)", want, sh.minTimeouts)
+		}
+		if got < liteTelnetWriteTimeout {
+			t.Fatalf("command %q timeout = %s, want >= %s", want, got, liteTelnetWriteTimeout)
+		}
+	}
+	if _, err := checkLiteResidue(context.Background(), sh); err != nil {
+		t.Fatalf("checkLiteResidue = %v", err)
+	}
+	if got := sh.minTimeouts[liteResidueCheckCommand()]; got < liteTelnetWriteTimeout {
+		t.Fatalf("checkLiteResidue timeout = %s, want >= %s", got, liteTelnetWriteTimeout)
 	}
 }
 
