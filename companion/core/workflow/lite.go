@@ -28,34 +28,35 @@ import (
 )
 
 const (
-	liteDropbearXZPath     = LiteSSHDir + "/dropbear.xz"
-	liteAuthorizedKeysPath = LiteSSHDir + "/authorized_keys"
-	liteHostKeyPath        = LiteSSHDir + "/host_ed25519"
-	liteSSHStartPath       = LiteSSHDir + "/start.sh"
-	liteSSHStopPath        = LiteSSHDir + "/stop.sh"
-	liteMasterStartPath    = LiteDir + "/start.sh"
-	liteMasterStopPath     = LiteDir + "/stop.sh"
-	liteBinStartPath       = LiteBinDir + "/start.sh"
-	liteBinStopPath        = LiteBinDir + "/stop.sh"
-	liteStockOwdptsBinPath = LiteHookDir + "/bin/owdpts"
-	liteHookProbePath      = LiteHookMount + "/.zteplus-write-probe"
-	liteHookPrevBackupDir  = "/tmp/zteplus-lite-hook.prev"
-	litePendingPath        = LiteConfigPath + ".pending"
-	liteBinMD5Path         = LiteBinaryXZ + ".md5"
-	liteDropbearPIDFile    = "/var/run/dropbear-lite.pid"
-	liteDropbearWatchFile  = "/var/run/dropbear-lite-watch"
-	liteDropbearWaitFile   = "/var/run/dropbear-lite-wait"
-	liteDropbearIPFile     = "/var/run/dropbear-lite-ip"
-	liteDropbearLockDir    = "/var/run/dropbear-lite.lock"
-	liteDaemonPIDFile      = "/var/run/zteplus-lite.pid"
-	liteSupPIDFile         = "/var/run/zteplus-lite-sup.pid"
-	liteSupScriptPath      = LiteRunDir + "/supervise.sh"
-	liteSSHLogFile         = "/var/log/zteplus-lite-ssh.log"
-	liteDaemonLogFile      = "/var/log/zteplus-lite.log"
-	liteDefaultVersion     = "0.1.0-beta"
-	liteMaxXZBytes         = 1_730_150 // 1.65 MiB cap blocks accidental ARM64 zteplus.xz uploads while keeping /status >= 2.50 MiB
-	liteMaxRawChunkBytes   = 256
-	liteMaxEscChunkBytes   = 512
+	liteDropbearXZPath      = LiteSSHDir + "/dropbear.xz"
+	liteAuthorizedKeysPath  = LiteSSHDir + "/authorized_keys"
+	liteHostKeyPath         = LiteSSHDir + "/host_ed25519"
+	liteSSHStartPath        = LiteSSHDir + "/start.sh"
+	liteSSHStopPath         = LiteSSHDir + "/stop.sh"
+	liteMasterStartPath     = LiteDir + "/start.sh"
+	liteMasterStopPath      = LiteDir + "/stop.sh"
+	liteBinStartPath        = LiteBinDir + "/start.sh"
+	liteBinStopPath         = LiteBinDir + "/stop.sh"
+	liteStockOwdptsBinPath  = LiteHookDir + "/bin/owdpts"
+	liteHookProbePath       = LiteHookMount + "/.zteplus-write-probe"
+	liteHookPrevBackupDir   = "/tmp/zteplus-lite-hook.prev"
+	liteMasterPrevBackupDir = "/tmp/zteplus-lite-master.prev"
+	litePendingPath         = LiteConfigPath + ".pending"
+	liteBinMD5Path          = LiteBinaryXZ + ".md5"
+	liteDropbearPIDFile     = "/var/run/dropbear-lite.pid"
+	liteDropbearWatchFile   = "/var/run/dropbear-lite-watch"
+	liteDropbearWaitFile    = "/var/run/dropbear-lite-wait"
+	liteDropbearIPFile      = "/var/run/dropbear-lite-ip"
+	liteDropbearLockDir     = "/var/run/dropbear-lite.lock"
+	liteDaemonPIDFile       = "/var/run/zteplus-lite.pid"
+	liteSupPIDFile          = "/var/run/zteplus-lite-sup.pid"
+	liteSupScriptPath       = LiteRunDir + "/supervise.sh"
+	liteSSHLogFile          = "/var/log/zteplus-lite-ssh.log"
+	liteDaemonLogFile       = "/var/log/zteplus-lite.log"
+	liteDefaultVersion      = "0.1.0-beta"
+	liteMaxXZBytes          = 1_730_150 // 1.65 MiB cap blocks accidental ARM64 zteplus.xz uploads while keeping /status >= 2.50 MiB
+	liteMaxRawChunkBytes    = 256
+	liteMaxEscChunkBytes    = 512
 )
 
 // Test seams for 100% offline unit tests (never dial real routers).
@@ -875,6 +876,25 @@ func restoreLiteHookDirCmd() string {
 	return fmt.Sprintf(
 		"if [ -d %s ]; then rm -rf %s && cp -a %s %s && rm -rf %s && sync; fi",
 		liteHookPrevBackupDir, LiteHookDir, liteHookPrevBackupDir, LiteHookDir, liteHookPrevBackupDir,
+	)
+}
+
+func backupLiteMasterScriptsCmd() string {
+	return fmt.Sprintf(
+		"rm -rf %s && mkdir -p %s && { if [ -e %s ]; then cp -a %s %s/start.sh; else : > %s/start.sh.absent; fi; } && { if [ -e %s ]; then cp -a %s %s/stop.sh; else : > %s/stop.sh.absent; fi; }",
+		liteMasterPrevBackupDir, liteMasterPrevBackupDir,
+		shellQuote(liteMasterStartPath), shellQuote(liteMasterStartPath), liteMasterPrevBackupDir, liteMasterPrevBackupDir,
+		shellQuote(liteMasterStopPath), shellQuote(liteMasterStopPath), liteMasterPrevBackupDir, liteMasterPrevBackupDir,
+	)
+}
+
+func restoreLiteMasterScriptsCmd() string {
+	return fmt.Sprintf(
+		"if [ -d %s ]; then { if [ -e %s/start.sh ]; then rm -f %s && cp -a %s/start.sh %s; elif [ -e %s/start.sh.absent ]; then rm -f %s; else exit 2; fi; } && { if [ -e %s/stop.sh ]; then rm -f %s && cp -a %s/stop.sh %s; elif [ -e %s/stop.sh.absent ]; then rm -f %s; else exit 2; fi; } && rm -rf %s && sync; else exit 2; fi",
+		liteMasterPrevBackupDir,
+		liteMasterPrevBackupDir, shellQuote(liteMasterStartPath), liteMasterPrevBackupDir, shellQuote(liteMasterStartPath), liteMasterPrevBackupDir, shellQuote(liteMasterStartPath),
+		liteMasterPrevBackupDir, shellQuote(liteMasterStopPath), liteMasterPrevBackupDir, shellQuote(liteMasterStopPath), liteMasterPrevBackupDir, shellQuote(liteMasterStopPath),
+		liteMasterPrevBackupDir,
 	)
 }
 
@@ -2248,6 +2268,18 @@ func setupSSHLiteCore(
 				}
 				return nil, origErr
 			}
+			if _, _, code, err := runWithMinTimeout(ctx, write, backupLiteMasterScriptsCmd(), liteTelnetWriteTimeout); err != nil || code != 0 {
+				_, _, _, _ = write.Run(ctx, "rm -rf /tmp/zteplus-lite-ssh.prev "+liteMasterPrevBackupDir)
+				origErr := fmt.Errorf("workflow: 无法备份已存在的 %s 启动脚本，拒绝覆盖", LiteDir)
+				triggerErr := origErr
+				if err != nil {
+					triggerErr = err
+				}
+				if rbErr := restoreHookSnapshotBestEffort(triggerErr); rbErr != nil {
+					return nil, errors.Join(origErr, rbErr)
+				}
+				return nil, origErr
+			}
 		}
 
 		cleanupFailedDeploy := func() error {
@@ -2287,6 +2319,9 @@ func setupSSHLiteCore(
 			if res.PreExistingDir {
 				if _, _, rbCode, rbErr := rbTr.Run(rbCtx, "if [ -d /tmp/zteplus-lite-ssh.prev ]; then rm -rf "+LiteSSHDir+" && mv /tmp/zteplus-lite-ssh.prev "+LiteSSHDir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
 					rbErrs = errors.Join(rbErrs, fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", LiteSSHDir, rbCode, rbErr))
+				}
+				if _, _, mCode, mErr := runWithMinTimeout(rbCtx, rbTr, restoreLiteMasterScriptsCmd(), liteTelnetWriteTimeout); mErr != nil || mCode != 0 {
+					rbErrs = errors.Join(rbErrs, fmt.Errorf("回滚原 %s 启动脚本失败（rc=%d, err=%v）", LiteDir, mCode, mErr))
 				}
 				if hookRbErr := rollbackHookDir(); hookRbErr != nil {
 					rbErrs = errors.Join(rbErrs, hookRbErr)
@@ -2441,7 +2476,7 @@ func setupSSHLiteCore(
 			return nil, fmt.Errorf("%w: 新的 Lite SSH 密钥无法登录，已保留原状: %v%s", ErrSSHNotVerified, probeErr, diagSuffix)
 		}
 		if res.PreExistingDir {
-			_, _, _, _ = write.Run(ctx, "rm -rf /tmp/zteplus-lite-ssh.prev")
+			_, _, _, _ = write.Run(ctx, "rm -rf /tmp/zteplus-lite-ssh.prev "+liteMasterPrevBackupDir)
 		}
 	}
 	lockTransport = verify

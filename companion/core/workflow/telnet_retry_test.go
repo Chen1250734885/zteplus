@@ -832,6 +832,37 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 		if _, err := os.Stat(prevDir + ".tmp"); !os.IsNotExist(err) {
 			t.Fatalf("expected prevDir.tmp removed by clear cmd, stat err=%v", err)
 		}
+		// Verify master start.sh/stop.sh snapshot & restore (one existing, one absent).
+		masterDir := filepath.Join(root, "lite")
+		masterPrev := filepath.Join(root, "master.prev")
+		if err := os.MkdirAll(masterDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(masterDir, "start.sh"), []byte("#!/bin/sh\n# old master start\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mRepl := strings.NewReplacer(
+			liteMasterStartPath, filepath.Join(masterDir, "start.sh"),
+			liteMasterStopPath, filepath.Join(masterDir, "stop.sh"),
+			liteMasterPrevBackupDir, masterPrev,
+		)
+		if _, stderr, rc, err := sh.Run(context.Background(), mRepl.Replace(backupLiteMasterScriptsCmd())); err != nil || rc != 0 {
+			t.Fatalf("master backup cmd failed: rc=%d err=%v stderr=%s", rc, err, stderr)
+		}
+		_ = os.WriteFile(filepath.Join(masterDir, "start.sh"), []byte("#!/bin/sh\n# overwritten\n"), 0o755)
+		_ = os.WriteFile(filepath.Join(masterDir, "stop.sh"), []byte("#!/bin/sh\n# newly created\n"), 0o755)
+		if _, stderr, rc, err := sh.Run(context.Background(), mRepl.Replace(restoreLiteMasterScriptsCmd())); err != nil || rc != 0 {
+			t.Fatalf("master restore cmd failed: rc=%d err=%v stderr=%s", rc, err, stderr)
+		}
+		if got, err := os.ReadFile(filepath.Join(masterDir, "start.sh")); err != nil || !strings.Contains(string(got), "old master start") {
+			t.Fatalf("restored master start.sh = %q err=%v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(masterDir, "stop.sh")); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created master stop.sh removed on restore, stat err=%v", err)
+		}
+		if _, err := os.Stat(masterPrev); !os.IsNotExist(err) {
+			t.Fatalf("expected masterPrev removed on restore, stat err=%v", err)
+		}
 	})
 
 	t.Run("deploy_failure_restores_stock_owdpts_binary_and_version", func(t *testing.T) {
@@ -1146,11 +1177,13 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 
 	t.Run("preexisting_ssh_without_hook_dir_cleans_new_hook_on_failure", func(t *testing.T) {
 		for _, tc := range []struct {
-			name       string
-			failStopSh bool
+			name                string
+			failStopSh          bool
+			preExistingMasterSh bool
 		}{
 			{name: "stop_sh_upload_fails_after_start_sh_timeout", failStopSh: true},
 			{name: "ssh_verify_fails_after_start_sh_timeout", failStopSh: false},
+			{name: "preexisting_master_scripts_restored_after_failure", failStopSh: true, preExistingMasterSh: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				workDir := t.TempDir()
@@ -1163,6 +1196,10 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 				// Pre-existing LiteSSHDir, but NO LiteHookDir at all.
 				sh.files[liteAuthorizedKeysPath] = []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOldKey old@host\n")
 				sh.files[liteSSHStartPath] = []byte("#!/bin/sh\n# existing ssh start\n")
+				if tc.preExistingMasterSh {
+					sh.files[liteMasterStartPath] = []byte("#!/bin/sh\n# prior master start\n")
+					sh.files[liteMasterStopPath] = []byte("#!/bin/sh\n# prior master stop\n")
+				}
 
 				var startTimedOut atomic.Bool
 				tr := &customResultTransport{
@@ -1205,8 +1242,23 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 					t.Fatal("expected start.sh timeout fault to trigger retry path")
 				}
 				for k := range sh.files {
-					if strings.HasPrefix(k, LiteHookDir+"/") || strings.HasPrefix(k, liteHookPrevBackupDir+"/") {
-						t.Fatalf("expected newly created hook dir removed on rollback, left %q", k)
+					if strings.HasPrefix(k, LiteHookDir+"/") || strings.HasPrefix(k, liteHookPrevBackupDir+"/") || strings.HasPrefix(k, liteMasterPrevBackupDir+"/") {
+						t.Fatalf("expected newly created hook dir and temp backups removed on rollback, left %q", k)
+					}
+				}
+				if tc.preExistingMasterSh {
+					if got := string(sh.files[liteMasterStartPath]); !strings.Contains(got, "prior master start") {
+						t.Fatalf("master start.sh = %q, want prior master start restored", got)
+					}
+					if got := string(sh.files[liteMasterStopPath]); !strings.Contains(got, "prior master stop") {
+						t.Fatalf("master stop.sh = %q, want prior master stop restored", got)
+					}
+				} else {
+					if _, ok := sh.files[liteMasterStartPath]; ok {
+						t.Fatalf("expected absent master start.sh removed on rollback")
+					}
+					if _, ok := sh.files[liteMasterStopPath]; ok {
+						t.Fatalf("expected absent master stop.sh removed on rollback")
 					}
 				}
 			})

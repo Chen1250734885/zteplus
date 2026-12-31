@@ -352,6 +352,52 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 			}
 		}
 		return "", "", 0, nil
+	case cmd == backupLiteMasterScriptsCmd():
+		for k := range s.files {
+			if strings.HasPrefix(k, liteMasterPrevBackupDir+"/") {
+				delete(s.files, k)
+			}
+		}
+		for _, pair := range [][2]string{
+			{liteMasterStartPath, "start.sh"},
+			{liteMasterStopPath, "stop.sh"},
+		} {
+			if data, ok := s.files[pair[0]]; ok {
+				s.files[liteMasterPrevBackupDir+"/"+pair[1]] = append([]byte(nil), data...)
+			} else {
+				s.files[liteMasterPrevBackupDir+"/"+pair[1]+".absent"] = nil
+			}
+		}
+		return "", "", 0, nil
+	case cmd == restoreLiteMasterScriptsCmd():
+		hasSnap := false
+		for k := range s.files {
+			if strings.HasPrefix(k, liteMasterPrevBackupDir+"/") {
+				hasSnap = true
+				break
+			}
+		}
+		if !hasSnap {
+			return "", "missing master backup", 2, nil
+		}
+		for _, pair := range [][2]string{
+			{liteMasterStartPath, "start.sh"},
+			{liteMasterStopPath, "stop.sh"},
+		} {
+			if data, ok := s.files[liteMasterPrevBackupDir+"/"+pair[1]]; ok {
+				s.files[pair[0]] = append([]byte(nil), data...)
+			} else if _, ok := s.files[liteMasterPrevBackupDir+"/"+pair[1]+".absent"]; ok {
+				delete(s.files, pair[0])
+			} else {
+				return "", "incomplete master backup", 2, nil
+			}
+		}
+		for k := range s.files {
+			if strings.HasPrefix(k, liteMasterPrevBackupDir+"/") {
+				delete(s.files, k)
+			}
+		}
+		return "", "", 0, nil
 	case strings.HasPrefix(cmd, "mv -f '"):
 		rest := strings.TrimPrefix(cmd, "mv -f '")
 		idx := strings.Index(rest, "' '")
