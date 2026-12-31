@@ -320,6 +320,9 @@ export type UnreadAlertsSummary = {
 export interface MeshNode {
   id: string
   name: string
+  alias?: string
+  stock_name?: string
+  stock_alias?: string
   model?: string
   mac?: string
   ip?: string

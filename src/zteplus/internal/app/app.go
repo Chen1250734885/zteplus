@@ -2429,7 +2429,7 @@ func (a *App) Status() model.Status {
 			SafeMode: safe,
 		},
 		WAN:     a.mon.WAN(),
-		Mesh:    a.mesh.Snapshot(),
+		Mesh:    a.meshTopology(cfg),
 		Adblock: a.adblockStatus(cfg),
 		Devices: a.devs.Summary(),
 		Plugins: a.pluginSummaryFor(cfg),
@@ -2665,6 +2665,7 @@ func (a *App) Devices() []model.Device {
 	} else {
 		a.devs.ApplyDeviceLinkMeta(devices, nil)
 	}
+	applyMeshParentAliases(devices, a.store.Get())
 	v4, v6 := a.accessStatus()
 	a.pauseMu.RLock()
 	defer a.pauseMu.RUnlock()
@@ -2828,19 +2829,23 @@ func (a *App) SyncStockAliases(ctx context.Context) (server.StockAliasSyncResult
 	}
 	devs := a.devs.Refresh()
 	var links map[string]stewards.DeviceLinkMeta
+	var topo *model.MeshTopology
 	if a.mesh != nil {
 		links = a.mesh.ForceClientLinks()
+		topo = a.mesh.Snapshot()
 	}
 	a.devs.ApplyDeviceLinkMeta(devs, links)
 
 	a.modeMu.Lock()
 	changes := make(map[string]config.DeviceOverride)
+	seen := make(map[string]bool, len(devs))
 	var res server.StockAliasSyncResult
 	res.OK = true
 	for _, d := range devs {
 		if d.Internal || d.MAC == "" {
 			continue
 		}
+		seen[d.MAC] = true
 		stockName := stewards.TruncateDeviceAlias(d.StockAlias)
 		if stockName == "" {
 			res.Skipped++
@@ -2862,6 +2867,35 @@ func (a *App) SyncStockAliases(ctx context.Context) (server.StockAliasSyncResult
 		}
 		changes[d.MAC] = ov
 		res.Updated++
+	}
+	if topo != nil {
+		savedDevs := a.store.Get().Devices
+		for _, node := range topo.Nodes {
+			if node.MAC == "" || seen[node.MAC] {
+				continue
+			}
+			seen[node.MAC] = true
+			stockName := stewards.TruncateDeviceAlias(node.StockAlias)
+			if stockName == "" {
+				res.Skipped++
+				continue
+			}
+			ov := savedDevs[node.MAC]
+			if ov.Role == "" {
+				ov.Role = model.RoleSmart
+			}
+			if ov.Alias == stockName {
+				res.Unchanged++
+				continue
+			}
+			ov.Alias = stockName
+			if err := stewards.ValidateDevicePatch(ov); err != nil {
+				res.Skipped++
+				continue
+			}
+			changes[node.MAC] = ov
+			res.Updated++
+		}
 	}
 	if len(changes) > 0 {
 		if err := a.store.Update(func(c *config.Config) error {
@@ -2895,8 +2929,9 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 	}
 	// Best-effort push-back to stock :80 runs AFTER releasing a.modeMu so slow
 	// local HTTP I/O never stalls device/DNS locks and never rolls back the
-	// local alias save on failure.
-	if patch.SyncStock && patch.Alias != nil {
+	// local alias save on failure. Mesh sub-router names stay read-only against
+	// stock firmware (local override + read-only stock sync only).
+	if patch.SyncStock && patch.Alias != nil && !dev.IsMeshNode && !a.isMeshNodeMAC(norm) {
 		alias := strings.TrimSpace(*patch.Alias)
 		if alias != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -2915,6 +2950,97 @@ func (a *App) UpdateDevice(mac string, patch server.DevicePatch) (model.Device, 
 		}
 	}
 	return dev, nil
+}
+
+func (a *App) meshTopology(cfg config.Config) *model.MeshTopology {
+	if a.mesh == nil {
+		return nil
+	}
+	topo := a.mesh.Snapshot()
+	if topo == nil || len(topo.Nodes) == 0 {
+		return topo
+	}
+	nodes := make([]model.MeshNode, len(topo.Nodes))
+	copy(nodes, topo.Nodes)
+	effName := make(map[string]string, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		if n.StockName == "" {
+			n.StockName = n.Name
+		}
+		if ov, ok := cfg.Devices[n.MAC]; ok && strings.TrimSpace(ov.Alias) != "" {
+			n.Alias = strings.TrimSpace(ov.Alias)
+			n.Name = n.Alias
+		} else {
+			n.Alias = ""
+			n.Name = n.StockName
+			if n.Name == "" {
+				n.Name = n.Model
+			}
+			if n.Name == "" {
+				n.Name = n.MAC
+			}
+		}
+		if n.MAC != "" {
+			effName[n.MAC] = n.Name
+		}
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.ParentMAC != "" {
+			if pname, ok := effName[n.ParentMAC]; ok && pname != "" {
+				n.ParentName = pname
+			}
+		}
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		if nodes[i].Online != nodes[j].Online {
+			return nodes[i].Online
+		}
+		if nodes[i].ClientCount != nodes[j].ClientCount {
+			return nodes[i].ClientCount > nodes[j].ClientCount
+		}
+		if nodes[i].Name != nodes[j].Name {
+			return nodes[i].Name < nodes[j].Name
+		}
+		return nodes[i].MAC < nodes[j].MAC
+	})
+	cp := *topo
+	cp.Nodes = nodes
+	return &cp
+}
+
+func (a *App) isMeshNodeMAC(mac string) bool {
+	if a.mesh == nil || mac == "" {
+		return false
+	}
+	topo := a.mesh.Snapshot()
+	if topo == nil {
+		return false
+	}
+	for _, n := range topo.Nodes {
+		if n.MAC == mac {
+			return true
+		}
+	}
+	return false
+}
+
+func applyMeshParentAliases(devices []model.Device, cfg config.Config) {
+	if len(devices) == 0 || len(cfg.Devices) == 0 {
+		return
+	}
+	for i := range devices {
+		pmac := devices[i].MeshParentMAC
+		if pmac == "" {
+			continue
+		}
+		if ov, ok := cfg.Devices[pmac]; ok {
+			if alias := strings.TrimSpace(ov.Alias); alias != "" {
+				devices[i].MeshParent = alias
+			}
+		}
+	}
 }
 
 func (a *App) updateDeviceLocked(mac string, patch server.DevicePatch) (model.Device, string, error) {
@@ -3413,7 +3539,7 @@ func (a *App) HAState() stewards.HAState {
 		SafeMode:  a.safeMode.Load(),
 		Core:      model.CoreStatus{Running: false, State: "disabled"},
 		WAN:       a.mon.WAN(),
-		Mesh:      a.mesh.Snapshot(),
+		Mesh:      a.meshTopology(cfg),
 	}
 	for _, d := range devs {
 		if d.Online {
