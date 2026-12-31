@@ -756,6 +756,7 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		a.hwMu.Unlock()
 
 		origWAN := hwprofile.WANPortName(hw.Ports)
+		silkLoaded := hwprofile.LoadPortSilk(ctx, commandRunner{}, hw.Ports, origWAN)
 		activeWAN, source, ignored := configureWANPorts(nil, cfg.Dataplane, &hw)
 		switch source {
 		case "config":
@@ -771,7 +772,7 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		case "ignored":
 			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
 		}
-		if hw.UsesBridgePorts() || activeWAN != origWAN || source == "unverified" {
+		if hw.UsesBridgePorts() || activeWAN != origWAN || source == "unverified" || silkLoaded {
 			a.hwMu.Lock()
 			a.hw = hw
 			a.hwMu.Unlock()
@@ -779,6 +780,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		if activeWAN != "" {
 			a.devs.SetWANPort(activeWAN)
 			a.links.SetWANPort(activeWAN)
+		}
+		if silk := hwprofile.PortSilkMap(hw.Ports); len(silk) > 0 {
+			a.devs.SetPortSilk(silk)
 		}
 
 		a.mon.Switch = stewards.NewZTESwitchStats(hw, commandRunner{})
