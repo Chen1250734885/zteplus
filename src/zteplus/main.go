@@ -162,6 +162,15 @@ func run() error {
 	cfg := a.Store().Get()
 	restart := make(chan struct{}, 1)
 	reboot := make(chan struct{}, 1)
+	var rebootFn func()
+	if systemRebootSupported() {
+		rebootFn = func() {
+			select {
+			case reboot <- struct{}{}:
+			default:
+			}
+		}
+	}
 	srv := server.New(a, server.Config{
 		Restart: func() {
 			select {
@@ -169,12 +178,7 @@ func run() error {
 			default:
 			}
 		},
-		Reboot: func() {
-			select {
-			case reboot <- struct{}{}:
-			default:
-			}
-		},
+		Reboot:      rebootFn,
 		Listen:      cfg.Listen,
 		PanelDir:    cfg.PanelDir,
 		SessionTTL:  time.Duration(cfg.Auth.SessionTTLHours) * time.Hour,
@@ -223,8 +227,7 @@ func run() error {
 	if err := a.Close(shutdownCtx); err != nil {
 		logger.Printf("shutdown: %v", err)
 	}
-	switch action {
-	case daemonActionRestart:
+	relaunchSelf := func() error {
 		rtDir := a.Store().Get().RuntimeDir
 		exe, err := prepareRelaunch(rtDir, os.Executable, logger)
 		if err != nil {
@@ -233,10 +236,14 @@ func run() error {
 		args := append([]string(nil), os.Args...)
 		args[0] = exe
 		return syscall.Exec(exe, args, os.Environ())
+	}
+	switch action {
+	case daemonActionRestart:
+		return relaunchSelf()
 	case daemonActionReboot:
 		if err := performSystemReboot(logger); err != nil {
-			logger.Printf("system reboot failed: %v", err)
-			return err
+			logger.Printf("system reboot failed (%v); relaunching panel service to keep console reachable", err)
+			return relaunchSelf()
 		}
 		return nil
 	}

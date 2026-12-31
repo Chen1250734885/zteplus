@@ -3643,7 +3643,7 @@ func TestArchAwareHeadroomCapsAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read VERSION: %v", err)
 	}
-	if strings.TrimSpace(string(rawVer)) != "0.2.3-beta" || Version != "0.2.3-beta" {
+	if strings.TrimSpace(string(rawVer)) != "0.2.4-beta" || Version != "0.2.4-beta" {
 		t.Fatalf("version mismatch: file=%q var=%q", strings.TrimSpace(string(rawVer)), Version)
 	}
 	// Verify readable Chinese download error classification preserves raw detail.
@@ -4618,5 +4618,63 @@ func TestClearingAdblockURLRemovesRAMLiveFeedImmediately(t *testing.T) {
 	}
 	if rules, src, _ := app.adblock.Stats(); rules != 0 || src != "none" {
 		t.Fatalf("after second clear: rules=%d src=%q, want 0 none", rules, src)
+	}
+
+	// In-flight refresh started before URL clear must discard its downloaded list.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		close(inFlight)
+		<-release
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\n0.0.0.0 late-ad.example.com"))
+	}()
+	cfg2 := app.getConfig()
+	cfg2.AdblockEnabled = true
+	cfg2.AdblockURL = "http://lists.example.com/ads.txt"
+	app.setConfig(cfg2)
+
+	hostPort := ln.Addr().String()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := app.adblock.refreshFromURLWith(
+			context.Background(),
+			"http://lists.example.com/ads.txt",
+			cfg2,
+			app.runDir,
+			nil,
+			func(context.Context, string) (netip.Addr, error) { return netip.MustParseAddr("93.184.216.34"), nil },
+			func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, hostPort)
+			},
+		)
+		done <- err
+	}()
+	<-inFlight
+	st, _, body = doRawHTTP(t, addr, "POST", "/api/config", `{"adblock_url":""}`, hdr)
+	if st != 200 || !strings.Contains(body, `"ok":true`) {
+		close(release)
+		t.Fatalf("clear during in-flight fetch = (%d, %s)", st, body)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight refresh returned err=%v", err)
+	}
+	if _, err := os.Stat(livePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("in-flight fetch resurrected ads-live.txt after clear: %v", err)
+	}
+	if rules, src, _ := app.adblock.Stats(); rules != 0 || src != "none" {
+		t.Fatalf("in-flight fetch resurrected rules=%d src=%q, want 0 none", rules, src)
 	}
 }

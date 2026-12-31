@@ -62,13 +62,21 @@ func (s *Server) handleSystemPower(w http.ResponseWriter, r *http.Request, actio
 		writeError(w, http.StatusConflict, "busy", "正在执行备份或恢复操作，请稍后再试")
 		return
 	}
-	defer s.backupGate.Unlock()
+	defer func() {
+		if !accepted {
+			s.backupGate.Unlock()
+		}
+	}()
 
 	if !s.rpkgGate.TryLock() {
 		writeError(w, http.StatusConflict, "busy", "正在安装、更新或迁移插件，请稍后再试")
 		return
 	}
-	defer s.rpkgGate.Unlock()
+	defer func() {
+		if !accepted {
+			s.rpkgGate.Unlock()
+		}
+	}()
 
 	if gate, ok := s.be.(interface{ TryPackageWork() (func(), bool) }); ok {
 		release, acquired := gate.TryPackageWork()
@@ -76,7 +84,11 @@ func (s *Server) handleSystemPower(w http.ResponseWriter, r *http.Request, actio
 			writeError(w, http.StatusConflict, "busy", "正在执行系统更新或存储操作，请稍后再试")
 			return
 		}
-		defer release()
+		defer func() {
+			if !accepted {
+				release()
+			}
+		}()
 	}
 
 	if pb, ok := s.be.(systemPowerBackend); ok {

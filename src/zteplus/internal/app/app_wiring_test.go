@@ -862,8 +862,14 @@ func TestPreparePowerActionGuardsAndTimeline(t *testing.T) {
 	if err := a.PreparePowerAction("reboot"); err != nil {
 		t.Fatalf("PreparePowerAction(reboot): %v", err)
 	}
-	if !a.pluginHost.restarting.Load() {
-		t.Fatal("expected pluginHost.restarting=true after PreparePowerAction")
+	if !a.pluginHost.restarting.Load() || !a.powerStopping.Load() {
+		t.Fatal("expected restarting and powerStopping latched after PreparePowerAction")
+	}
+	if _, ok := a.TryPackageWork(); ok {
+		t.Fatal("TryPackageWork must reject new package work after PreparePowerAction")
+	}
+	if _, err := a.ApplyUpdate(t.Context(), "any-token"); err == nil {
+		t.Fatal("ApplyUpdate must be rejected after PreparePowerAction")
 	}
 	page, err := a.TimelinePage(10, "")
 	if err != nil {

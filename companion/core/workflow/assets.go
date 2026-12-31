@@ -141,6 +141,9 @@ func startWrapper(pluginID string) []byte {
 			"[ -d /var/log ] || mkdir -p /var/log\n" +
 			"echo \"[$(date)] zteplus-wrapper: invoked pid=$$ ppid=$PPID " +
 			"mnt=$(readlink /proc/self/ns/mnt 2>/dev/null)\" >> /var/log/zteplus-boot.log\n" +
+			"if [ -x \"$BB\" ] && \"$BB\" pgrep -f \"$APP_DIR/init.sh\" >/dev/null 2>&1; then\n" +
+			"  exit 0\n" +
+			"fi\n" +
 			"if [ -x \"$BB\" ] && \"$BB\" setsid /bin/sh -c ':' >/dev/null 2>&1; then\n" +
 			"  \"$BB\" setsid /bin/sh \"$APP_DIR/init.sh\" </dev/null >/dev/null 2>&1 &\n" +
 			"elif command -v setsid >/dev/null 2>&1; then\n" +
@@ -167,6 +170,7 @@ func stopWrapper(pluginID string) []byte {
 		"if [ -x \"$APP_DIR/zteplus-watchdog-cleanup.sh\" ]; then\n" +
 		"  /bin/sh \"$APP_DIR/zteplus-watchdog-cleanup.sh\"\n" +
 		"fi\n" +
+		"\"$BUSYBOX\" pkill -f '/Plugin/apps/zteplus/[i]nit\\.sh' 2>/dev/null || true\n" +
 		"\"$BUSYBOX\" pkill -f '/var/run/zteplus/bin/zteplus' 2>/dev/null || true\n" +
 		"exit 0\n")
 }

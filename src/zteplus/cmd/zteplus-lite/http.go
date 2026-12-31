@@ -9,8 +9,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -860,15 +858,22 @@ func (a *App) handleSaveConfig(w io.Writer, req httpReq) {
 	_, touchedAdblockURL := obj["adblock_url"]
 	clearedAdblockURL := cfg.AdblockURL == "" && (prevAdblockURL != "" || touchedAdblockURL)
 	if clearedAdblockURL {
-		_ = os.Remove(filepath.Join(a.runDir, "ads-live.txt"))
-	}
-	if prevAdblockEnabled != cfg.AdblockEnabled || prevMaxRules != cfg.MaxRules || clearedAdblockURL {
-		if _, _, err := a.adblock.Reload(cfg, a.dataDir, a.runDir); err != nil {
+		if _, _, err := a.adblock.ClearLiveFeed(cfg, a.dataDir, a.runDir); err != nil {
 			logMsg("adblock reload error: %v", err)
 			applyErrs = append(applyErrs, "adblock reload failed: "+err.Error())
 		}
 	} else {
-		a.adblock.SetListsOnly(cfg.AdblockEnabled, cfg.Whitelist, cfg.Blacklist)
+		if prevAdblockURL != cfg.AdblockURL {
+			a.adblock.BumpEpoch()
+		}
+		if prevAdblockEnabled != cfg.AdblockEnabled || prevMaxRules != cfg.MaxRules {
+			if _, _, err := a.adblock.Reload(cfg, a.dataDir, a.runDir); err != nil {
+				logMsg("adblock reload error: %v", err)
+				applyErrs = append(applyErrs, "adblock reload failed: "+err.Error())
+			}
+		} else {
+			a.adblock.SetListsOnly(cfg.AdblockEnabled, cfg.Whitelist, cfg.Blacklist)
+		}
 	}
 	if prevAdblockEnabled != cfg.AdblockEnabled || prevRefreshHours != cfg.AdblockRefreshHours || prevAdblockURL != cfg.AdblockURL {
 		a.wakeAdblockScheduler()

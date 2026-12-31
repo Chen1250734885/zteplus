@@ -223,6 +223,15 @@ func TestSystemPowerGuardsAndRestartTrigger(t *testing.T) {
 	if reboots.Load() != 0 {
 		t.Fatalf("reboot callback fired despite pending restart: %d", reboots.Load())
 	}
+	// Write gates must remain held after 202 acceptance so no concurrent backup/rpkg starts mid-shutdown.
+	if s.backupGate.TryLock() {
+		s.backupGate.Unlock()
+		t.Fatal("backupGate was released after accepted power action")
+	}
+	if s.rpkgGate.TryLock() {
+		s.rpkgGate.Unlock()
+		t.Fatal("rpkgGate was released after accepted power action")
+	}
 }
 
 func TestSystemRebootTriggerAndNotExposedOnMCP(t *testing.T) {

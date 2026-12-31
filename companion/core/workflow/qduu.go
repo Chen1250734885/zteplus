@@ -322,6 +322,18 @@ spawn_watcher() {
     (/bin/sh "$BASE/start.sh" --watch-lan "$$" "$1" </dev/null >>"$LOG" 2>&1 &)
 }
 
+running() {
+    if [ -r "$PIDFILE" ]; then
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        is_dropbear_pid "$pid" && return 0
+    fi
+    for p in /proc/[0-9]*; do
+        pid=${p#/proc/}
+        is_dropbear_pid "$pid" && return 0
+    done
+    return 1
+}
+
 if [ "$1" = "--watch-lan" ]; then
     TOKEN="$2"
     BOUND="$3"
@@ -379,18 +391,6 @@ if [ "$1" = "--wait-lan" ]; then
     } >>"$LOG" 2>&1
     exit 0
 fi
-
-running() {
-    if [ -r "$PIDFILE" ]; then
-        pid=$(cat "$PIDFILE" 2>/dev/null)
-        is_dropbear_pid "$pid" && return 0
-    fi
-    for p in /proc/[0-9]*; do
-        pid=${p#/proc/}
-        is_dropbear_pid "$pid" && return 0
-    done
-    return 1
-}
 
 sync_dev_nodes() (
     src_dir="$1"

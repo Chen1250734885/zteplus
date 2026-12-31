@@ -2553,6 +2553,9 @@ func TestSR7011SSHDeferredWaitDoesNotBlock(t *testing.T) {
 				logOut, _ := os.ReadFile(filepath.Join(dir, "ssh-boot.log"))
 				t.Fatalf("deferred waiter did not launch dropbear on 10.10.2.20: launches=%q log=%s", got, logOut)
 			}
+			if logOut, _ := os.ReadFile(filepath.Join(dir, "ssh-boot.log")); strings.Contains(string(logOut), "not found") {
+				t.Fatalf("unexpected shell command error in ssh-boot.log:\n%s", logOut)
+			}
 		})
 	}
 }

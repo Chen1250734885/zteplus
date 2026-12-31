@@ -16,18 +16,31 @@ var (
 	rebootRunCmd = func(ctx context.Context, name string, args ...string) error {
 		return exec.CommandContext(ctx, name, args...).Run()
 	}
-)
-
-func performSystemReboot(logger *log.Logger) error {
-	rebootSyncFn()
-	candidates := [][]string{
+	rebootCandidates = [][]string{
 		{"/sbin/reboot"},
 		{"reboot"},
 		{"/lxc/lxclower/bin/busybox", "reboot"},
 		{"/bin/busybox", "reboot"},
 	}
+	rebootLookPath = exec.LookPath
+)
+
+func systemRebootSupported() bool {
+	for _, argv := range rebootCandidates {
+		if len(argv) == 0 {
+			continue
+		}
+		if _, err := rebootLookPath(argv[0]); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func performSystemReboot(logger *log.Logger) error {
+	rebootSyncFn()
 	var lastErr error
-	for _, argv := range candidates {
+	for _, argv := range rebootCandidates {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := rebootRunCmd(ctx, argv[0], argv[1:]...)
 		cancel()

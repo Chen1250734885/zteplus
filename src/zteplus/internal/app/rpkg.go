@@ -23,7 +23,14 @@ var errPackageBusy = rpkghost.ErrBusy
 
 // TryPackageWork reserves package upload/extraction concurrency without holding pluginHost.mu.
 func (a *App) TryPackageWork() (func(), bool) {
+	if a.powerStopping.Load() {
+		return nil, false
+	}
 	if !a.packageWork.TryLock() {
+		return nil, false
+	}
+	if a.powerStopping.Load() {
+		a.packageWork.Unlock()
 		return nil, false
 	}
 	return a.packageWork.Unlock, true

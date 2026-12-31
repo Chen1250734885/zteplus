@@ -318,6 +318,9 @@ func patchLegacyPluginStartWrapperContent(raw string) (string, bool) {
 
 	replacement := []string{
 		`BB=/lxc/lxclower/bin/busybox`,
+		`if [ -x "$BB" ] && "$BB" pgrep -f "$APP_DIR/init.sh" >/dev/null 2>&1; then`,
+		`  exit 0`,
+		`fi`,
 		`if [ -x "$BB" ] && "$BB" setsid /bin/sh -c ':' >/dev/null 2>&1; then`,
 		`  "$BB" setsid /bin/sh "$APP_DIR/init.sh" </dev/null >/dev/null 2>&1 &`,
 		`elif command -v setsid >/dev/null 2>&1; then`,
