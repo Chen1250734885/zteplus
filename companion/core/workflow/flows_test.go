@@ -1094,12 +1094,16 @@ func TestInstallZTEPlusUnconfirmedStopBlocksUpload(t *testing.T) {
 		rc       int
 		runErr   error
 		cancel   bool
+		reopen   bool
 		wantText string
+		wantWait time.Duration
 	}{
-		{"still running", 1, nil, false, "等待超时"},
-		{"unreadable proc", 2, nil, false, "无法读取设备进程状态"},
-		{"lost connection", 1, errors.New("ssh disconnected"), false, "维护连接"},
-		{"cancel while waiting", 1, nil, true, ""},
+		{name: "still running", rc: 1, wantText: "等待超时", wantWait: 20 * time.Second},
+		{name: "unreadable proc", rc: 2, wantText: "无法读取设备进程状态"},
+		{name: "lost connection", rc: 1, runErr: errors.New("ssh disconnected"), wantText: "维护连接"},
+		{name: "cancel while waiting", rc: 1, cancel: true, wantWait: 400 * time.Millisecond},
+		{name: "cancel before recheck", rc: 3, cancel: true, wantWait: 400 * time.Millisecond},
+		{name: "port reopens before recheck", rc: 3, reopen: true, wantText: "控制台（:9099）未能停止", wantWait: 20 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
@@ -1116,6 +1120,9 @@ func TestInstallZTEPlusUnconfirmedStopBlocksUpload(t *testing.T) {
 				if tc.cancel {
 					cancel()
 				}
+				if tc.reopen {
+					env.setOpenPorts(map[int]bool{ConsolePort: true})
+				}
 				return ctx.Err()
 			}
 			_, err := InstallZTEPlus(ctx, env.req(), env.deps, InstallOptions{
@@ -1129,12 +1136,8 @@ func TestInstallZTEPlusUnconfirmedStopBlocksUpload(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantText) {
 				t.Fatalf("expected %q, got %v", tc.wantText, err)
 			}
-			if tc.runErr != nil || tc.rc != 1 {
-				if waited != 0 {
-					t.Fatalf("retried an inconclusive check for %v", waited)
-				}
-			} else if !tc.cancel && (waited < 15*time.Second || waited > 20*time.Second) {
-				t.Fatalf("shutdown grace period = %v", waited)
+			if waited != tc.wantWait {
+				t.Fatalf("shutdown wait = %v, want %v", waited, tc.wantWait)
 			}
 			if len(env.shell.uploads) != 0 || env.shell.wroteCommand(installMarker) || env.shell.wroteCommand("mkdir -p "+PkgDir) {
 				t.Fatal("installation proceeded without a confirmed stop")
@@ -1146,30 +1149,91 @@ func TestInstallZTEPlusUnconfirmedStopBlocksUpload(t *testing.T) {
 	}
 }
 
-func TestInstallZTEPlusRejectsEmptyProcessList(t *testing.T) {
+func TestInstallZTEPlusStopProcessList(t *testing.T) {
 	if _, err := exec.LookPath("/bin/sh"); err != nil {
 		t.Skip("requires POSIX sh")
 	}
-	env := newTestEnv(t)
-	daemon, _ := installFixtures(t)
-	// /proc/self/stat is readable, but the PID glob has no matches.
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "self-stat"), []byte("2 (sh) S\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	sh := shEvalTransport{prefix: "cd " + shellQuote(dir) + " || exit 2"}
-	tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
-		if !strings.HasPrefix(cmd, "test -r /proc/self/stat") {
-			return "", "", 0, nil, false
-		}
-		probe := strings.NewReplacer("/proc/self/stat", "./self-stat", "/proc/", "./").Replace(cmd)
-		out, stderr, rc, err := sh.Run(context.Background(), probe)
-		return out, stderr, rc, err, true
-	}}
-	env.deps.OpenSSH = func(context.Context, Request) (Transport, error) { return tr, nil }
-	_, err := InstallZTEPlus(context.Background(), env.req(), env.deps, InstallOptions{ZteplusXZPath: daemon}, nil)
-	if err == nil || !strings.Contains(err.Error(), "无法读取设备进程状态") || len(env.shell.uploads) != 0 {
-		t.Fatalf("empty process list: err=%v, uploads=%v", err, env.shell.uploads)
+	const (
+		incomplete = "" // File is readable, but read returns EOF.
+		running    = "4 (zteplus) S 0\n"
+		stopped    = "4 (sh) S 0\n"
+	)
+	for _, tc := range []struct {
+		name    string
+		stats   []string
+		wantErr string
+	}{
+		{"empty PID list", nil, "无法读取设备进程状态"},
+		{"short read then stopped", []string{incomplete, stopped}, ""},
+		{"still running after recheck", []string{incomplete, running, stopped}, ""},
+		{"repeated short read", []string{incomplete, incomplete}, "进程信息不完整"},
+		{"retry budget survives normal polls", []string{incomplete, running, incomplete}, "进程信息不完整"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.web.configBlob = syntheticBE7200Backup(t, "SR7410")
+			env.web.deviceInfo = WebDeviceInfo{Model: "ZXSLC SR7410", Firmware: "V1.0.0.8B4.8000"}
+			env.shell.commands["cat /proc/capability/boardtype 2>/dev/null"] = fakeResult{stdout: "type : SR7410\n"}
+			env.shell.commands["cat /proc/zte/verinfo/softVersion 2>/dev/null"] = fakeResult{stdout: env.web.deviceInfo.Firmware}
+			env.shell.files[ConfigPath] = []byte(`{"auth":{"setup_complete":true}}`)
+			daemon, _ := installFixtures(t)
+			// Run only the read-only process probe, against a synthetic /proc.
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "self-stat"), []byte("2 (sh) S\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "4"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			sh := shEvalTransport{prefix: "cd " + shellQuote(dir) + " || exit 2"}
+			proc := strings.NewReplacer("/proc/self/stat", "./self-stat", "/proc/", "./")
+			checks, stops := 0, 0
+			consoleUp := true
+			tr := &customResultTransport{Transport: env.shell, onCmd: func(cmd string) (string, string, int, error, bool) {
+				switch {
+				case strings.Contains(cmd, "pkill") && strings.Contains(cmd, "[z]teplus"):
+					stops++
+					consoleUp = false
+				case strings.Contains(cmd, "nohup /bin/sh "+AppDir+"/start.sh"):
+					consoleUp = true
+				case strings.HasPrefix(cmd, "test -r /proc/self/stat"):
+					if checks >= max(1, len(tc.stats)) {
+						t.Fatal("unexpected extra process check")
+					}
+					if tc.stats != nil {
+						if err := os.WriteFile(filepath.Join(dir, "4/stat"), []byte(tc.stats[checks]), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					checks++
+					out, stderr, rc, err := sh.Run(context.Background(), proc.Replace(cmd))
+					return out, stderr, rc, err, true
+				}
+				return "", "", 0, nil, false
+			}}
+			env.deps.OpenSSH = func(context.Context, Request) (Transport, error) { return tr, nil }
+			env.deps.Probe = func(_ context.Context, _ string, port int, _ time.Duration) bool {
+				return port == ConsolePort && consoleUp
+			}
+			var waited time.Duration
+			env.deps.Sleep = func(ctx context.Context, d time.Duration) error {
+				waited += d
+				return ctx.Err()
+			}
+			res, err := InstallZTEPlus(context.Background(), env.req(), env.deps, InstallOptions{
+				ZteplusXZPath: daemon, ConfigMode: "preserve",
+			}, nil)
+			if tc.wantErr == "" {
+				if err != nil || res == nil || !res.Installed || !res.ConfigPreserved {
+					t.Fatalf("preserve upgrade failed: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(env.shell.uploads) != 0 || env.shell.wroteCommand(installMarker) {
+				t.Fatalf("expected %q before upload, got err=%v uploads=%v", tc.wantErr, err, env.shell.uploads)
+			}
+			if stops != 1 || checks != max(1, len(tc.stats)) || waited != time.Duration(checks-1)*400*time.Millisecond {
+				t.Fatalf("stops=%d checks=%d waited=%v", stops, checks, waited)
+			}
+		})
 	}
 }
 

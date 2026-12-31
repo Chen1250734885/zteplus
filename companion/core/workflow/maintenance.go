@@ -73,9 +73,13 @@ func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport
 	return fmt.Errorf("维护锁可能残留，请核对后重启设备: %w", err)
 }
 
-var errMainRunning = errors.New("主程序仍在运行，请重新核对设备状态")
+var (
+	errMainRunning    = errors.New("主程序仍在运行，请重新核对设备状态")
+	errIncompleteStat = errors.New("未能确认主程序已停止，进程信息不完整，请重新检测设备状态")
+)
 
-// Only a positive process match is retryable. An unreadable /proc is unknown.
+// Distinguish a short read of a still-readable stat file from an inaccessible
+// or empty process table. A PID that disappeared during the scan is harmless.
 func verifyMainStopped(ctx context.Context, tr Transport) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -83,7 +87,12 @@ func verifyMainStopped(ctx context.Context, tr Transport) error {
 	_, _, rc, err := tr.Run(ctx, `test -r /proc/self/stat || exit 2
 seen=0
 for f in /proc/[0-9]*/stat; do
- if ! read -r pid comm rest < "$f" 2>/dev/null; then [ ! -e "$f" ] || exit 2; continue; fi
+ if ! read -r pid comm rest 2>/dev/null < "$f"; then
+  [ -e "$f" ] || continue
+  [ -r "$f" ] || exit 2
+  exit 3
+ fi
+ [ -n "$rest" ] || exit 3
  case "$comm" in "(zteplus)"|"(zteplus-lite)") exit 1;; esac
  seen=1
 done
@@ -99,6 +108,8 @@ done
 		return nil
 	case 1:
 		return errMainRunning
+	case 3:
+		return errIncompleteStat
 	default:
 		return errors.New("未能确认主程序已停止，无法读取设备进程状态")
 	}
@@ -113,6 +124,9 @@ func waitMainStopped(ctx context.Context, tr Transport, deps Deps, consoleHost s
 	waitCtx, cancel := context.WithTimeout(ctx, mainStopTimeout)
 	defer cancel()
 
+	// Only the forward install checks the console. Allow one incomplete
+	// sample there, sharing the original deadline and never replaying stop.
+	recheckAvailable := consoleHost != ""
 	var consoleOpen bool
 	for waited := time.Duration(0); waitCtx.Err() == nil; waited += interval {
 		consoleOpen = consoleHost != "" && deps.probe(waitCtx, consoleHost, ConsolePort, 500*time.Millisecond)
@@ -121,7 +135,9 @@ func waitMainStopped(ctx context.Context, tr Transport, deps Deps, consoleHost s
 			if waitCtx.Err() != nil {
 				break
 			}
-			if !errors.Is(err, errMainRunning) {
+			if recheckAvailable && errors.Is(err, errIncompleteStat) {
+				recheckAvailable = false
+			} else if !errors.Is(err, errMainRunning) {
 				return err
 			}
 		}
