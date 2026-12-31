@@ -805,6 +805,7 @@ function WANStats() {
           <Metric label={t.dailyRatio} value={ratio} />
           <Metric label={t.activeLinks} value={connections} />
         </div>
+        <small class="muted wan-scope-note">{t.wanScopeNote}</small>
       </Card>
     )
   }
@@ -922,6 +923,7 @@ function WANStats() {
           )
         })}
       </div>
+      <small class="muted wan-scope-note">{t.wanScopeNote}</small>
     </Card>
   )
 }

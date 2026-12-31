@@ -158,6 +158,9 @@ type App struct {
 	devTrafficPath string
 	devTrafficMu   sync.Mutex
 	devTrafficSave time.Time
+	wanDailyPath   string
+	wanDailyMu     sync.Mutex
+	wanDailyDone   bool
 	wanAcct        *stewards.WANAccounting
 	wanAcctMu      sync.Mutex
 	wanAcctClosed  bool
@@ -435,6 +438,7 @@ func New(opts Options) (*App, error) {
 	a.devTraffic = stewards.NewDeviceTrafficLedger(a.now, 30)
 	a.devTraffic.SetClockSuspect(a.telemetryClockSuspect)
 	a.devTrafficPath = filepath.Join(filepath.Dir(store.Path()), "device-traffic.json.gz")
+	a.wanDailyPath = filepath.Join(filepath.Dir(store.Path()), "wan-daily.json")
 	if err := a.devTraffic.Load(a.devTrafficPath); err != nil {
 		a.log.Printf("device traffic ledger load skipped: %v", err)
 	}
@@ -821,6 +825,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	}
 	// 1. Clock guard first: never start TLS-dependent work on a 1970 clock.
 	a.setClockResult(a.clockStartup(ctx))
+	// 1b. Restore today's WAN counters saved by a previous process on the same
+	// day, so a hot update or restart does not reset the 今日 figures.
+	a.restoreWANDaily()
 	// 2. Verify the iptables generation before touching anything.
 	if err := a.verifyStartupEngine(daemonCtx); err != nil {
 		a.log.Printf("dataplane: %v (keeping router in stock bypass mode)", err)
@@ -1045,6 +1052,7 @@ func (a *App) Close(ctx context.Context) error {
 		}
 		a.wanAcctMu.Unlock()
 		a.saveDeviceTraffic(true)
+		a.saveWANDaily()
 	})
 	return first
 }
@@ -1870,6 +1878,7 @@ func (a *App) raiseAlert(al model.Alert) {
 }
 
 func (a *App) publishTelemetry(s model.TrafficSample) {
+	a.restoreWANDaily()
 	a.publishWANEvent(a.mon.WAN())
 	a.recordTelemetrySample(s)
 	a.teleMu.Lock()
