@@ -26,6 +26,12 @@ type WANDailySnapshot struct {
 	RxBytes uint64 `json:"rx_bytes"`
 	TxBytes uint64 `json:"tx_bytes"`
 	SavedAt string `json:"saved_at,omitempty"`
+	// WAN interface cumulative counters at save time. On restore, the delta
+	// between these and the live counters reconstructs everything the day
+	// accumulated after the snapshot was written (e.g. while a build without
+	// persistence was running, or after an ungraceful exit).
+	WanRxAtSave uint64 `json:"wan_rx_at_save,omitempty"`
+	WanTxAtSave uint64 `json:"wan_tx_at_save,omitempty"`
 }
 
 // DailyWAN returns the local calendar day key ("2006-01-02") and the day's WAN

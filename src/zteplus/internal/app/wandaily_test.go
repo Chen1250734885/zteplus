@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"zteplus/internal/stewards"
 )
@@ -84,5 +86,61 @@ func TestRestoreWANDailyIgnoresStaleOrCorruptCheckpoint(t *testing.T) {
 	b.restoreWANDaily()
 	if date, rx, tx := b.mon.DailyWAN(); rx != 0 || tx != 0 {
 		t.Fatalf("corrupt checkpoint applied: %s %d %d", date, rx, tx)
+	}
+}
+
+type wanDailyProc map[string]string
+
+func (p wanDailyProc) ReadFile(path string) ([]byte, error) {
+	if b, ok := p[path]; ok {
+		return []byte(b), nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func wanDailyNetDev(rx, tx uint64) string {
+	return fmt.Sprintf("Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n  lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n  ppp0: %d 1 0 0 0 0 0 0 %d 1 0 0 0 0 0 0\n", rx, tx)
+}
+
+// A snapshot written earlier on the same day is reconstructed against the WAN
+// interface counters, recovering the bytes a build without persistence (or an
+// ungraceful exit) let slip after the checkpoint.
+func TestRestoreWANDailyReconstructsFromWANCounters(t *testing.T) {
+	base := t.TempDir()
+	a := newWANDailyTestAppAt(t, base)
+
+	// The previous process saved its checkpoint when the WAN counters were at
+	// 900000/450000, then exited; traffic kept flowing (a build without
+	// persistence, or an ungraceful exit) until the counters reached
+	// 1500000/1000000. The new daemon's first Tick baselines the live
+	// counters; the restore must recover the gap via the counter difference.
+	loc := time.Local
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, loc)
+	proc := wanDailyProc{
+		"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":   wanDailyNetDev(1500000, 1000000),
+	}
+	a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+	a.mon.Tick() // baseline at the live counters, no delta yet
+
+	if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+		Version: 1, Date: "2026-12-31", RxBytes: 100000, TxBytes: 40000,
+		WanRxAtSave: 900000, WanTxAtSave: 450000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.restoreWANDaily()
+
+	date, rx, tx := a.mon.DailyWAN()
+	if date != "2026-12-31" || rx != 700000 || tx != 590000 {
+		t.Fatalf("reconstructed daily = %s %d %d, want 2026-12-31 700000 590000", date, rx, tx)
+	}
+
+	// Live growth continues on top of the reconstructed totals.
+	now = now.Add(5 * time.Second)
+	proc["/proc/net/dev"] = wanDailyNetDev(1502000, 1001000)
+	a.mon.Tick()
+	if _, rx, tx = a.mon.DailyWAN(); rx != 702000 || tx != 591000 {
+		t.Fatalf("post-restore growth = %d %d, want 702000 591000", rx, tx)
 	}
 }

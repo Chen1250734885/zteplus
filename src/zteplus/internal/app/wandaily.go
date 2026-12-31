@@ -30,10 +30,39 @@ func (a *App) restoreWANDaily() {
 		a.wanDailyDone = true
 		return
 	}
-	if a.mon.RestoreDailyWAN(snap.Date, snap.RxBytes, snap.TxBytes) {
-		a.log.Printf("wan daily counters restored: date=%s rx=%d tx=%d", snap.Date, snap.RxBytes, snap.TxBytes)
+	dayRx, dayTx := a.reconstructWANDay(snap)
+	if a.mon.RestoreDailyWAN(snap.Date, dayRx, dayTx) {
+		a.log.Printf("wan daily counters restored: date=%s rx=%d tx=%d", snap.Date, dayRx, dayTx)
 	}
 	a.wanDailyDone = true
+}
+
+// reconstructWANDay combines the persisted day totals with the WAN interface
+// delta since the snapshot was written. The WAN interface counters keep
+// running across daemon restarts, so this recovers everything the day
+// accumulated after the checkpoint was written — including traffic handled by
+// a build without persistence running in between, or an ungraceful exit.
+func (a *App) reconstructWANDay(snap stewards.WANDailySnapshot) (rx, tx uint64) {
+	rx, tx = snap.RxBytes, snap.TxBytes
+	if snap.WanRxAtSave == 0 && snap.WanTxAtSave == 0 {
+		// Snapshot from a build without the counter annotation: fall back to
+		// the persisted day totals only.
+		return rx, tx
+	}
+	cur := a.mon.WAN()
+	if cur.RxBytesTotal >= snap.WanRxAtSave {
+		rx += cur.RxBytesTotal - snap.WanRxAtSave
+	} else {
+		// WAN counters reset (reboot) after the snapshot: everything counted
+		// since boot happened on the snapshot's day (the dates match).
+		rx += cur.RxBytesTotal
+	}
+	if cur.TxBytesTotal >= snap.WanTxAtSave {
+		tx += cur.TxBytesTotal - snap.WanTxAtSave
+	} else {
+		tx += cur.TxBytesTotal
+	}
+	return rx, tx
 }
 
 // saveWANDaily persists the current day's WAN totals during a graceful
@@ -56,6 +85,9 @@ func (a *App) saveWANDaily() {
 		RxBytes: rx,
 		TxBytes: tx,
 		SavedAt: a.now().UTC().Format(time.RFC3339),
+	}
+	if wan := a.mon.WAN(); wan.RxBytesTotal > 0 || wan.TxBytesTotal > 0 {
+		snap.WanRxAtSave, snap.WanTxAtSave = wan.RxBytesTotal, wan.TxBytesTotal
 	}
 	if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, snap); err != nil {
 		a.log.Printf("wan daily counters save: %v", err)

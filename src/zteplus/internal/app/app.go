@@ -138,53 +138,63 @@ type Plane interface {
 
 // App is the production daemon.
 type App struct {
-	pluginIP       netip.Addr
-	events         timeline.Log
-	automation     automationState
-	opts           Options
-	plat           platform.Adapter
-	builtinBoxPath string
-	builtinApplets []string
-	usbProbe       usbProbeCacheEntry
-	usbLog         usbLogState
-	log            *log.Logger
-	store          *config.Store
-	dp             Plane
-	dns            *dnsguard.Server
-	devs           *stewards.DeviceRegistry
-	mon            *stewards.Monitor
-	links          stewards.LinkMeter
-	devTraffic     *stewards.DeviceTrafficLedger
-	devTrafficPath string
-	devTrafficMu   sync.Mutex
-	devTrafficSave time.Time
-	wanDailyPath   string
-	wanDailyMu     sync.Mutex
-	wanDailyDone   bool
-	wanAcct        *stewards.WANAccounting
-	wanAcctMu      sync.Mutex
-	wanAcctClosed  bool
-	wanAcctCancel  context.CancelFunc
-	wanAcctDone    chan struct{}
-	wanAcctLastErr string
-	telemetry      *stewards.TelemetryStore
-	teleState      telemetryRuntimeState
-	ip6NeighRunner func(context.Context) ([]byte, error)
-	sysCmdRunner   netcap.CmdRunner
-	dualWANDNS     *stewards.DualWANDNSObserver
-	dualWANRouteMu sync.Mutex
-	dualWANRoute   stewards.DualWANDNSRoute
-	vendor         *stewards.VendorOrch
-	notify         *stewards.Center
-	sec            *stewards.SecGuard
-	wol            *stewards.WOLPro
-	ip6            *stewards.IPv6Guard
-	sidestore      *stewards.SideStoreReflector
-	mesh           *stewards.MeshObserver
-	pluginHost     pluginHost
-	stock          *stocktune.Engine
-	stockWebMu     sync.Mutex
-	stockWeb       *stockweb.Service
+	pluginIP        netip.Addr
+	events          timeline.Log
+	automation      automationState
+	opts            Options
+	plat            platform.Adapter
+	builtinBoxPath  string
+	builtinApplets  []string
+	usbProbe        usbProbeCacheEntry
+	usbLog          usbLogState
+	log             *log.Logger
+	store           *config.Store
+	dp              Plane
+	dns             *dnsguard.Server
+	devs            *stewards.DeviceRegistry
+	mon             *stewards.Monitor
+	links           stewards.LinkMeter
+	devTraffic      *stewards.DeviceTrafficLedger
+	devTrafficPath  string
+	devTrafficMu    sync.Mutex
+	devTrafficSave  time.Time
+	wanDailyPath    string
+	wanDailyMu      sync.Mutex
+	wanDailyDone    bool
+	wanAcct         *stewards.WANAccounting
+	wanAcctMu       sync.Mutex
+	wanAcctClosed   bool
+	wanAcctCancel   context.CancelFunc
+	wanAcctDone     chan struct{}
+	wanAcctLastErr  string
+	wanAcctStatMu   sync.Mutex
+	wanAcctAttrRx   uint64
+	wanAcctAttrTx   uint64
+	wanAcctUnattrRx uint64
+	wanAcctUnattrTx uint64
+	lanSetMu        sync.Mutex
+	lanSetAt        time.Time
+	lanSetIPs       map[string]struct{}
+	lanSetPrefix    netip.Prefix
+	lanSetHasPrefix bool
+	telemetry       *stewards.TelemetryStore
+	teleState       telemetryRuntimeState
+	ip6NeighRunner  func(context.Context) ([]byte, error)
+	sysCmdRunner    netcap.CmdRunner
+	dualWANDNS      *stewards.DualWANDNSObserver
+	dualWANRouteMu  sync.Mutex
+	dualWANRoute    stewards.DualWANDNSRoute
+	vendor          *stewards.VendorOrch
+	notify          *stewards.Center
+	sec             *stewards.SecGuard
+	wol             *stewards.WOLPro
+	ip6             *stewards.IPv6Guard
+	sidestore       *stewards.SideStoreReflector
+	mesh            *stewards.MeshObserver
+	pluginHost      pluginHost
+	stock           *stocktune.Engine
+	stockWebMu      sync.Mutex
+	stockWeb        *stockweb.Service
 
 	hwMu        sync.Mutex
 	hwRefreshMu sync.Mutex // prevents concurrent 2s subprocess probes without blocking hwMu readers
@@ -443,8 +453,9 @@ func New(opts Options) (*App, error) {
 		a.log.Printf("device traffic ledger load skipped: %v", err)
 	}
 	a.wanAcct = stewards.NewWANAccounting(stewards.WANAccountingOptions{
-		ProcPath: opts.ConntrackPath,
-		AcctPath: opts.ConntrackAcctPath,
+		ProcPath:    opts.ConntrackPath,
+		AcctPath:    opts.ConntrackAcctPath,
+		IsLANClient: a.isLANClientAddr,
 	})
 	a.telemetry = stewards.NewTelemetryStore(a.hw.Tier, a.now)
 	a.links.OnDelta = func(mac string, rxBytes, txBytes uint64, source string, at time.Time) {
@@ -825,9 +836,6 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	}
 	// 1. Clock guard first: never start TLS-dependent work on a 1970 clock.
 	a.setClockResult(a.clockStartup(ctx))
-	// 1b. Restore today's WAN counters saved by a previous process on the same
-	// day, so a hot update or restart does not reset the 今日 figures.
-	a.restoreWANDaily()
 	// 2. Verify the iptables generation before touching anything.
 	if err := a.verifyStartupEngine(daemonCtx); err != nil {
 		a.log.Printf("dataplane: %v (keeping router in stock bypass mode)", err)
@@ -851,6 +859,11 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	// Prime the first telemetry sample immediately so /status reports WAN and
 	// estimated device rates without waiting for the background ticker.
 	a.mon.Tick()
+	// 5b. Restore today's WAN counters saved by a previous process on the same
+	// day, reconstructed against the WAN interface counters (which keep
+	// running across daemon restarts), so a hot update or restart does not
+	// reset the 今日 figures.
+	a.restoreWANDaily()
 	a.publishWANEvent(a.mon.WAN())
 	a.applyDeviceTraffic(devs, true, discoveredAt)
 	if a.opts.Plane == nil {
@@ -1086,7 +1099,7 @@ func (a *App) DeviceTraffic(days int, includeDaily bool) stewards.DeviceTrafficR
 	wanRx, wanTx, wanComplete := a.windowWANTotals(days)
 	rep := a.devTraffic.ReportWithWANCoverage(days, a.Devices(), cfg.PCDN.RatioThreshold, cfg.PCDN.MinUploadMiB, includeDaily, wanRx, wanTx, wanComplete)
 	if a.wanAcct != nil {
-		st := a.wanAcct.Status()
+		st := a.wanBreakdownStatus()
 		rep.WANBreakdown = &st
 	}
 	return rep
