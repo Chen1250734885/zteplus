@@ -128,3 +128,81 @@ func TestMonitorRestoreDailyWANRefusesUnverifiedClock(t *testing.T) {
 		t.Fatalf("deferred restore total = %+v, want 6000/2300", w)
 	}
 }
+
+func TestWriteWANDailySnapshotWithFloorRejectsLowSpace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config", "wan-daily.json")
+	snap := WANDailySnapshot{Version: 1, Date: "2026-12-31", RxBytes: 100, TxBytes: 50}
+	const floor int64 = 2_621_440
+
+	// Below floor + headroom: must fail and leave neither target nor .tmp.
+	err := WriteWANDailySnapshotWithFloor(path, snap, floor, func(string) (int64, error) {
+		return floor, nil
+	})
+	if err == nil {
+		t.Fatal("expected low-space error when free == floor without headroom")
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("target created despite low space: %v", statErr)
+	}
+	if _, statErr := os.Stat(path + ".tmp"); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("tmp file left behind on low space: %v", statErr)
+	}
+
+	// Above floor + payload + headroom: must succeed.
+	if err := WriteWANDailySnapshotWithFloor(path, snap, floor, func(string) (int64, error) {
+		return floor + 128*1024, nil
+	}); err != nil {
+		t.Fatalf("expected save to succeed with adequate headroom: %v", err)
+	}
+}
+
+func TestMonitorDailyWANRollsAcrossMidnightWithoutTick(t *testing.T) {
+	loc := time.Local
+	now := time.Date(2026, 12, 31, 23, 59, 59, 0, loc)
+	proc := &fakeProc{files: map[string]string{
+		"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":   netdevLine(1000, 500),
+	}}
+	m := NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+	m.Tick()
+	if !m.RestoreDailyWAN("2026-12-31", 9000, 4000) {
+		t.Fatal("seed restore failed")
+	}
+
+	// Clock crosses midnight before the next 2 s Tick() runs (e.g. shutdown right after 00:00).
+	now = time.Date(2027, 1, 1, 0, 0, 1, 0, loc)
+	date, rx, tx := m.DailyWAN()
+	if date != "2027-01-01" || rx != 0 || tx != 0 {
+		t.Fatalf("DailyWAN after midnight = (%s, %d, %d), want (2027-01-01, 0, 0)", date, rx, tx)
+	}
+}
+
+func TestMonitorRestoreDailyWANAbsoluteDoesNotDoubleCount(t *testing.T) {
+	loc := time.Local
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, loc)
+	proc := &fakeProc{files: map[string]string{
+		"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":   netdevLine(1000, 500),
+	}}
+	m := NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+	m.Tick()
+	now = now.Add(2 * time.Second)
+	proc.set("/proc/net/dev", netdevLine(3000, 1200))
+	m.Tick() // daily is now 2000/700
+
+	// Absolute reconstructed total is 10000/4000 (which already includes the
+	// 2000/700 accumulated since boot). Must set to 10000/4000, not 12000/4700.
+	if !m.RestoreDailyWANAbsolute("2026-12-31", 10000, 4000) {
+		t.Fatal("RestoreDailyWANAbsolute failed")
+	}
+	if date, rx, tx := m.DailyWAN(); date != "2026-12-31" || rx != 10000 || tx != 4000 {
+		t.Fatalf("DailyWAN = (%s, %d, %d), want (2026-12-31, 10000, 4000)", date, rx, tx)
+	}
+	// Monotonic floor: smaller value never shrinks live daily counters.
+	if !m.RestoreDailyWANAbsolute("2026-12-31", 5000, 2000) {
+		t.Fatal("second RestoreDailyWANAbsolute failed")
+	}
+	if _, rx, tx := m.DailyWAN(); rx != 10000 || tx != 4000 {
+		t.Fatalf("smaller absolute restore shrank counters: %d/%d", rx, tx)
+	}
+}

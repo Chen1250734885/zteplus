@@ -30,24 +30,30 @@ func (a *App) restoreWANDaily() {
 		a.wanDailyDone = true
 		return
 	}
-	dayRx, dayTx := a.reconstructWANDay(snap)
-	if a.mon.RestoreDailyWAN(snap.Date, dayRx, dayTx) {
+	dayRx, dayTx, absolute := a.reconstructWANDay(snap)
+	var restored bool
+	if absolute {
+		restored = a.mon.RestoreDailyWANAbsolute(snap.Date, dayRx, dayTx)
+	} else {
+		restored = a.mon.RestoreDailyWAN(snap.Date, dayRx, dayTx)
+	}
+	if restored {
 		a.log.Printf("wan daily counters restored: date=%s rx=%d tx=%d", snap.Date, dayRx, dayTx)
 	}
 	a.wanDailyDone = true
 }
 
 // reconstructWANDay combines the persisted day totals with the WAN interface
-// delta since the snapshot was written. The WAN interface counters keep
-// running across daemon restarts, so this recovers everything the day
-// accumulated after the checkpoint was written — including traffic handled by
-// a build without persistence running in between, or an ungraceful exit.
-func (a *App) reconstructWANDay(snap stewards.WANDailySnapshot) (rx, tx uint64) {
+// delta since the snapshot was written. When the snapshot carries hardware
+// counter baselines (WanRxAtSave/WanTxAtSave), absolute=true signals that the
+// returned totals already include all WAN traffic observed since boot so the
+// monitor sets a monotonic floor rather than double-counting pre-SNTP deltas.
+func (a *App) reconstructWANDay(snap stewards.WANDailySnapshot) (rx, tx uint64, absolute bool) {
 	rx, tx = snap.RxBytes, snap.TxBytes
 	if snap.WanRxAtSave == 0 && snap.WanTxAtSave == 0 {
 		// Snapshot from a build without the counter annotation: fall back to
-		// the persisted day totals only.
-		return rx, tx
+		// additive persisted day totals only.
+		return rx, tx, false
 	}
 	cur := a.mon.WAN()
 	if cur.RxBytesTotal >= snap.WanRxAtSave {
@@ -62,7 +68,7 @@ func (a *App) reconstructWANDay(snap stewards.WANDailySnapshot) (rx, tx uint64) 
 	} else {
 		tx += cur.TxBytesTotal
 	}
-	return rx, tx
+	return rx, tx, true
 }
 
 // saveWANDaily persists the current day's WAN totals during a graceful
@@ -73,6 +79,10 @@ func (a *App) saveWANDaily() {
 	if a.mon == nil || a.wanDailyPath == "" || a.telemetryClockSuspect() {
 		return
 	}
+	// If Close() runs after clock sync before publishTelemetry() triggered the
+	// one-shot restore, merge any existing same-day checkpoint first so we
+	// never overwrite it with smaller post-boot counters.
+	a.restoreWANDaily()
 	date, rx, tx := a.mon.DailyWAN()
 	if rx == 0 && tx == 0 {
 		return
@@ -89,7 +99,11 @@ func (a *App) saveWANDaily() {
 	if wan := a.mon.WAN(); wan.RxBytesTotal > 0 || wan.TxBytesTotal > 0 {
 		snap.WanRxAtSave, snap.WanTxAtSave = wan.RxBytesTotal, wan.TxBytesTotal
 	}
-	if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, snap); err != nil {
+	var floor int64
+	if a.store != nil {
+		floor = a.store.Get().Plugins.FlashFloorBytes
+	}
+	if err := stewards.WriteWANDailySnapshotWithFloor(a.wanDailyPath, snap, floor, a.freeFunc); err != nil {
 		a.log.Printf("wan daily counters save: %v", err)
 	}
 }

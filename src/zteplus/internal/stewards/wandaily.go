@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	wanDailySnapshotVersion  = 1
-	wanDailySnapshotMaxBytes = 512
+	wanDailySnapshotVersion   = 1
+	wanDailySnapshotMaxBytes  = 512
+	wanDailySaveHeadroomBytes = 64 * 1024
 )
 
 // WANDailySnapshot is the persisted checkpoint of the current local day's WAN
@@ -36,9 +37,15 @@ type WANDailySnapshot struct {
 
 // DailyWAN returns the local calendar day key ("2006-01-02") and the day's WAN
 // byte totals, including the pending sub-sample estimate reported by WAN().
+// It rolls the calendar day first if midnight passed since the last Tick().
 func (m *Monitor) DailyWAN() (date string, rx, tx uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	prevDay := m.day
+	m.rollDayLocked(m.now())
+	if !m.day.Equal(prevDay) {
+		return m.day.Format("2006-01-02"), 0, 0
+	}
 	return m.day.Format("2006-01-02"), m.dailyRx + m.cache.pending.Rx, m.dailyTx + m.cache.pending.Tx
 }
 
@@ -48,6 +55,19 @@ func (m *Monitor) DailyWAN() (date string, rx, tx uint64) {
 // sync it preserves the bytes already accumulated since boot. It refuses
 // unverified clocks and checkpoints from any other day.
 func (m *Monitor) RestoreDailyWAN(date string, rx, tx uint64) bool {
+	return m.restoreDailyWAN(date, rx, tx, false)
+}
+
+// RestoreDailyWANAbsolute ensures the in-memory daily WAN counters are at least
+// rx/tx for date. Unlike RestoreDailyWAN (which adds to m.dailyRx/m.dailyTx),
+// this is used when rx/tx were reconstructed from cumulative WAN hardware
+// counters and therefore already include bytes observed since process boot,
+// preventing double-counting on deferred cold-boot or delayed-SNTP restores.
+func (m *Monitor) RestoreDailyWANAbsolute(date string, rx, tx uint64) bool {
+	return m.restoreDailyWAN(date, rx, tx, true)
+}
+
+func (m *Monitor) restoreDailyWAN(date string, rx, tx uint64, absolute bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.clockSuspect != nil && m.clockSuspect() {
@@ -58,8 +78,17 @@ func (m *Monitor) RestoreDailyWAN(date string, rx, tx uint64) bool {
 		return false
 	}
 	m.day = today
-	m.dailyRx += rx
-	m.dailyTx += tx
+	if absolute {
+		if curRx := m.dailyRx + m.cache.pending.Rx; rx > curRx {
+			m.dailyRx = rx - m.cache.pending.Rx
+		}
+		if curTx := m.dailyTx + m.cache.pending.Tx; tx > curTx {
+			m.dailyTx = tx - m.cache.pending.Tx
+		}
+	} else {
+		m.dailyRx += rx
+		m.dailyTx += tx
+	}
 	// Keep the last published status in sync until the next Tick recomputes it.
 	m.lastStatus.DailyRxBytes = m.dailyRx + m.cache.pending.Rx
 	m.lastStatus.DailyTxBytes = m.dailyTx + m.cache.pending.Tx
@@ -92,6 +121,13 @@ func ReadWANDailySnapshot(path string) (WANDailySnapshot, error) {
 // WriteWANDailySnapshot atomically replaces path with snap (temp file, fsync,
 // rename), matching the durability pattern of the device traffic ledger.
 func WriteWANDailySnapshot(path string, snap WANDailySnapshot) error {
+	return WriteWANDailySnapshotWithFloor(path, snap, 0, nil)
+}
+
+// WriteWANDailySnapshotWithFloor atomically replaces path with snap after
+// verifying that directory free space stays above minFreeBytes + payload +
+// 64 KiB headroom (preserving the >= 2.5 MiB /Plugin flash floor).
+func WriteWANDailySnapshotWithFloor(path string, snap WANDailySnapshot, minFreeBytes int64, freeSpace func(string) (int64, error)) error {
 	if snap.Version == 0 {
 		snap.Version = wanDailySnapshotVersion
 	}
@@ -103,8 +139,19 @@ func WriteWANDailySnapshot(path string, snap WANDailySnapshot) error {
 	if len(raw) > wanDailySnapshotMaxBytes {
 		return errors.New("wan daily snapshot exceeds size limit")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	if freeSpace != nil && minFreeBytes > 0 {
+		free, err := freeSpace(dir)
+		if err != nil {
+			return fmt.Errorf("wan daily snapshot skipped: free space check failed: %w", err)
+		}
+		needed := minFreeBytes + int64(len(raw)) + wanDailySaveHeadroomBytes
+		if free < needed {
+			return fmt.Errorf("wan daily snapshot skipped: free space %d below required %d (floor %d + payload %d)", free, needed, minFreeBytes, len(raw))
+		}
 	}
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)

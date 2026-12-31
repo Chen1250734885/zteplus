@@ -144,3 +144,117 @@ func TestRestoreWANDailyReconstructsFromWANCounters(t *testing.T) {
 		t.Fatalf("post-restore growth = %d %d, want 702000 591000", rx, tx)
 	}
 }
+
+func TestDeferredRestoreAfterRebootAndHotUpdateNeverDoubleCounts(t *testing.T) {
+	loc := time.Local
+
+	t.Run("same_day_reboot_with_pre_sntp_traffic", func(t *testing.T) {
+		base := t.TempDir()
+		a := newWANDailyTestAppAt(t, base)
+		now := time.Date(1970, 1, 1, 0, 0, 10, 0, time.UTC)
+		suspect := true
+		proc := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(2000, 1000),
+		}
+		a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+		a.mon.SetClockSuspect(func() bool { return suspect })
+		a.mon.Tick() // baseline 2000/1000
+		now = now.Add(5 * time.Second)
+		proc["/proc/net/dev"] = wanDailyNetDev(50000, 20000)
+		a.mon.Tick() // m.dailyRx=48000, m.dailyTx=19000, cur=50000/20000
+
+		// Prior same-day checkpoint before reboot had 100000/40000 at WAN 900000/450000.
+		if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+			Version: 1, Date: "2026-12-31", RxBytes: 100000, TxBytes: 40000,
+			WanRxAtSave: 900000, WanTxAtSave: 450000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// SNTP syncs after boot: true total = 100000 + 50000 = 150000 (not 198000),
+		// tx = 40000 + 20000 = 60000 (not 79000).
+		suspect = false
+		now = time.Date(2026, 12, 31, 12, 0, 0, 0, loc)
+		a.opts.Now = func() time.Time { return now }
+		a.restoreWANDaily()
+		if date, rx, tx := a.mon.DailyWAN(); date != "2026-12-31" || rx != 150000 || tx != 60000 {
+			t.Fatalf("post-reboot deferred restore = (%s, %d, %d), want (2026-12-31, 150000, 60000)", date, rx, tx)
+		}
+	})
+
+	t.Run("hot_update_with_delayed_restore", func(t *testing.T) {
+		base := t.TempDir()
+		a := newWANDailyTestAppAt(t, base)
+		now := time.Date(2026, 12, 31, 12, 0, 0, 0, loc)
+		a.opts.Now = func() time.Time { return now }
+		proc := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(910000, 460000),
+		}
+		a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+		a.mon.Tick() // baseline 910000/460000
+		now = now.Add(5 * time.Second)
+		proc["/proc/net/dev"] = wanDailyNetDev(930000, 470000)
+		a.mon.Tick() // m.dailyRx=20000, m.dailyTx=10000, cur=930000/470000
+
+		if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+			Version: 1, Date: "2026-12-31", RxBytes: 100000, TxBytes: 40000,
+			WanRxAtSave: 900000, WanTxAtSave: 450000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.restoreWANDaily()
+		// True total = 100000 + (930000-900000) = 130000 (not 150000),
+		// tx = 40000 + (470000-450000) = 60000 (not 70000).
+		if date, rx, tx := a.mon.DailyWAN(); date != "2026-12-31" || rx != 130000 || tx != 60000 {
+			t.Fatalf("hot-update delayed restore = (%s, %d, %d), want (2026-12-31, 130000, 60000)", date, rx, tx)
+		}
+	})
+}
+
+func TestSaveWANDailyMergesUnrestoredCheckpointAndRespectsFlashFloor(t *testing.T) {
+	loc := time.Local
+	base := t.TempDir()
+	a := newWANDailyTestAppAt(t, base)
+	now := time.Date(2026, 12, 31, 15, 0, 0, 0, loc)
+	a.opts.Now = func() time.Time { return now }
+	proc := wanDailyProc{
+		"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+		"/proc/net/dev":   wanDailyNetDev(910000, 460000),
+	}
+	a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+	a.mon.Tick()
+	now = now.Add(5 * time.Second)
+	proc["/proc/net/dev"] = wanDailyNetDev(915000, 462000)
+	a.mon.Tick() // post-boot delta = 5000/2000; restoreWANDaily has NOT been called yet
+
+	if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+		Version: 1, Date: "2026-12-31", RxBytes: 500000, TxBytes: 200000,
+		WanRxAtSave: 900000, WanTxAtSave: 450000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Low flash floor blocks overwrite and preserves the existing checkpoint.
+	a.freeFunc = func(string) (int64, error) { return 1024 * 1024, nil }
+	a.saveWANDaily()
+	got, err := stewards.ReadWANDailySnapshot(a.wanDailyPath)
+	if err != nil {
+		t.Fatalf("read after low-space save: %v", err)
+	}
+	if got.RxBytes != 500000 || got.TxBytes != 200000 {
+		t.Fatalf("low-space save modified checkpoint: %+v", got)
+	}
+
+	// 2. Adequate flash space saves the merged total (515000/212000), not 5000/2000.
+	a.freeFunc = func(string) (int64, error) { return 16 * 1024 * 1024, nil }
+	a.saveWANDaily()
+	got, err = stewards.ReadWANDailySnapshot(a.wanDailyPath)
+	if err != nil {
+		t.Fatalf("read after merged save: %v", err)
+	}
+	if got.RxBytes != 515000 || got.TxBytes != 212000 || got.WanRxAtSave != 915000 || got.WanTxAtSave != 462000 {
+		t.Fatalf("merged save = %+v, want rx=515000 tx=212000 wan=915000/462000", got)
+	}
+}
