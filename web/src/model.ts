@@ -161,6 +161,9 @@ export interface DeviceTrafficReport {
   last_exported_at?: string
   export_overdue: boolean
   days_since_export?: number
+  wan_total_rx_bytes?: number
+  wan_total_tx_bytes?: number
+  wan_total_complete?: boolean
   wan_breakdown?: WANBreakdownStatus
   devices: DeviceTrafficItem[]
 }
