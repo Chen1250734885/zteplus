@@ -815,6 +815,15 @@ type PCDNConfig struct {
 	WindowMinutes  int     `json:"window_minutes"`
 }
 
+// TrafficConfig controls optional per-device traffic accounting.
+type TrafficConfig struct {
+	// WANBreakdown enables per-connection nf_conntrack byte accounting to split
+	// each device's traffic into WAN (internet) vs LAN. Off by default: when
+	// on, the daemon writes the in-memory nf_conntrack_acct sysctl and samples
+	// the conntrack table every 5 s. Requires kernel nf_conntrack_acct support.
+	WANBreakdown bool `json:"wan_breakdown,omitempty"`
+}
+
 // MaxPluginMemoryCapMB is the global upper bound for persisted plugin memory
 // caps across hardware tiers (runtime auto-tier sets 32 MiB standard / 96 MiB
 // pro / 192 MiB ultra).
@@ -901,6 +910,7 @@ type Config struct {
 	AI            AIConfig                  `json:"ai,omitzero"`
 	Notifications NotificationConfig        `json:"notifications"`
 	PCDN          PCDNConfig                `json:"pcdn"`
+	Traffic       TrafficConfig             `json:"traffic,omitzero"`
 	Plugins       PluginConfig              `json:"plugins"`
 	Update        UpdateConfig              `json:"update,omitzero"`
 	Devices       map[string]DeviceOverride `json:"devices"`

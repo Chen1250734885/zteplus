@@ -20,7 +20,8 @@ import { api, exportFile, useRemote } from './api'
 import { chartScale } from './chart'
 import { DeviceList } from './devices'
 import {
-  formatDeviceUploadRatio,
+  deviceTrafficBytes,
+  formatScopeUploadRatio,
   sortDeviceTrafficItems,
   trafficSourceLabel,
   type DeviceTrafficSort,
@@ -66,6 +67,7 @@ import {
   speed,
   State,
   time,
+  Toggle,
   uptime,
   useAction,
   useConsole,
@@ -1002,14 +1004,45 @@ function DeviceTrafficCard() {
   const [days, setDays] = useState<1 | 7 | 30>(7)
   const [sortBy, setSortBy] = useState<DeviceTrafficSort>('up')
   const [togglingMac, setTogglingMac] = useState('')
+  const [togglingWAN, setTogglingWAN] = useState(false)
   const source = useRemote<DeviceTrafficReport>(`/traffic/devices?days=${days}`, 30000)
   const exportAction = useAction()
   const { notify } = useConsole()
   const report = source.data
+  const wb = report?.wan_breakdown
+  const wanMode = !!wb?.enabled
+  const scope = wanMode ? 'wan' : 'total'
   const items = useMemo(
-    () => sortDeviceTrafficItems(report?.devices ?? [], sortBy),
-    [report?.devices, sortBy],
+    () => sortDeviceTrafficItems(report?.devices ?? [], sortBy, scope),
+    [report?.devices, sortBy, scope],
   )
+  const wanTotals = useMemo(() => {
+    let rx = 0
+    let tx = 0
+    for (const it of report?.devices ?? []) {
+      rx += it.wan_rx_bytes ?? 0
+      tx += it.wan_tx_bytes ?? 0
+    }
+    return { rx, tx }
+  }, [report?.devices])
+  const totalRx = wanMode ? wanTotals.rx : (report?.total_rx_bytes ?? 0)
+  const totalTx = wanMode ? wanTotals.tx : (report?.total_tx_bytes ?? 0)
+  const wanToggleTitle = !wb?.supported
+    ? '当前内核不支持 nf_conntrack_acct，无法开启外网流量拆分'
+    : '开启后按连接逐条统计各设备外网流量（估算级，5 秒采样）；关闭即停止统计并恢复，不影响路由器设置'
+  const toggleWAN = async (next: boolean) => {
+    if (togglingWAN) return
+    setTogglingWAN(true)
+    try {
+      await api('/traffic/wan-breakdown', 'POST', { enabled: next })
+      await source.reload()
+      notify(next ? '已开启外网流量拆分，约 5 秒后开始累计外网流量' : '已关闭外网流量拆分')
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '操作失败', 'warn')
+    } finally {
+      setTogglingWAN(false)
+    }
+  }
   const toggleIgnoreHighUpload = async (item: DeviceTrafficItem, ignore: boolean) => {
     if (togglingMac) return
     setTogglingMac(item.mac)
@@ -1042,10 +1075,23 @@ function DeviceTrafficCard() {
           <HardDrive class="blue" />
           按设备累计流量
           {report && <span class="device-count">{items.length}</span>}
+          {wanMode && (
+            <Badge tone="muted" title="当前按外网口径显示：仅统计经过 WAN 的流量（估算级）">
+              外网口径
+            </Badge>
+          )}
         </>
       }
       side={
-        <div class="row wrap">
+        <div class="row wrap dev-traffic-side">
+          <span class="dev-traffic-toggle" title={wanToggleTitle}>
+            <Toggle
+              label="外网流量拆分"
+              checked={wanMode}
+              disabled={!wb?.supported || togglingWAN}
+              onChange={(e) => void toggleWAN(e.currentTarget.checked)}
+            />
+          </span>
           <div class="tabs" role="group" aria-label="统计周期">
             <Selection value={String(days)} />
             {deviceTrafficWindows.map(([val, label]) => (
@@ -1096,7 +1142,7 @@ function DeviceTrafficCard() {
         </div>
         {report && (
           <small class="muted">
-            {report.since_date} ~ {report.until_date} · 合计下载 {bytes(report.total_rx_bytes)} · 上传 {bytes(report.total_tx_bytes)}
+            {report.since_date} ~ {report.until_date} · {wanMode ? '外网合计' : '合计'}下载 {bytes(totalRx)} · 上传 {bytes(totalTx)}
           </small>
         )}
       </div>
@@ -1110,25 +1156,34 @@ function DeviceTrafficCard() {
             <div class="dev-traffic-list">
               <div class="dev-traffic-row row-label">
                 <span>设备</span>
-                <span>下载</span>
-                <span>上传</span>
-                <span>上下行比</span>
+                <span>{wanMode ? '外网下载' : '下载'}</span>
+                <span>{wanMode ? '外网上传' : '上传'}</span>
+                <span>{wanMode ? '外网上行比' : '上下行比'}</span>
               </div>
               {items.map((item) => {
-                const ratioText = formatDeviceUploadRatio(item)
+                const { rx, tx } = deviceTrafficBytes(item, scope)
+                const ratioText = formatScopeUploadRatio(item, scope)
                 const srcLabel = trafficSourceLabel(item.source)
+                const minUploadMiB = report?.pcdn_min_upload_mib ?? 512
+                const ratioThreshold = report?.pcdn_ratio_threshold ?? 0.8
+                const minUploadBytes = minUploadMiB * 1024 * 1024
+                const ratioInf = rx === 0 && tx > 0
+                const highUpload =
+                  !item.ignore_high_upload &&
+                  (wanMode ? tx >= minUploadBytes && (rx === 0 || tx / rx >= ratioThreshold) : !!item.pcdn_suspect)
+                const lanBytes = Math.max(0, item.total_bytes - (item.wan_rx_bytes ?? 0) - (item.wan_tx_bytes ?? 0))
+                const pcdnTitle = wanMode
+                  ? `外网上传 ≥ ${minUploadMiB} MiB 且外网上行比 ≥ ${Math.round(ratioThreshold * 100)}%，常见于 NAS 同步、网盘备份、BT/PT 或后台共享`
+                  : `上传 ≥ ${minUploadMiB} MiB 且上下行比 ≥ ${Math.round(ratioThreshold * 100)}%，常见于 NAS 同步、网盘备份、BT/PT 或后台共享`
                 return (
                   <div key={item.mac} class="dev-traffic-row">
                     <div class="shrink">
                       <div class="row tight">
                         <i class={`dot ${item.online ? 'green' : 'muted'}`} />
                         <b class="truncate">{item.name}</b>
-                        {item.pcdn_suspect ? (
+                        {highUpload ? (
                           <>
-                            <Badge
-                              tone="amber"
-                              title={`上传 ≥ ${report?.pcdn_min_upload_mib ?? 512} MiB 且上下行比 ≥ ${Math.round((report?.pcdn_ratio_threshold ?? 0.8) * 100)}%，常见于 NAS 同步、网盘备份、BT/PT 或后台共享`}
-                            >
+                            <Badge tone="amber" title={pcdnTitle}>
                               高上传
                             </Badge>
                             <button
@@ -1151,21 +1206,27 @@ function DeviceTrafficCard() {
                           >
                             已忽略高上传
                           </button>
-                        ) : item.possible_local_transfer ? (
+                        ) : !wanMode && item.possible_local_transfer ? (
                           <Badge tone="muted" title="单设备流量明显高于整机 WAN 上传，多为局域网内传输（如 NAS 拷贝）">
                             含内网互传
                           </Badge>
                         ) : null}
                       </div>
                       <small class="truncate">
-                        {[item.mac, item.ip, srcLabel, item.days_active > 1 ? `活跃 ${item.days_active} 天` : '']
+                        {[
+                          item.mac,
+                          item.ip,
+                          srcLabel,
+                          item.days_active > 1 ? `活跃 ${item.days_active} 天` : '',
+                          wanMode ? `内网约 ${bytes(lanBytes)}` : '',
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                       </small>
                     </div>
-                    <span class="blue"><ArrowDown />{bytes(item.rx_bytes)}</span>
-                    <span class="upload"><ArrowUp />{bytes(item.tx_bytes)}</span>
-                    <b class={item.pcdn_suspect || item.upload_ratio_inf ? 'amber' : undefined}>{ratioText}</b>
+                    <span class="blue"><ArrowDown />{bytes(rx)}</span>
+                    <span class="upload"><ArrowUp />{bytes(tx)}</span>
+                    <b class={highUpload || ratioInf ? 'amber' : undefined}>{ratioText}</b>
                   </div>
                 )
               })}
@@ -1174,12 +1235,19 @@ function DeviceTrafficCard() {
         }
       </Read>
       <small class="muted">
-        按 MAC 跨 Wi-Fi 重连持续累计，数据基于无线驱动与单设备有线口计数（含局域网互传，判断外网上传请结合上方 WAN 上传核对；NAS 等常驻上传设备可点「忽略」或在设备详情中关闭提示）；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
+        {wanMode ? (
+          <>
+            外网下载/上传来自系统逐连接字节统计（nf_conntrack，5 秒采样，估算级，与上方 WAN 总量可能存在少量偏差）；内网流量 ≈ 设备总量 − 外网；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
+          </>
+        ) : (
+          <>
+            按 MAC 跨 Wi-Fi 重连持续累计，数据基于无线驱动与单设备有线口计数（含局域网互传；需要区分外网与内网时，可打开右上角「外网流量拆分」；NAS 等常驻上传设备可点「忽略」或在设备详情中关闭提示）；本地滚动保留 {report?.retention_days ?? 30} 天，按天低频落盘。
+          </>
+        )}
       </small>
     </Card>
   )
 }
-
 export function Traffic() {
   return (
     <div class="stack">

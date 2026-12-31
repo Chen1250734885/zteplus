@@ -137,8 +137,16 @@ export interface DeviceTrafficItem {
   ignore_high_upload?: boolean
   possible_local_transfer?: boolean
   traffic_scope?: string
+  wan_rx_bytes?: number
+  wan_tx_bytes?: number
   days_active: number
   source?: string
+}
+export interface WANBreakdownStatus {
+  enabled: boolean
+  supported: boolean
+  source?: string
+  active_flows?: number
 }
 export interface DeviceTrafficReport {
   days: number
@@ -153,6 +161,7 @@ export interface DeviceTrafficReport {
   last_exported_at?: string
   export_overdue: boolean
   days_since_export?: number
+  wan_breakdown?: WANBreakdownStatus
   devices: DeviceTrafficItem[]
 }
 export interface Adblock {

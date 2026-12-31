@@ -472,3 +472,58 @@ func TestDeviceTrafficLedgerDayRolledAfterCleanSave(t *testing.T) {
 		t.Fatal("expected day_rolled=true on next day's first traffic even after clean save")
 	}
 }
+
+func TestDeviceTrafficWANBreakdownAccumulatesAndPersists(t *testing.T) {
+	const mac = "02:aa:bb:cc:dd:77"
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.Local)
+	now := base
+	ledger := NewDeviceTrafficLedger(func() time.Time { return now }, 30)
+
+	ledger.RecordDelta(mac, 10_000, 2_000, "wifi", base)
+	if rolled := ledger.RecordWANDelta(mac, 8_000, 500, base); rolled {
+		t.Fatal("first record of the day must not report day rollover")
+	}
+	now = base.Add(24 * time.Hour)
+	if rolled := ledger.RecordWANDelta(mac, 1_000, 200, now); !rolled {
+		t.Fatal("expected day rollover on the next day's first WAN delta")
+	}
+
+	rep := ledger.Report(7, []model.Device{{MAC: mac, Alias: "NAS", Online: true}}, 0.80, 1, false)
+	if len(rep.Devices) != 1 {
+		t.Fatalf("devices = %d, want 1", len(rep.Devices))
+	}
+	d := rep.Devices[0]
+	if d.RxBytes != 10_000 || d.TxBytes != 2_000 || d.WANRxBytes != 9_000 || d.WANTxBytes != 700 {
+		t.Fatalf("WAN breakdown mismatch: %+v", d)
+	}
+
+	// CSV keeps existing columns and appends the two WAN columns at the end.
+	csvBytes := FormatDeviceTrafficCSV(rep)
+	rows, err := csv.NewReader(bytes.NewReader(csvBytes[3:])).ReadAll()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("CSV parse err=%v rows=%d", err, len(rows))
+	}
+	if len(rows[0]) != 17 || rows[0][15] != "外网下载(字节)" || rows[0][16] != "外网上传(字节)" {
+		t.Fatalf("CSV WAN header mismatch: %v", rows[0])
+	}
+	if rows[1][15] != "9000" || rows[1][16] != "700" {
+		t.Fatalf("CSV WAN values mismatch: %v", rows[1])
+	}
+
+	// Snapshot round-trip preserves the WAN fields.
+	path := filepath.Join(t.TempDir(), "device-traffic.json.gz")
+	if err := ledger.Save(path, 0, func(string) (int64, error) { return 20 << 20, nil }, true); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded := NewDeviceTrafficLedger(func() time.Time { return now }, 30)
+	if err := reloaded.Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	rep2 := reloaded.Report(7, nil, 0.80, 1, false)
+	if len(rep2.Devices) != 1 || rep2.Devices[0].WANRxBytes != 9_000 || rep2.Devices[0].WANTxBytes != 700 {
+		t.Fatalf("WAN fields lost after reload: %+v", rep2.Devices)
+	}
+	if rep2.Devices[0].RxBytes != 10_000 || rep2.Devices[0].TxBytes != 2_000 {
+		t.Fatalf("total fields changed after reload: %+v", rep2.Devices[0])
+	}
+}

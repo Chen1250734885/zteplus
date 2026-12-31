@@ -1743,6 +1743,9 @@ button.device-metrics > span { display: grid; gap: 1px; }
 .role { color: var(--soft); }
 .device-row:not(.row-label):hover { background: var(--nav-hover); border-radius: 10px; }
 .device-row:hover > svg { color: var(--primary); }
+.dev-traffic-side { align-items: center; }
+.dev-traffic-toggle .toggle { gap: 8px; font-size: 13px; min-height: 28px; }
+.dev-traffic-side .tabs { margin-left: 2px; }
 .dev-traffic-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .dev-traffic-list { display: flex; flex-direction: column; }
 .dev-traffic-row { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(88px, .9fr) minmax(88px, .9fr) minmax(72px, .7fr); align-items: center; gap: 10px; padding: 11px 4px; font-size: 13px; font-variant-numeric: tabular-nums; }

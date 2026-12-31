@@ -155,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/traffic/devices", s.authRead(s.handleDeviceTraffic))
 	mux.HandleFunc("GET /api/v1/traffic/devices/export", s.authRead(s.handleDeviceTrafficExport))
 	mux.HandleFunc("POST /api/v1/traffic/devices/export", s.authMutate(s.handleDeviceTrafficExport))
+	mux.HandleFunc("POST /api/v1/traffic/wan-breakdown", s.authMutate(s.handleWANBreakdown))
 
 	mux.HandleFunc("POST /api/v1/system/backup", s.authMutate(s.handleBackup))
 	mux.HandleFunc("GET /api/v1/system/backup/usb", s.authRead(s.handleUSBBackupList))
@@ -865,6 +866,41 @@ func (s *Server) handleDeviceTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	days := parseDeviceTrafficDays(r)
 	writeJSON(w, http.StatusOK, tb.DeviceTraffic(days, false))
+}
+
+type wanBreakdownBackend interface {
+	SetWANBreakdown(enabled bool) (stewards.WANBreakdownStatus, error)
+}
+
+// handleWANBreakdown toggles per-connection WAN/LAN traffic accounting. The
+// switch writes the in-memory nf_conntrack_acct sysctl and persists the choice
+// in config.traffic.wan_breakdown; devices whose kernel lacks acct get 409.
+func (s *Server) handleWANBreakdown(w http.ResponseWriter, r *http.Request) {
+	wb, ok := s.be.(wanBreakdownBackend)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "unsupported", "当前后端不支持外网流量拆分")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &req, 1024) {
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "缺少 enabled 参数")
+		return
+	}
+	st, err := wb.SetWANBreakdown(*req.Enabled)
+	if err != nil {
+		if errors.Is(err, stewards.ErrWANAccountingUnsupported) {
+			writeError(w, http.StatusConflict, "wan_breakdown_unsupported", "当前内核不支持 nf_conntrack_acct，无法开启外网流量拆分")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "wan_breakdown_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleDeviceTrafficExport(w http.ResponseWriter, r *http.Request) {
