@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 体验优化\n\n- 将异常上传提醒改为中性的「高上传」提示，支持按单台设备一键忽略，方便 NAS 等设备正常上传\n- 将系统更新合并为「手动 / 仅提醒 / 定时自动更新」三档，每周更新支持自选周一至周日\n- 社区插件新增「第三方」标识与首次安装免责确认，明确社区插件由各自作者独立维护\n\n### 问题修复\n\n- 修复 BE7200 Max 运行中换 WAN 口后流量统计不跟随的问题（感谢 @WSJAAS，#68）\n- 修复工具箱将未登记机型误认成 BE5100 的问题，手动固定机型强试前需先勾选风险确认'
+const updateNotes = '### 新功能\n\n- 路由器面板支持「添加到主屏幕」，在手机或电脑浏览器添加后可像独立应用一样全屏打开\n\n### 体验优化\n\n- 改用默认 WAN 口做 LAN 口时，联网设备页自动显示对应的机身原厂网口丝印（感谢 @Chen1250734885，#73）\n- 官网与文档新增开源社区致谢说明，感谢所有反馈、测试与插件贡献者\n\n### 问题修复\n\n- 修复 BE7200 Pro+ 等机型在工具箱平滑升级或卸载时误报「未能确认主程序已停止」的问题（感谢 @WSJAAS，#74）\n- 修复工具箱下载安装包中断或 SSH 断线后可能残留维护锁的问题，并补齐并发安装保护'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {
