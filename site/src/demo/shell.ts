@@ -13,6 +13,7 @@ export async function buildDemo() {
     cpSync(consoleDir + '/' + file, 'dist/demo/' + file)
   const html = read(consoleDir + '/index.html')
     .replace('src="/theme.js"', 'src="/demo/theme.js"')
+    .replace(/<link\s+rel="(?:manifest|apple-touch-icon)"[^>]*>\s*/g, '')
     .replace(
       '<title>ZTEPlus</title>',
       `<title>ZTEPlus · 模拟控制台</title>

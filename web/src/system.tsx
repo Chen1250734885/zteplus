@@ -57,6 +57,7 @@ import {
 } from './ui'
 import { HealthCenter } from './health-center'
 import { DiagnosticsCard, UpdateCard } from './maintenance'
+import { detectHomeScreenPlatform, homeScreenHint, isStandaloneDisplay } from './webapp'
 
 const Notifications = lazy(() => import('./notifications'))
 
@@ -991,6 +992,11 @@ function AboutCard() {
           开源许可说明
         </Button>
       </div>
+      {!isStandaloneDisplay() && (
+        <small class="muted">
+          独立应用入口：{homeScreenHint(detectHomeScreenPlatform())}
+        </small>
+      )}
       <small class="muted">
         当前版本 v{ver}{commit ? `（${commit}）` : ''} · 本项目为独立社区开源项目，与中兴通讯（ZTE）无任何官方关联。
       </small>

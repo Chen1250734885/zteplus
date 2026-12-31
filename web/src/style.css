@@ -3110,3 +3110,27 @@ details.card.adv-maint[open] {
 @media (max-width: 720px) {
   .wan-stats-cards { grid-template-columns: minmax(0, 1fr); }
 }
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior-y: contain; }
+}
+.homescreen-tip {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.homescreen-tip-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.homescreen-tip-copy strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.homescreen-tip-copy small { font-size: 12px; line-height: 1.5; color: var(--muted); }
