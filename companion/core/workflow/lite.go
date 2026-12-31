@@ -277,9 +277,7 @@ sync_dev_nodes() (
    L=$(detect_lan_ip)
    if [ -n "$L" ]; then start_dropbear "$L"; spw "$L"; ulk
    else
-    echo "$$">"$WTF" 2>/dev/null; ulk; W=0
-    while [ "$W" -lt 60 ]; do [ "$(cat "$WTF" 2>/dev/null)" = "$$" ]||exit 0; L=$(detect_lan_ip); [ -n "$L" ]&&break; W=$((W+1)); sleep 1; done
-    lk&&{ [ "$(cat "$WTF" 2>/dev/null)" = "$$" ]&&! running&&{ [ -n "$L" ]&&{ rm -f "$WTF";start_dropbear "$L";spw "$L"; }||{ echo "defer wait-lan";setsid /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 & }; };ulk; }
+    echo "$$">"$WTF" 2>/dev/null; echo "defer wait-lan"; setsid /bin/sh "$BASE/start.sh" --wait-lan "$$" </dev/null >>"$LOG" 2>&1 & ulk
    fi
   fi
  else echo "lock busy"; fi
