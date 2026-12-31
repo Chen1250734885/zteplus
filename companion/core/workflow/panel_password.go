@@ -143,7 +143,7 @@ func ResetPanelPassword(ctx context.Context, req Request, deps Deps, opts ResetP
 		return nil, errors.New("workflow: 重置 ZTEPlus 面板密码需要可用 SSH（请先选择私钥或完成 SSH 固化）")
 	}
 	defer func() { _ = tr.Close() }()
-	release, lockErr := acquireMaintenance(ctx, tr)
+	release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, sshMaintenanceReconnect(req, tr, deps))
 	if lockErr != nil {
 		return nil, lockErr
 	}

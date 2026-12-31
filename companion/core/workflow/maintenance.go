@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,10 +12,38 @@ import (
 // All SSH maintenance clients use one device-local directory. Never steal
 // an unknown owner's lock after a lost connection. /tmp clears at reboot.
 func acquireMaintenance(ctx context.Context, tr Transport) (func(), error) {
+	return acquireMaintenanceWithReconnect(ctx, tr, nil)
+}
+
+func acquireMaintenanceWithReconnect(
+	ctx context.Context,
+	tr Transport,
+	reconnect func(context.Context) (Transport, func(), error),
+) (func(), error) {
 	if err := takeMaintenance(ctx, tr); err != nil {
 		return nil, err
 	}
-	return sync.OnceFunc(func() { _ = releaseMaintenance(tr, nil) }), nil
+	return sync.OnceFunc(func() { _ = releaseMaintenance(tr, reconnect) }), nil
+}
+
+// sshMaintenanceReconnect builds a bounded reconnect helper pinned to the
+// already-verified SSH host key so releaseMaintenance can still clear
+// /tmp/.zteplus-maintenance if the primary SSH session drops mid-operation.
+func sshMaintenanceReconnect(req Request, tr Transport, deps Deps) func(context.Context) (Transport, func(), error) {
+	if req.SSHHostKey == "" && tr != nil {
+		if hk, ok := tr.(interface{ HostKeyFingerprint() string }); ok {
+			if fp := strings.TrimSpace(hk.HostKeyFingerprint()); fp != "" {
+				req.SSHHostKey = fp
+			}
+		}
+	}
+	return func(ctx context.Context) (Transport, func(), error) {
+		fresh, err := deps.openSSH(ctx, req)
+		if err != nil || fresh == nil {
+			return nil, nil, err
+		}
+		return fresh, func() { _ = fresh.Close() }, nil
+	}
 }
 
 const maintenancePath = "/tmp/.zteplus-maintenance"
@@ -28,32 +57,33 @@ func takeMaintenance(ctx context.Context, tr Transport) error {
 		return fmt.Errorf("维护通道异常，未能取得维护锁: %w", err)
 	}
 	if rc != 0 {
-		return errors.New("无法取得维护锁，请先核对其他维护操作是否完成。若上次维护意外中断，请核对状态后重启设备再试")
+		return errors.New("无法取得维护锁，请先核对其他维护操作是否完成。若上次维护意外中断，可重启路由器，或在 SSH 执行 rmdir /tmp/.zteplus-maintenance 后重试")
 	}
 	return nil
 }
 
 func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport, func(), error)) error {
-	remove := func(t Transport) error {
+	remove := func(t Transport) (int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		_, _, rc, err := t.Run(ctx, "rmdir "+maintenancePath)
-		if err != nil {
-			return err
-		}
-		if rc != 0 {
-			return fmt.Errorf("rmdir rc=%d", rc)
-		}
-		return nil
+		return rc, err
 	}
 	err := errors.New("维护连接已关闭")
+	transportFailed := tr == nil
 	if tr != nil {
-		err = remove(tr)
-		if err == nil {
+		rc, runErr := remove(tr)
+		if runErr == nil && rc == 0 {
 			return nil
 		}
+		if runErr != nil {
+			err = runErr
+			transportFailed = true
+		} else {
+			err = fmt.Errorf("rmdir rc=%d", rc)
+		}
 	}
-	if reconnect != nil {
+	if transportFailed && reconnect != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		fresh, closeTr, dialErr := reconnect(ctx)
@@ -61,10 +91,14 @@ func releaseMaintenance(tr Transport, reconnect func(context.Context) (Transport
 			defer closeTr()
 		}
 		if dialErr == nil && fresh != nil {
-			if retryErr := remove(fresh); retryErr == nil {
+			rc, retryErr := remove(fresh)
+			if retryErr == nil && rc == 0 {
 				return nil
-			} else {
+			}
+			if retryErr != nil {
 				err = errors.Join(err, retryErr)
+			} else {
+				err = errors.Join(err, fmt.Errorf("rmdir rc=%d", rc))
 			}
 		} else {
 			err = errors.Join(err, dialErr)

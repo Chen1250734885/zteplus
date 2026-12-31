@@ -128,3 +128,121 @@ func TestOpenWriteTransportFailsFastOnRepeatedTelnetShellTimeout(t *testing.T) {
 		t.Fatalf("attempts = %d, want fast break at 2", attempts)
 	}
 }
+
+type hostKeyTransport struct {
+	Transport
+	fp string
+}
+
+func (h *hostKeyTransport) HostKeyFingerprint() string { return h.fp }
+
+func TestAcquireMaintenanceReconnectBehavior(t *testing.T) {
+	t.Run("reconnects with pinned host key after transport drop", func(t *testing.T) {
+		dropped := newPWFakeTransport()
+		dropped.onRun = func(cmd string) (string, string, int, error) {
+			if strings.Contains(cmd, "mkdir "+maintenancePath) {
+				return "", "", 0, nil
+			}
+			return "", "", 1, errors.New("ssh: broken pipe")
+		}
+		primary := &hostKeyTransport{Transport: dropped, fp: "SHA256:router-fp-test"}
+
+		reconnectedRemove := false
+		var seenHostKey string
+		fresh := newPWFakeTransport()
+		fresh.onRun = func(cmd string) (string, string, int, error) {
+			if strings.Contains(cmd, "rmdir "+maintenancePath) {
+				reconnectedRemove = true
+				return "", "", 0, nil
+			}
+			return "", "", 0, nil
+		}
+
+		deps := Deps{
+			OpenSSH: func(_ context.Context, r Request) (Transport, error) {
+				seenHostKey = r.SSHHostKey
+				return fresh, nil
+			},
+		}
+		release, err := acquireMaintenanceWithReconnect(
+			context.Background(),
+			primary,
+			sshMaintenanceReconnect(Request{Host: "192.168.5.1"}, primary, deps),
+		)
+		if err != nil {
+			t.Fatalf("acquireMaintenanceWithReconnect: %v", err)
+		}
+		release()
+		if !reconnectedRemove {
+			t.Fatal("expected maintenance lock release to reconnect and remove lock after transport drop")
+		}
+		if seenHostKey != "SHA256:router-fp-test" {
+			t.Fatalf("reconnect SSHHostKey = %q, want pinned live fingerprint", seenHostKey)
+		}
+	})
+
+	t.Run("does not reconnect when transport is alive and rmdir returns nonzero", func(t *testing.T) {
+		alive := newPWFakeTransport()
+		alive.onRun = func(cmd string) (string, string, int, error) {
+			if strings.Contains(cmd, "rmdir "+maintenancePath) {
+				return "", "No such file or directory", 1, nil
+			}
+			return "", "", 0, nil
+		}
+		reconnected := false
+		err := releaseMaintenance(alive, func(context.Context) (Transport, func(), error) {
+			reconnected = true
+			return alive, func() {}, nil
+		})
+		if err == nil {
+			t.Fatal("expected releaseMaintenance to report nonzero rmdir")
+		}
+		if reconnected {
+			t.Fatal("should not reconnect when primary transport succeeded with rc!=0")
+		}
+	})
+}
+
+func TestInstallPreflightDownloadFailureNeverAcquiresMaintenanceLock(t *testing.T) {
+	workDir := t.TempDir()
+	stockBlob := newStockConfig(t)
+	web := &fakeWeb{password: "pw", configBlob: stockBlob, deviceInfo: WebDeviceInfo{Model: "ZXSLC SR7100", Firmware: "V1.0.0.4B8.8000"}}
+
+	lockTouched := false
+	tr := newPWFakeTransport()
+	tr.onRun = func(cmd string) (string, string, int, error) {
+		if strings.Contains(cmd, maintenancePath) {
+			lockTouched = true
+		}
+		switch {
+		case strings.Contains(cmd, "boardtype"):
+			return "SR7100\n", "", 0, nil
+		case strings.Contains(cmd, "verinfo"):
+			return "V1.0.0.4B8.8000\n", "", 0, nil
+		case strings.Contains(cmd, "/proc/mtd"):
+			return "", "", 0, nil
+		case strings.Contains(cmd, "df "):
+			return "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/mtd 32768 4096 28672 13% /Plugin\n", "", 0, nil
+		default:
+			return "", "", 0, nil
+		}
+	}
+	deps := Deps{
+		NewWeb:           func(Request) WebAPI { return web },
+		OpenSSH:          func(context.Context, Request) (Transport, error) { return tr, nil },
+		Probe:            func(context.Context, string, int, time.Duration) bool { return false },
+		Sleep:            func(context.Context, time.Duration) error { return nil },
+		DownloadArtifact: func(context.Context, string, string) ([]byte, error) { return nil, errors.New("network unreachable") },
+	}
+	_, err := InstallZTEPlus(context.Background(), Request{
+		Host: "192.168.5.1", WebPassword: "pw", WorkDir: workDir, ProfileID: "be5100",
+	}, deps, InstallOptions{
+		ManifestURL: "https://example.invalid/manifest.json",
+	}, nil)
+	if err == nil {
+		t.Fatal("expected InstallZTEPlus to fail on download error")
+	}
+	if lockTouched {
+		t.Fatal("InstallZTEPlus acquired /tmp/.zteplus-maintenance before remote artifact download completed")
+	}
+}

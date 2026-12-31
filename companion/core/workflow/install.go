@@ -642,11 +642,6 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 		}
 	}
 	defer func() { _ = tr.Close() }()
-	release, lockErr := acquireMaintenance(ctx, tr)
-	if lockErr != nil {
-		return nil, lockErr
-	}
-	defer release()
 	if res.SSHHostKeyFingerprint == "" {
 		if hk, ok := tr.(interface{ HostKeyFingerprint() string }); ok {
 			res.SSHHostKeyFingerprint = strings.TrimSpace(hk.HostKeyFingerprint())
@@ -747,6 +742,16 @@ func InstallZTEPlus(ctx context.Context, req Request, deps Deps, opts InstallOpt
 	if pf.manifestVersion != "" {
 		version = pf.manifestVersion
 	}
+
+	// Acquire the device-local maintenance lock AFTER read-only preflight and
+	// remote artifact downloads complete so a slow or interrupted mobile
+	// download never strands /tmp/.zteplus-maintenance on the router. Reconnect
+	// with the pinned SSH host key if the primary session drops before release.
+	release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, sshMaintenanceReconnect(req, tr, deps))
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer release()
 
 	// Fail closed when inspecting pre-existing directories so a transient SSH
 	// error can never make rollback misclassify an upgrade as a fresh install.

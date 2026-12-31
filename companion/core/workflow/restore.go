@@ -629,7 +629,11 @@ func RestoreStock(ctx context.Context, req Request, deps Deps, opts RestoreOptio
 	}
 	defer func() { _ = tr.Close() }()
 
-	release, lockErr := acquireMaintenance(ctx, tr)
+	var lockReconnect func(context.Context) (Transport, func(), error)
+	if !telnetBootstrapped && opts.Tier != RestoreFull {
+		lockReconnect = sshMaintenanceReconnect(req, tr, deps)
+	}
+	release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, lockReconnect)
 	if lockErr != nil {
 		return nil, lockErr
 	}

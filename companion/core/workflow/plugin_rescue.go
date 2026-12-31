@@ -193,7 +193,7 @@ func RescueSelection(ctx context.Context, req Request, deps Deps, action PluginA
 		return nil, errCtlRejected
 	}
 	if action != PluginStatus {
-		release, lockErr := acquireMaintenance(ctx, tr)
+		release, lockErr := acquireMaintenanceWithReconnect(ctx, tr, sshMaintenanceReconnect(req, tr, deps))
 		if lockErr != nil {
 			return nil, lockErr
 		}
