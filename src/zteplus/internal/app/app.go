@@ -161,6 +161,8 @@ type App struct {
 	wanAcct        *stewards.WANAccounting
 	wanAcctMu      sync.Mutex
 	wanAcctClosed  bool
+	wanAcctCancel  context.CancelFunc
+	wanAcctDone    chan struct{}
 	wanAcctLastErr string
 	telemetry      *stewards.TelemetryStore
 	teleState      telemetryRuntimeState
@@ -440,13 +442,6 @@ func New(opts Options) (*App, error) {
 		ProcPath: opts.ConntrackPath,
 		AcctPath: opts.ConntrackAcctPath,
 	})
-	if cfg.Traffic.WANBreakdown {
-		if err := a.wanAcct.Enable(); err != nil {
-			a.log.Printf("wan breakdown: %v (falling back to total-traffic accounting)", err)
-		} else {
-			a.log.Printf("wan breakdown: enabled per-connection WAN accounting")
-		}
-	}
 	a.telemetry = stewards.NewTelemetryStore(a.hw.Tier, a.now)
 	a.links.OnDelta = func(mac string, rxBytes, txBytes uint64, source string, at time.Time) {
 		if a.devTraffic != nil && a.devTraffic.RecordDelta(mac, rxBytes, txBytes, source, at) {
@@ -604,6 +599,16 @@ func New(opts Options) (*App, error) {
 			CredPath: filepath.Join(filepath.Dir(store.Path()), "stock-web.cred"),
 			Now:      a.now,
 		})
+	}
+	// Enable optional per-connection WAN accounting only after all fallible
+	// initialization steps succeed so a New() failure can never strand
+	// nf_conntrack_acct=1 on the router.
+	if cfg.Traffic.WANBreakdown && a.wanAcct != nil {
+		if err := a.wanAcct.Enable(); err != nil {
+			a.log.Printf("wan breakdown: %v (falling back to total-traffic accounting)", err)
+		} else {
+			a.log.Printf("wan breakdown: enabled per-connection WAN accounting")
+		}
 	}
 	return a, nil
 }
@@ -881,7 +886,18 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 	// 7. Background loops.
 	go a.automationLoop(ctx)
 	go a.monitorLoop(ctx)
-	go a.wanAccountLoop(ctx)
+	a.wanAcctMu.Lock()
+	if !a.wanAcctClosed && a.wanAcctDone == nil {
+		wanCtx, wanCancel := context.WithCancel(ctx)
+		wanDone := make(chan struct{})
+		a.wanAcctCancel = wanCancel
+		a.wanAcctDone = wanDone
+		go func() {
+			defer close(wanDone)
+			a.wanAccountLoop(wanCtx)
+		}()
+	}
+	a.wanAcctMu.Unlock()
 	go a.deviceLoop(ctx)
 	go a.feedLoop(ctx)
 	go a.reconcileLoop(ctx)
@@ -914,6 +930,16 @@ func (a *App) Close(ctx context.Context) error {
 	var first error
 	a.closeOnce.Do(func() {
 		a.pluginHost.closing.Store(true)
+		a.wanAcctMu.Lock()
+		a.wanAcctClosed = true
+		wanCancel := a.wanAcctCancel
+		wanDone := a.wanAcctDone
+		a.wanAcctCancel = nil
+		a.wanAcctDone = nil
+		a.wanAcctMu.Unlock()
+		if wanCancel != nil {
+			wanCancel()
+		}
 		if cancel := a.pluginHost.bootCancel.Load(); cancel != nil {
 			(*cancel)()
 		}
@@ -1005,8 +1031,13 @@ func (a *App) Close(ctx context.Context) error {
 		if a.telemetry != nil {
 			a.telemetry.Flush()
 		}
+		if wanDone != nil {
+			select {
+			case <-wanDone:
+			case <-ctx.Done():
+			}
+		}
 		a.wanAcctMu.Lock()
-		a.wanAcctClosed = true
 		if a.wanAcct != nil {
 			if err := a.wanAcct.Disable(); err != nil && first == nil {
 				first = err

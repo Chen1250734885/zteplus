@@ -106,13 +106,21 @@ func (w *WANAccounting) Probe() bool {
 }
 
 func (w *WANAccounting) probeLocked() {
-	if _, err := os.ReadFile(w.acctPath); err == nil {
-		w.supported = true
+	if _, err := os.ReadFile(w.acctPath); err != nil {
+		if !w.enabled {
+			w.supported = false
+		}
 		return
 	}
-	if !w.enabled {
-		w.supported = false
+	f, err := os.Open(w.procPath)
+	if err != nil {
+		if !w.enabled {
+			w.supported = false
+		}
+		return
 	}
+	_ = f.Close()
+	w.supported = true
 }
 
 // Enabled reports whether accounting is currently active.
@@ -147,7 +155,9 @@ func (w *WANAccounting) Status() WANBreakdownStatus {
 }
 
 // Enable turns on nf_conntrack_acct (memory-only sysctl, restored by Disable
-// or reboot) and resets the flow map so pre-enable connections are ignored.
+// or reboot) and seeds the flow map from currently active connections so
+// pre-existing long-lived flows are never double-counted across toggles or
+// daemon restarts.
 func (w *WANAccounting) Enable() error {
 	if w == nil {
 		return ErrWANAccountingUnsupported
@@ -163,6 +173,13 @@ func (w *WANAccounting) Enable() error {
 		w.lastErr = err.Error()
 		return fmt.Errorf("%w: %v", ErrWANAccountingUnsupported, err)
 	}
+	pf, err := os.Open(w.procPath)
+	if err != nil {
+		w.supported = false
+		w.lastErr = err.Error()
+		return fmt.Errorf("%w: %v", ErrWANAccountingUnsupported, err)
+	}
+	_ = pf.Close()
 	w.supported = true
 	orig := strings.TrimSpace(string(raw))
 	if orig != "1" {
@@ -182,29 +199,37 @@ func (w *WANAccounting) Enable() error {
 			return fmt.Errorf("%w: %v", ErrWANAccountingUnsupported, err)
 		}
 	}
+	w.resetLocked()
+	if err := w.seedBaselineLocked(); err != nil {
+		if orig != "1" {
+			_ = os.WriteFile(w.acctPath, []byte(orig+"\n"), 0)
+		}
+		w.resetLocked()
+		w.lastErr = err.Error()
+		return fmt.Errorf("%w: %v", ErrWANAccountingUnsupported, err)
+	}
 	// Disable always restores "0": the kernel default is 0, and if acct was
 	// already 1 it is almost certainly a leftover from a previous daemon run
 	// (the sysctl is memory-only and survives process restarts, not reboots).
 	w.origValue = "0"
 	w.wroteAcct = true
 	w.enabled = true
-	w.resetLocked()
 	return nil
 }
 
 // Disable stops accounting and restores the sysctl value observed before
-// Enable. Already accumulated ledger bytes are intentionally left untouched.
+// Enable. If restoring the sysctl fails, runtime state and flow baselines stay
+// intact so a subsequent Disable or Close call retries the restore cleanly.
+// Already accumulated ledger bytes are intentionally left untouched.
 func (w *WANAccounting) Disable() error {
 	if w == nil {
 		return nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.enabled {
+	if !w.enabled && !w.wroteAcct {
 		return nil
 	}
-	w.enabled = false
-	w.resetLocked()
 	if w.wroteAcct {
 		val := w.origValue
 		if val == "" {
@@ -216,6 +241,38 @@ func (w *WANAccounting) Disable() error {
 		}
 		w.wroteAcct = false
 	}
+	w.enabled = false
+	w.resetLocked()
+	return nil
+}
+
+func (w *WANAccounting) seedBaselineLocked() error {
+	f, err := os.Open(w.procPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w.gen = 1
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 8192), 1<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		parsed, ok := parseWANConntrackLine(line)
+		if !ok || !parsed.isWAN {
+			continue
+		}
+		if parsed.txBytes == 0 && parsed.rxBytes == 0 {
+			continue
+		}
+		_, _ = w.accountFlowLocked(parsed, w.gen)
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	w.active = len(w.flows4) + len(w.flows6)
 	return nil
 }
 
@@ -257,9 +314,15 @@ func (w *WANAccounting) Scan() ([]WANFlowDelta, error) {
 
 	w.gen++
 	if w.gen == 0 {
-		// Generation wrap: reset seen markers so entries are not mistaken stale.
-		clear(w.flows4)
-		clear(w.flows6)
+		// Generation wrap: clear seen markers without dropping flow baselines.
+		for k, st := range w.flows4 {
+			st.seen = 0
+			w.flows4[k] = st
+		}
+		for k, st := range w.flows6 {
+			st.seen = 0
+			w.flows6[k] = st
+		}
 		w.gen = 1
 	}
 	gen := w.gen
@@ -327,7 +390,7 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 		}
 		st, ok := w.flows4[parsed.key4]
 		if !ok {
-			if len(w.flows4) >= w.maxFlows {
+			if len(w.flows4)+len(w.flows6) >= w.maxFlows {
 				return 0, 0
 			}
 			w.flows4[parsed.key4] = wanFlowState{rx: parsed.rxBytes, tx: parsed.txBytes, seen: gen}
@@ -345,7 +408,7 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 	}
 	st, ok := w.flows6[parsed.key6]
 	if !ok {
-		if len(w.flows6) >= w.maxFlows {
+		if len(w.flows4)+len(w.flows6) >= w.maxFlows {
 			return 0, 0
 		}
 		w.flows6[parsed.key6] = wanFlowState{rx: parsed.rxBytes, tx: parsed.txBytes, seen: gen}

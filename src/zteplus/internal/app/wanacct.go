@@ -36,30 +36,41 @@ func (a *App) SetWANBreakdown(enabled bool) (stewards.WANBreakdownStatus, error)
 		return a.wanAcct.Status(), errors.New("服务正在停止，已拒绝变更外网流量拆分开关")
 	}
 	prevEnabled := a.wanAcct.Enabled()
-	var err error
 	if enabled {
-		err = a.wanAcct.Enable()
-	} else {
-		err = a.wanAcct.Disable()
-	}
-	if err != nil {
-		return a.wanAcct.Status(), err
-	}
-	if a.store != nil {
-		if uerr := a.store.Update(func(c *config.Config) error {
-			c.Traffic.WANBreakdown = enabled
-			return nil
-		}); uerr != nil {
-			// Roll back the runtime switch to its pre-call state when persisting config failed.
-			if prevEnabled != enabled {
-				if prevEnabled {
-					_ = a.wanAcct.Enable()
-				} else {
+		if err := a.wanAcct.Enable(); err != nil {
+			return a.wanAcct.Status(), err
+		}
+		if a.store != nil {
+			if uerr := a.store.Update(func(c *config.Config) error {
+				c.Traffic.WANBreakdown = true
+				return nil
+			}); uerr != nil {
+				if !prevEnabled {
 					_ = a.wanAcct.Disable()
 				}
+				return a.wanAcct.Status(), uerr
 			}
+		}
+		return a.wanAcct.Status(), nil
+	}
+	// Disable path: persist config=false BEFORE calling Disable() so a config
+	// write failure never resets active flow baselines or triggers double-counting.
+	if a.store != nil {
+		if uerr := a.store.Update(func(c *config.Config) error {
+			c.Traffic.WANBreakdown = false
+			return nil
+		}); uerr != nil {
 			return a.wanAcct.Status(), uerr
 		}
+	}
+	if err := a.wanAcct.Disable(); err != nil {
+		if a.store != nil && prevEnabled {
+			_ = a.store.Update(func(c *config.Config) error {
+				c.Traffic.WANBreakdown = true
+				return nil
+			})
+		}
+		return a.wanAcct.Status(), err
 	}
 	return a.wanAcct.Status(), nil
 }
@@ -67,6 +78,9 @@ func (a *App) SetWANBreakdown(enabled bool) (stewards.WANBreakdownStatus, error)
 // wanAccountLoop samples the conntrack table every 5 s while the split is on.
 // With the toggle off it does no I/O at all.
 func (a *App) wanAccountLoop(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	a.wanAccountTick()
 	t := time.NewTicker(wanAccountInterval)
 	defer t.Stop()
@@ -96,14 +110,18 @@ func (a *App) wanAccountTick() {
 	if len(deltas) == 0 {
 		return
 	}
+	// Attribute active conntrack flows only to online non-internal devices so
+	// an offline stale entry after DHCP lease reuse never steals traffic.
 	macByIP := make(map[string]string, 32)
 	for _, d := range a.devs.List() {
-		if d.MAC == "" || d.Internal {
+		if !d.Online || d.MAC == "" || d.Internal {
 			continue
 		}
 		for _, raw := range deviceIPs(d) {
 			if ip := canonicalDeviceIP(raw); ip != "" {
-				macByIP[ip] = d.MAC
+				if _, exists := macByIP[ip]; !exists {
+					macByIP[ip] = d.MAC
+				}
 			}
 		}
 	}
@@ -121,10 +139,10 @@ func (a *App) wanAccountTick() {
 			rolled = true
 		}
 	}
-	if a.devTraffic.Dirty() {
-		a.saveDeviceTraffic(false)
-	}
+	// Persist only on calendar day rollover (matching links/laninfo ledgers)
+	// to uphold zero routine flash wear; Close() and export flush the rest.
 	if rolled {
+		a.saveDeviceTraffic(false)
 		a.publishDayRolledEvent("conntrack-acct")
 	}
 }

@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"zteplus/internal/stewards"
 )
@@ -147,5 +149,182 @@ func TestSetWANBreakdownConcurrentTogglesStayConsistent(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(acct); string(got) != wantAcct {
 		t.Fatalf("acct=%q want %q", got, wantAcct)
+	}
+}
+
+func TestWANAccountSameDayNoFlashWritesAndOnlineLeaseAttribution(t *testing.T) {
+	dir := t.TempDir()
+	acct := filepath.Join(dir, "nf_conntrack_acct")
+	proc := filepath.Join(dir, "nf_conntrack")
+	if err := os.WriteFile(acct, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proc, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	a, err := New(Options{
+		ConfigPath:         filepath.Join(dir, "config", "config.json"),
+		RuntimeDir:         filepath.Join(dir, "run"),
+		Plane:              &fakePlane{guard: true},
+		PluginDir:          filepath.Join(dir, "plugins"),
+		PluginConfigDir:    filepath.Join(dir, "plugin-config"),
+		PluginDecompressor: fakeXZ{},
+		ConntrackPath:      proc,
+		ConntrackAcctPath:  acct,
+		Now:                func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	// Simulate DHCP IP reuse: device A owned 192.168.5.23 earlier and went
+	// offline; device B now holds 192.168.5.23 online.
+	arp := filepath.Join(dir, "arp")
+	if err := os.WriteFile(arp, []byte("IP address       HW type     Flags       HW address            Mask     Device\n192.168.5.23     0x1         0x2         02:aa:bb:cc:dd:01     *        br0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.devs = stewards.NewDeviceRegistry(arp, "", nil, func() time.Time { return now })
+	a.devs.Refresh()
+	if err := os.WriteFile(arp, []byte("IP address       HW type     Flags       HW address            Mask     Device\n192.168.5.23     0x1         0x2         02:aa:bb:cc:dd:02     *        br0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.devs.Refresh()
+
+	if _, err := a.SetWANBreakdown(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	// Continuous same-day traffic across 3+ minutes must produce ZERO flash writes.
+	for step := 1; step <= 40; step++ {
+		now = now.Add(5 * time.Second)
+		line := fmt.Sprintf("ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=%d bytes=%d src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=%d bytes=%d [ASSURED] mark=0 use=1\n",
+			step, step*100, step, step*900)
+		if err := os.WriteFile(proc, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.wanAccountTick()
+	}
+	if _, err := os.Stat(a.devTrafficPath); !os.IsNotExist(err) {
+		t.Fatalf("same-day wanAccountTick wrote flash ledger prematurely: stat err=%v", err)
+	}
+
+	// Verify 100% of traffic was attributed to online device B (not offline device A).
+	rep := a.DeviceTraffic(7, false)
+	byMAC := map[string]stewards.DeviceTrafficItem{}
+	for _, item := range rep.Devices {
+		byMAC[item.MAC] = item
+	}
+	if got := byMAC["02:aa:bb:cc:dd:01"]; got.WANRxBytes != 0 || got.WANTxBytes != 0 {
+		t.Fatalf("offline device A stole traffic: %+v", got)
+	}
+	if got := byMAC["02:aa:bb:cc:dd:02"]; got.WANRxBytes != 36000 || got.WANTxBytes != 4000 {
+		t.Fatalf("online device B WAN bytes = %+v, want rx=36000 tx=4000", got)
+	}
+
+	// Day rollover persists once, and re-enabling/restarting never double-counts.
+	now = now.Add(24 * time.Hour)
+	line := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=41 bytes=4500 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=41 bytes=37000 [ASSURED] mark=0 use=1\n"
+	if err := os.WriteFile(proc, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.wanAccountTick()
+	if _, err := os.Stat(a.devTrafficPath); err != nil {
+		t.Fatalf("day rollover did not persist ledger: %v", err)
+	}
+
+	// Toggle off and back on while the same connection remains at 4500/37000:
+	// next tick must NOT double-count historical bytes.
+	if _, err := a.SetWANBreakdown(false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if _, err := a.SetWANBreakdown(true); err != nil {
+		t.Fatalf("re-enable: %v", err)
+	}
+	a.wanAccountTick()
+	rep = a.DeviceTraffic(7, false)
+	for _, item := range rep.Devices {
+		if item.MAC == "02:aa:bb:cc:dd:02" && (item.WANRxBytes != 37000 || item.WANTxBytes != 4500) {
+			t.Fatalf("re-enable double-counted long-lived flow: %+v", item)
+		}
+	}
+}
+
+func TestNewFailureNeverLeavesConntrackAcctEnabledAndCloseRejectsMidShutdownToggle(t *testing.T) {
+	// 1) Corrupt restore journal causes New() to fail; nf_conntrack_acct must stay 0.
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"traffic":{"wan_breakdown":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restoreDir := filepath.Join(filepath.Dir(cfgPath), ".settings-restore")
+	if err := os.MkdirAll(restoreDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoreDir, "journal"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acct := filepath.Join(dir, "nf_conntrack_acct")
+	proc := filepath.Join(dir, "nf_conntrack")
+	if err := os.WriteFile(acct, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proc, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{
+		ConfigPath:         cfgPath,
+		RuntimeDir:         filepath.Join(dir, "run"),
+		Plane:              &fakePlane{guard: true},
+		PluginDir:          filepath.Join(dir, "plugins"),
+		PluginConfigDir:    filepath.Join(dir, "plugin-config"),
+		PluginDecompressor: fakeXZ{},
+		ConntrackPath:      proc,
+		ConntrackAcctPath:  acct,
+	}); err == nil {
+		t.Fatal("expected New() to fail on corrupt restore journal")
+	}
+	if got, _ := os.ReadFile(acct); string(got) != "0\n" {
+		t.Fatalf("failed New() leaked nf_conntrack_acct=%q, want 0", got)
+	}
+
+	// 2) While Close() is paused mid-shutdown on modeMu, SetWANBreakdown(true)
+	// must already be rejected and leave persisted config=false and acct=0.
+	a, acct2, _ := newWANAcctTestApp(t)
+	a.modeMu.Lock()
+	closed := make(chan error, 1)
+	go func() {
+		closed <- a.Close(context.Background())
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !a.pluginHost.closing.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Give Close() a moment to set wanAcctClosed right after closing.Store(true).
+	for time.Now().Before(deadline) {
+		a.wanAcctMu.Lock()
+		isClosed := a.wanAcctClosed
+		a.wanAcctMu.Unlock()
+		if isClosed {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, toggleErr := a.SetWANBreakdown(true)
+	a.modeMu.Unlock()
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if toggleErr == nil {
+		t.Fatal("SetWANBreakdown(true) succeeded while Close() was in flight")
+	}
+	if a.Store().Get().Traffic.WANBreakdown {
+		t.Fatal("config.traffic.wan_breakdown persisted as true during shutdown")
+	}
+	if got, _ := os.ReadFile(acct2); string(got) != "0\n" {
+		t.Fatalf("acct=%q after shutdown, want 0", got)
 	}
 }

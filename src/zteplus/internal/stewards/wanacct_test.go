@@ -36,11 +36,14 @@ func TestWANAccountingEnableScanDisable(t *testing.T) {
 	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeTestConntrack(t, procPath, testWANConntrack)
+	// Start with an empty conntrack table before Enable so flows added after
+	// Enable are credited in full, then verify pre-existing flows on re-enable
+	// are baselined rather than double-counted.
+	writeTestConntrack(t, procPath, "")
 
 	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath})
 	if !w.Probe() {
-		t.Fatal("Probe should report supported with acct file present")
+		t.Fatal("Probe should report supported with acct and proc files present")
 	}
 	st := w.Status()
 	if st.Enabled || !st.Supported || st.Source != "" {
@@ -58,8 +61,9 @@ func TestWANAccountingEnableScanDisable(t *testing.T) {
 		t.Fatalf("enabled status mismatch: %+v", st)
 	}
 
-	// First scan credits each WAN flow's full current bytes, splits upload
-	// (original) vs download (reply), and ignores LAN + unreplied flows.
+	// Flows appearing after Enable are credited in full, splitting upload
+	// (original) vs download (reply), and ignoring LAN + unreplied flows.
+	writeTestConntrack(t, procPath, testWANConntrack)
 	deltas, err := w.Scan()
 	if err != nil {
 		t.Fatalf("Scan 1: %v", err)
@@ -154,6 +158,20 @@ ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport
 	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
 		t.Fatalf("Scan while disabled = %+v, %v; want nil, nil", deltas, err)
 	}
+
+	// Re-enabling while the same long-lived flow is still present must baseline
+	// it instead of double-counting its historical 400/900 bytes.
+	if err := w.Enable(); err != nil {
+		t.Fatalf("re-Enable: %v", err)
+	}
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("re-Enable double-counted pre-existing flow: deltas=%+v err=%v", deltas, err)
+	}
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=4 bytes=650 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=5 bytes=1400 [ASSURED] mark=0 use=1
+`)
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 1 || deltas[0].TxBytes != 250 || deltas[0].RxBytes != 500 {
+		t.Fatalf("post-re-Enable growth = %+v err=%v, want tx=250 rx=500", deltas, err)
+	}
 }
 
 func TestWANAccountingUnsupported(t *testing.T) {
@@ -173,27 +191,83 @@ func TestWANAccountingUnsupported(t *testing.T) {
 	if st.Enabled || st.Supported {
 		t.Fatalf("unsupported status mismatch: %+v", st)
 	}
+
+	// Present acct file without readable conntrack table is also unsupported.
+	acctPath := filepath.Join(dir, "acct_only")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w2 := NewWANAccounting(WANAccountingOptions{
+		ProcPath: filepath.Join(dir, "missing_conntrack"),
+		AcctPath: acctPath,
+	})
+	if w2.Probe() {
+		t.Fatal("Probe should be false when proc table is missing")
+	}
+	if err := w2.Enable(); !errors.Is(err, ErrWANAccountingUnsupported) {
+		t.Fatalf("Enable without proc table = %v, want ErrWANAccountingUnsupported", err)
+	}
+	if got := readTestAcct(t, acctPath); got != "0\n" {
+		t.Fatalf("acct mutated when proc table missing: %q", got)
+	}
 }
 
-func TestWANAccountingFlowCap(t *testing.T) {
+func TestWANAccountingDisableRetryAfterWriteFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0400 does not block root writes")
+	}
 	dir := t.TempDir()
 	acctPath := filepath.Join(dir, "acct")
 	procPath := filepath.Join(dir, "conntrack")
 	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=8 bytes=9000 [ASSURED] mark=0 use=1
-ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.24 dst=1.1.1.1 sport=40000 dport=443 packets=2 bytes=300 src=1.1.1.1 dst=192.168.5.24 sport=443 dport=40000 packets=2 bytes=700 [ASSURED] mark=0 use=1
-`)
+	writeTestConntrack(t, procPath, "")
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath})
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	// Make acct read-only so Disable fails to restore "0".
+	if err := os.Chmod(acctPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Disable(); err == nil {
+		t.Fatal("expected Disable to fail on read-only acct file")
+	}
+	if !w.Enabled() {
+		t.Fatal("Disable failure must keep enabled=true so retry restores sysctl")
+	}
+	if err := os.Chmod(acctPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Disable(); err != nil {
+		t.Fatalf("Disable retry failed: %v", err)
+	}
+	if got := readTestAcct(t, acctPath); got != "0\n" {
+		t.Fatalf("acct after retry = %q, want 0", got)
+	}
+}
+
+func TestWANAccountingFlowCapSharedAcrossDualStack(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "acct")
+	procPath := filepath.Join(dir, "conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConntrack(t, procPath, "")
 	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath, MaxFlows: 1})
 	if err := w.Enable(); err != nil {
 		t.Fatal(err)
 	}
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=8 bytes=9000 [ASSURED] mark=0 use=1
+ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport=52000 dport=443 packets=2 bytes=200 src=2606:4700::1111 dst=2408:1::2 sport=443 dport=52000 packets=2 bytes=1800 [ASSURED] mark=0 use=1
+`)
 	deltas, err := w.Scan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(deltas) != 1 || w.Status().ActiveFlows != 1 {
-		t.Fatalf("flow cap not enforced: deltas=%+v flows=%d", deltas, w.Status().ActiveFlows)
+		t.Fatalf("shared dual-stack flow cap not enforced: deltas=%+v flows=%d", deltas, w.Status().ActiveFlows)
 	}
 }
