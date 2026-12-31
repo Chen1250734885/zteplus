@@ -39,6 +39,7 @@ export type PackageDependency = {
   id: string
   min_version?: string
   repo?: string
+  optional?: boolean
 }
 
 export type Requirements = {
@@ -280,7 +281,8 @@ export function canSwitchToLightVariant(item: PluginItem, hasBoxInstalled: boole
   if (!hasBoxInstalled || item.manifest.kind === 'runtime' || item.id === OFFICIAL_RUNTIME_ID) return false
   const repo = (item.market_repo ?? '').trim().toLowerCase()
   if (!repo.startsWith('miohalationm/zteplus-plugin-')) return false
-  return !item.manifest.requires_pkg || (item.disk_bytes ?? 0) > 512 * 1024
+  // 不按体积判断：Tailscale 轻量版自带约 3.7 MiB 核心
+  return !item.manifest.requires_pkg || !!item.manifest.requires_pkg.optional
 }
 
 export function isSpaceShortageError(err?: string): boolean {
