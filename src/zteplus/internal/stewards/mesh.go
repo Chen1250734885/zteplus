@@ -36,7 +36,7 @@ type DeviceLinkMeta struct {
 	MeshName       string // friendly sub-router name from P1905DeviceInfo when IsMeshNode
 	StockAlias     string // user-defined alias/device name from stock LaninfoDev
 	RxBytes        uint64 // client download cumulative bytes from stock LaninfoDev (BytesReceived)
-	TxBytes        uint64 // client upload cumulative bytes from stock LaninfoDev (BytesSend)
+	TxBytes        uint64 // client upload cumulative bytes from stock LaninfoDev (ByetsSend / BytesSend)
 	SignalDBm      int    // negative dBm for active Wi-Fi clients when reported
 	LinkMbps       float64
 	WiFiMode       string // optional Wi-Fi protocol/mode string when reported
@@ -691,6 +691,20 @@ func parseUint64Field(raw string) uint64 {
 	return v
 }
 
+// parseLaninfoTxBytes extracts client upload cumulative bytes from stock ZTE
+// LaninfoDev. The stock CSP DB schema misspells the column as "ByetsSend"
+// (observed on both BE5100 V1.0.0.4B8.8000 and SR1010 V1.0.0.2B7.8000), while
+// stock Lua web handlers rename it to "BytesSend". Prefer the first positive
+// value across known spellings so a zero placeholder never shadows real bytes.
+func parseLaninfoTxBytes(row map[string]string) uint64 {
+	for _, key := range []string{"ByetsSend", "BytesSend", "BytesSent"} {
+		if v := parseUint64Field(row[key]); v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 func isPlaceholderStockName(s, mac, ip string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" || s == "*" || s == "-" {
@@ -858,10 +872,11 @@ func ParseLaninfoDeviceLinks(lanXML string, meshNodeNames map[string]string, now
 
 		ipAddr := normalizeMeshIPv4(row["IPAddress"])
 		stockAlias := cleanStockAlias(row["AliasName"], row["DevName"], row["HostName"], mac, ipAddr)
-		// In stock ZTE LaninfoDev (confirmed against web UI devicemanager_066),
-		// BytesSend is client upload and BytesReceived is client download.
+		// In stock ZTE LaninfoDev (confirmed on BE5100/SR1010 CSP DB and stock
+		// web UI devicemanager_066 "{0}（上行流量：{1} 下行流量：{2}）"),
+		// ByetsSend/BytesSend is client upload and BytesReceived is client download.
 		rxBytes := parseUint64Field(row["BytesReceived"])
-		txBytes := parseUint64Field(row["BytesSend"])
+		txBytes := parseLaninfoTxBytes(row)
 
 		meta := DeviceLinkMeta{
 			Active:         active,
