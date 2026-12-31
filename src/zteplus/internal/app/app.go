@@ -945,6 +945,26 @@ func (a *App) clockStartup(ctx context.Context) clock.StartupResult {
 	return res
 }
 
+// PreparePowerAction validates that no control-plane flash update or pending
+// trial update is active, latches pluginHost.restarting so background watchdogs
+// pause new plugin launches, and records a timeline event before a service
+// restart or full router reboot.
+func (a *App) PreparePowerAction(action string) error {
+	if action != "restart" && action != "reboot" {
+		return errors.New("不支持的系统电源操作")
+	}
+	if a.UpdatePending() {
+		return errors.New("新版本正在试运行中，请先确认保留或回退后再重启")
+	}
+	if !a.updateOpMu.TryLock() {
+		return errors.New("正在执行系统更新，请稍后再试")
+	}
+	a.updateOpMu.Unlock()
+	a.pluginHost.restarting.Store(true)
+	a.recordEvent("system."+action, "pending")
+	return nil
+}
+
 // Close tears everything down in reverse order, always returning to stock.
 func (a *App) Close(ctx context.Context) error {
 	var first error
