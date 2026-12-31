@@ -127,7 +127,7 @@ const groups: DocGroup[] = [
       { file: 'docs/design/PASSWORD-TOPOLOGY.md', title: '密码体系与防混淆', summary: '四套独立密码与三类令牌边界、防串填与找回指引' },
       { file: 'web/README.md', title: 'Web 控制台', summary: 'Preact + Vite 离线构建与体积预算规范' },
       { file: 'tools/README.md', title: '离线核验与只读巡检', summary: '零 pip 依赖 Python 校验脚本与静态 Dropbear 构建' },
-      { file: 'docs/versions/v2.4.3.md', title: 'v2.4.3 发行说明', summary: '路由器面板添加到主屏幕独立应用模式、重映射网口显示机身原厂丝印、工具箱平滑升级停服轮询修复与维护锁归属令牌并发保护' },
+      { file: 'docs/versions/v2.4.3.md', title: 'v2.4.3 发行说明', summary: '按设备外网流量拆分开关、路由器面板添加到主屏幕、重映射网口原厂丝印、工具箱平滑升级停服轮询与维护锁加固及轻量版插件切换提示修复' },
       { file: 'docs/versions/v2.4.2.md', title: 'v2.4.2 发行说明', summary: '高上传中性提示与单设备忽略、系统更新合并三档并支持自选周一至周日、社区插件第三方标识与首次安装确认、BE7200 Max 运行中换 WAN 口流量跟随与工具箱未登记机型保护' },
       { file: 'docs/versions/v2.4.1.md', title: 'v2.4.1 发行说明', summary: '定时自动升级（每天/每 3 天/每周日与自定义时段）、DNS 日志拦截排行、OTA 快速切源与优先直连 GitHub、晴天 AX3000（SR6105）Lite Beta 初步支持、iOS 17 Safari 弹窗修复、盲插 WAN 统计修复与工具箱登录修复' },
       { file: 'docs/versions/v2.4.0.md', title: 'v2.4.0 发行说明', summary: 'Full/Lite/Web 全栈体积与内存瘦身、ZTEPlus-Lite 0.2.3-beta、多端密码防混淆与原厂密码仅保存模式、BE6800 Pro+ 4B8 同源底包冷备修复、DoH 失效重连、本地时区跨天与 6 小时流量均速修复' },
