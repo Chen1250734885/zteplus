@@ -39,6 +39,7 @@ const (
 	liteBinStopPath        = LiteBinDir + "/stop.sh"
 	liteStockOwdptsBinPath = LiteHookDir + "/bin/owdpts"
 	liteHookProbePath      = LiteHookMount + "/.zteplus-write-probe"
+	liteHookPrevBackupDir  = "/tmp/zteplus-lite-hook.prev"
 	litePendingPath        = LiteConfigPath + ".pending"
 	liteBinMD5Path         = LiteBinaryXZ + ".md5"
 	liteDropbearPIDFile    = "/var/run/dropbear-lite.pid"
@@ -862,11 +863,54 @@ func stopStockOwdptsBody() string {
 	return `k(){ h=0; for p in /proc/[0-9]*; do i=${p#/proc/}; [ "$i" = "$$" ]||[ "$i" = "$PPID" ]&&continue; [ -r "$p/cmdline" ]||continue; case "$(tr "\000" "\n" < "$p/cmdline" 2>/dev/null|sed -n 1p)" in /owdptsplugin/bin/owdpts/bin/owdpts|*/owdpts/bin/owdpts|owdpts) kill "$1" "$i" 2>/dev/null&&h=1||:;; esac; done; return $h; }; if ! k -TERM; then sleep 1; k -KILL; fi; true`
 }
 
-// reclaimStockOwdptsPayload stops any running stock Wanchen (owdpts) process
-// and removes its ~283 KiB binary (/owdptsplugin/bin/owdpts/bin/owdpts) from
-// the 640 KiB mtd10 JFFS2 partition. Lite SSH replaces the owdpts start/stop
-// hook scripts anyway, and restoring stock with OwdptsplugindEnable=1 lets
-// owdplugind re-download the stock binary automatically.
+func backupLiteHookDirCmd() string {
+	tmp := liteHookPrevBackupDir + ".tmp"
+	return fmt.Sprintf(
+		"if [ -d %s ]; then exit 0; fi; if [ -d %s ]; then rm -rf %s && cp -a %s %s && mv %s %s || { rc=$?; rm -rf %s; exit $rc; }; fi",
+		liteHookPrevBackupDir, LiteHookDir, tmp, LiteHookDir, tmp, tmp, liteHookPrevBackupDir, tmp,
+	)
+}
+
+func restoreLiteHookDirCmd() string {
+	return fmt.Sprintf(
+		"if [ -d %s ]; then rm -rf %s && cp -a %s %s && rm -rf %s && sync; fi",
+		liteHookPrevBackupDir, LiteHookDir, liteHookPrevBackupDir, LiteHookDir, liteHookPrevBackupDir,
+	)
+}
+
+func backupLiteHookDir(ctx context.Context, tr Transport) error {
+	out, errOut, code, err := runWithMinTimeout(ctx, tr, backupLiteHookDirCmd(), liteTelnetWriteTimeout)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("workflow: 无法将原 %s 暂存到内存，拒绝清理或覆盖（rc=%d%s）",
+			LiteHookDir, code, remoteErrDetail(out, errOut))
+	}
+	return nil
+}
+
+func restoreLiteHookDir(ctx context.Context, tr Transport) error {
+	out, errOut, code, err := runWithMinTimeout(ctx, tr, restoreLiteHookDirCmd(), liteTelnetWriteTimeout)
+	if err != nil {
+		return fmt.Errorf("回滚原厂挂钩目录 %s 失败（原厂玩辰插件可能需要重新恢复）: %w", LiteHookDir, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("回滚原厂挂钩目录 %s 失败（rc=%d%s，原厂玩辰插件可能需要重新恢复）",
+			LiteHookDir, code, remoteErrDetail(out, errOut))
+	}
+	return nil
+}
+
+func clearLiteHookBackup(ctx context.Context, tr Transport) {
+	_, _, _, _ = runWithMinTimeout(ctx, tr, "rm -rf "+liteHookPrevBackupDir+" "+liteHookPrevBackupDir+".tmp", liteTelnetWriteTimeout)
+}
+
+// reclaimStockOwdptsPayload snapshots the stock owdpts hook directory to tmpfs
+// (once per deploy), stops any running stock Wanchen (owdpts) process, and
+// removes its ~283 KiB binary (/owdptsplugin/bin/owdpts/bin/owdpts) from the
+// 640 KiB mtd10 JFFS2 partition. On deploy failure, restoreLiteHookDir rolls
+// the full directory (including binary, start.sh, and .version) back intact.
 func reclaimStockOwdptsPayload(ctx context.Context, tr Transport, emit ProgressFunc) (bool, error) {
 	exists, err := remoteFileExists(ctx, tr, liteStockOwdptsBinPath)
 	if err != nil {
@@ -874,6 +918,9 @@ func reclaimStockOwdptsPayload(ctx context.Context, tr Transport, emit ProgressF
 	}
 	if !exists {
 		return false, nil
+	}
+	if err := backupLiteHookDir(ctx, tr); err != nil {
+		return false, err
 	}
 	if emit != nil {
 		Emit(emit, StepPreflight, TotalSteps, "检测到原厂玩辰插件占用挂钩分区，正在停服并清理以释放空间", liteStockOwdptsBinPath, LevelWarn, 41)
@@ -983,7 +1030,18 @@ func preflightLiteHookPartitionWithEmit(ctx context.Context, tr Transport, emit 
 			return rErr
 		}
 		if reclaimed {
-			return checkSpaceAndWrite()
+			if recheckErr := checkSpaceAndWrite(); recheckErr != nil {
+				if isRetryableTelnetError(recheckErr) {
+					return recheckErr
+				}
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer rbCancel()
+				if rbErr := restoreLiteHookDir(rbCtx, tr); rbErr != nil {
+					return errors.Join(recheckErr, rbErr)
+				}
+				return recheckErr
+			}
+			return nil
 		}
 	}
 	return checkErr
@@ -2035,6 +2093,7 @@ func setupSSHLiteCore(
 			return nil, fmt.Errorf("%w: 部署 Lite SSH 预计占用 %s，%s 剩余 %s，写入后仅剩 %s（底线 %s）",
 				ErrFlashFloor, humanBytes(exactPeak), LiteRoot, humanBytes(free), humanBytes(free-exactPeak), humanBytes(FlashFloorBytes))
 		}
+		clearLiteHookBackup(ctx, write)
 		if hookPreflightErr := preflightLiteHookPartitionWithEmit(ctx, write, emit); hookPreflightErr != nil {
 			if telnetBootstrapped && ctx.Err() == nil && isRetryableTelnetError(hookPreflightErr) {
 				if fresh, ok := reconnectOpenTelnet(ctx, write, req, deps, backup); ok {
@@ -2047,17 +2106,44 @@ func setupSSHLiteCore(
 				}
 			}
 			if hookPreflightErr != nil {
-				if telnetBootstrapped && write != nil && isRetryableTelnetError(hookPreflightErr) {
+				if telnetBootstrapped && write != nil && (isRetryableTelnetError(hookPreflightErr) || ctx.Err() != nil) {
 					_ = write.Close()
 					write = nil
 					lockTransport = nil
+				}
+				if !strings.Contains(hookPreflightErr.Error(), "回滚原厂挂钩目录") {
+					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					rbTr, rbClose, rbConnErr := acquireRecoveryTransport(rbCtx, write, telnetBootstrapped, req, deps, backup)
+					if rbConnErr != nil {
+						hookPreflightErr = errors.Join(hookPreflightErr,
+							fmt.Errorf("无法连接路由器核对/回滚原厂挂钩目录（若原厂玩辰插件曾被临时清理可能需要重新恢复）: %w", rbConnErr))
+					} else {
+						if rbClose != nil {
+							lockTransport = rbTr
+						}
+						if rbErr := restoreLiteHookDir(rbCtx, rbTr); rbErr != nil {
+							hookPreflightErr = errors.Join(hookPreflightErr, rbErr)
+						}
+						if rbClose != nil {
+							_ = release()
+							lockTransport = nil
+							rbClose()
+						}
+					}
+					rbCancel()
 				}
 				return nil, hookPreflightErr
 			}
 		}
 		if res.PreExistingDir {
 			if _, _, code, err := write.Run(ctx, "rm -rf /tmp/zteplus-lite-ssh.prev && cp -a "+LiteSSHDir+" /tmp/zteplus-lite-ssh.prev"); err != nil || code != 0 {
-				return nil, fmt.Errorf("workflow: 无法备份已存在的 %s，拒绝覆盖", LiteSSHDir)
+				origErr := fmt.Errorf("workflow: 无法备份已存在的 %s，拒绝覆盖", LiteSSHDir)
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer rbCancel()
+				if rbErr := restoreLiteHookDir(rbCtx, write); rbErr != nil {
+					return nil, errors.Join(origErr, rbErr)
+				}
+				return nil, origErr
 			}
 		}
 
@@ -2066,7 +2152,7 @@ func setupSSHLiteCore(
 			defer rbCancel()
 			rbTr, rbClose, rbConnErr := acquireRecoveryTransport(rbCtx, write, telnetBootstrapped, req, deps, backup)
 			if rbConnErr != nil {
-				return fmt.Errorf("无法连接路由器完成回滚（可能残留未完成的部署文件）: %w", rbConnErr)
+				return fmt.Errorf("无法连接路由器完成回滚（可能残留未完成的部署文件，若原厂玩辰插件曾被临时清理可能需要重新恢复）: %w", rbConnErr)
 			}
 			if rbClose != nil {
 				lockTransport = rbTr
@@ -2077,12 +2163,16 @@ func setupSSHLiteCore(
 				}()
 			}
 			if res.PreExistingDir {
+				var rbErrs error
 				if _, _, rbCode, rbErr := rbTr.Run(rbCtx, "if [ -d /tmp/zteplus-lite-ssh.prev ]; then rm -rf "+LiteSSHDir+" && mv /tmp/zteplus-lite-ssh.prev "+LiteSSHDir+"; else exit 2; fi"); rbErr != nil || rbCode != 0 {
-					return fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", LiteSSHDir, rbCode, rbErr)
+					rbErrs = errors.Join(rbErrs, fmt.Errorf("回滚原 %s 失败（rc=%d, err=%v）", LiteSSHDir, rbCode, rbErr))
+				}
+				if hookRbErr := restoreLiteHookDir(rbCtx, rbTr); hookRbErr != nil {
+					rbErrs = errors.Join(rbErrs, hookRbErr)
 				}
 				_, _, _, _ = rbTr.Run(rbCtx, "rm -f "+shellQuote(LiteRunDir+"/bin/dropbear")+" "+shellQuote(LiteRunDir+"/bin/.dropbear.md5"))
 				_, _, _, _ = rbTr.Run(rbCtx, "/bin/sh "+liteSSHStartPath+" 2>/dev/null || true")
-				return nil
+				return rbErrs
 			}
 			rmCmd := stopLiteDropbearBody() + "; rm -rf " + LiteSSHDir + " " +
 				shellQuote(LiteRunDir+"/bin/dropbear") + " " +
@@ -2094,10 +2184,14 @@ func setupSSHLiteCore(
 			}
 			rmCmd += "; if [ ! -e " + shellQuote(LiteBinaryXZ) + " ]; then rm -f " + shellQuote(liteMasterStartPath) + " " + shellQuote(liteMasterStopPath) + "; fi" +
 				"; rmdir " + LiteBinDir + " " + LiteDir + " 2>/dev/null || true; sync"
+			var rbErrs error
 			if _, _, rmCode, rmErr := rbTr.Run(rbCtx, rmCmd); rmErr != nil || rmCode != 0 {
-				return fmt.Errorf("清理未完成的 Lite SSH 残留失败（rc=%d, err=%v）", rmCode, rmErr)
+				rbErrs = errors.Join(rbErrs, fmt.Errorf("清理未完成的 Lite SSH 残留失败（rc=%d, err=%v）", rmCode, rmErr))
 			}
-			return nil
+			if hookRbErr := restoreLiteHookDir(rbCtx, rbTr); hookRbErr != nil {
+				rbErrs = errors.Join(rbErrs, hookRbErr)
+			}
+			return rbErrs
 		}
 		failLiteDeploy := func(origErr error) (*SSHResult, error) {
 			if telnetBootstrapped && write != nil && (isRetryableTelnetError(origErr) || ctx.Err() != nil) {
@@ -2278,6 +2372,7 @@ func setupSSHLiteCore(
 	if err := setLiteAutostart(ctx, verify, "1"); err != nil {
 		return nil, fmt.Errorf("Lite 自启未确认，未关闭 Telnet: %w", err)
 	}
+	clearLiteHookBackup(ctx, verify)
 	Emit(emit, StepPlugin, TotalSteps, "已验证 owdpts 自启挂钩", LiteHookDir, LevelInfo, 78)
 
 	// Lock the 4 silent-upgrade switches over verified SSH.
@@ -2388,7 +2483,7 @@ func uploadLiteSSHTree(ctx context.Context, tr Transport, host string, dropbearX
 
 func uploadLiteSSHTreeTracked(ctx context.Context, tr Transport, host string, dropbearXZ []byte, authorizedLine string, replaceAllKeys bool, dropbearXZDone *bool) error {
 	ctx = withLiteHTTPPullState(ctx)
-	for _, dir := range []string{LiteDir, LiteSSHDir, LiteHookDir, LiteHookDir + "/bin"} {
+	for _, dir := range []string{LiteDir, LiteSSHDir} {
 		if out, errOut, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+dir, liteTelnetWriteTimeout); err != nil {
 			return err
 		} else if code != 0 {
@@ -2432,6 +2527,23 @@ func uploadLiteSSHTreeTracked(ctx context.Context, tr Transport, host string, dr
 	for _, f := range statusFiles {
 		if err := uploadFileLite(ctx, tr, host, f.path, f.data, f.perm); err != nil {
 			return fmt.Errorf("workflow: 上传 %s 失败: %w", f.path, err)
+		}
+	}
+	// Snapshot any pre-existing owdpts hook directory to tmpfs BEFORE creating
+	// hook subdirs, reclaiming stock Wanchen, or overwriting .version/start.sh/
+	// stop.sh so deploy failures roll back stock files intact and fresh installs
+	// without an existing hook dir never snapshot an empty dir.
+	if err := backupLiteHookDir(ctx, tr); err != nil {
+		return err
+	}
+	for _, dir := range []string{LiteHookDir, LiteHookDir + "/bin"} {
+		if out, errOut, code, err := runWithMinTimeout(ctx, tr, "mkdir -p "+dir, liteTelnetWriteTimeout); err != nil {
+			return err
+		} else if code != 0 {
+			if isRemoteNoSpaceError(out, errOut) {
+				return fmt.Errorf("%w: 无法创建 %s（rc=%d%s）", ErrFlashFloor, dir, code, remoteErrDetail(out, errOut))
+			}
+			return fmt.Errorf("workflow: 无法创建 %s（rc=%d%s）", dir, code, remoteErrDetail(out, errOut))
 		}
 	}
 	// Right before overwriting the owdpts hook scripts on mtd10 (640 KiB JFFS2),

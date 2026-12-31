@@ -315,6 +315,43 @@ func (s *liteFakeShell) Run(_ context.Context, cmd string) (string, string, int,
 			return "", "no such file", 1, nil
 		}
 		return liteMD5Hex(data) + "  " + p + "\n", "", 0, nil
+	case cmd == backupLiteHookDirCmd():
+		hasPrev := false
+		for k := range s.files {
+			if strings.HasPrefix(k, liteHookPrevBackupDir+"/") {
+				hasPrev = true
+				break
+			}
+		}
+		if !hasPrev {
+			prefix := LiteHookDir + "/"
+			for k, v := range s.files {
+				if strings.HasPrefix(k, prefix) {
+					s.files[liteHookPrevBackupDir+"/"+strings.TrimPrefix(k, prefix)] = append([]byte(nil), v...)
+				}
+			}
+		}
+		return "", "", 0, nil
+	case cmd == restoreLiteHookDirCmd():
+		prevPrefix := liteHookPrevBackupDir + "/"
+		restored := map[string][]byte{}
+		for k, v := range s.files {
+			if strings.HasPrefix(k, prevPrefix) {
+				restored[LiteHookDir+"/"+strings.TrimPrefix(k, prevPrefix)] = append([]byte(nil), v...)
+			}
+		}
+		if len(restored) > 0 {
+			hookPrefix := LiteHookDir + "/"
+			for k := range s.files {
+				if strings.HasPrefix(k, hookPrefix) || strings.HasPrefix(k, prevPrefix) {
+					delete(s.files, k)
+				}
+			}
+			for k, v := range restored {
+				s.files[k] = v
+			}
+		}
+		return "", "", 0, nil
 	case strings.HasPrefix(cmd, "mv -f '"):
 		rest := strings.TrimPrefix(cmd, "mv -f '")
 		idx := strings.Index(rest, "' '")

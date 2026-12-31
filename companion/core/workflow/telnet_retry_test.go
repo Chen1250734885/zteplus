@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -768,6 +770,203 @@ func TestPreflightAndUploadLiteHookReclaimStockOwdpts(t *testing.T) {
 		}
 		if _, stillThere := sh.files[liteStockOwdptsBinPath]; !stillThere {
 			t.Fatal("read-only probe error must not delete stock owdpts binary")
+		}
+	})
+
+	t.Run("hook_backup_and_restore_shell_commands_work_in_posix_sh", func(t *testing.T) {
+		if _, err := exec.LookPath("/bin/sh"); err != nil {
+			t.Skip("requires POSIX sh")
+		}
+		root := t.TempDir()
+		hookDir := filepath.Join(root, "owdpts")
+		prevDir := filepath.Join(root, "hook.prev")
+		if err := os.MkdirAll(filepath.Join(hookDir, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hookDir, "bin", "owdpts"), []byte("STOCK-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hookDir, "bin", ".version"), []byte("2.3.16\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hookDir, "start.sh"), []byte("#!/bin/sh\nexec /owdptsplugin/bin/owdpts/bin/owdpts\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repl := strings.NewReplacer(LiteHookDir, hookDir, liteHookPrevBackupDir, prevDir)
+		sh := shEvalTransport{}
+		if _, stderr, rc, err := sh.Run(context.Background(), repl.Replace(backupLiteHookDirCmd())); err != nil || rc != 0 {
+			t.Fatalf("backup cmd failed: rc=%d err=%v stderr=%s", rc, err, stderr)
+		}
+		// Simulate reclaim + partial .version overwrite before deploy failure.
+		_ = os.Remove(filepath.Join(hookDir, "bin", "owdpts"))
+		_ = os.WriteFile(filepath.Join(hookDir, "bin", ".version"), []byte("99.0.0\n"), 0o644)
+		// Calling backup a second time must NOT clobber the pristine snapshot.
+		if _, stderr, rc, err := sh.Run(context.Background(), repl.Replace(backupLiteHookDirCmd())); err != nil || rc != 0 {
+			t.Fatalf("second backup cmd failed: rc=%d err=%v stderr=%s", rc, err, stderr)
+		}
+		if _, stderr, rc, err := sh.Run(context.Background(), repl.Replace(restoreLiteHookDirCmd())); err != nil || rc != 0 {
+			t.Fatalf("restore cmd failed: rc=%d err=%v stderr=%s", rc, err, stderr)
+		}
+		if got, err := os.ReadFile(filepath.Join(hookDir, "bin", "owdpts")); err != nil || string(got) != "STOCK-BIN" {
+			t.Fatalf("restored binary = %q err=%v, want STOCK-BIN", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(hookDir, "bin", ".version")); err != nil || string(got) != "2.3.16\n" {
+			t.Fatalf("restored .version = %q err=%v, want 2.3.16", got, err)
+		}
+		if _, err := os.Stat(prevDir); !os.IsNotExist(err) {
+			t.Fatalf("expected temp backup dir %s removed after restore, stat err=%v", prevDir, err)
+		}
+	})
+
+	t.Run("deploy_failure_restores_stock_owdpts_binary_and_version", func(t *testing.T) {
+		for _, tc := range []struct {
+			name             string
+			probeENOSPCFirst bool
+			probeStillFail   bool
+			failUploadTarget string
+		}{
+			{name: "start_sh_upload_io_error", failUploadTarget: LiteHookDir + "/start.sh.tmp"},
+			{name: "version_upload_io_error", failUploadTarget: LiteHookDir + "/bin/.version.tmp"},
+			{name: "status_upload_fails_after_preflight_reclaim", probeENOSPCFirst: true, failUploadTarget: liteSSHStartPath + ".tmp"},
+			{name: "preflight_reprobe_still_enospc_after_reclaim", probeENOSPCFirst: true, probeStillFail: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				workDir := t.TempDir()
+				blob := syntheticE2631ConfigBlob(t, true)
+				sh := newLiteFakeShell(4700)
+				sh.firmware = "V1.0.0.8B8.8000"
+				sh.hookFreeKB = 132
+				sh.hookFreeKBSet = true
+				sh.qdCfg["OwdptsplugindEnable"] = "1"
+				sh.files[liteStockOwdptsBinPath] = []byte("STOCK-OWDPTS-ELF")
+				sh.files[LiteHookDir+"/start.sh"] = []byte("#!/bin/sh\n# stock wanchen start\n")
+				sh.files[LiteHookDir+"/bin/.version"] = []byte("2.3.16\n")
+
+				tr := &customResultTransport{
+					Transport: sh,
+					onCmd: func(cmd string) (string, string, int, error, bool) {
+						if tc.probeENOSPCFirst && strings.Contains(cmd, liteHookProbePath) {
+							sh.mu.Lock()
+							_, stockPresent := sh.files[liteStockOwdptsBinPath]
+							sh.mu.Unlock()
+							if stockPresent || tc.probeStillFail {
+								return "", "sh: can't create /owdptsplugin/bin/.zteplus-write-probe: No space left on device", 1, nil, true
+							}
+							return "", "", 0, nil, true
+						}
+						if tc.failUploadTarget != "" && strings.Contains(cmd, tc.failUploadTarget) && (strings.HasPrefix(cmd, "curl ") || strings.Contains(cmd, "base64")) {
+							return "", "curl: (23) Failed writing body: Input/output error", 23, nil, true
+						}
+						return "", "", 0, nil, false
+					},
+				}
+				web := &fakeWeb{
+					password:   "stock-admin-password",
+					configBlob: blob,
+					deviceInfo: WebDeviceInfo{Model: "ZXHN E2631", Firmware: "V1.0.0.8B8.8000"},
+				}
+				deps := Deps{
+					NewWeb:     func(Request) WebAPI { return web },
+					OpenSSH:    func(context.Context, Request) (Transport, error) { return nil, errors.New("ssh closed") },
+					OpenTelnet: func(context.Context, Request) (Transport, error) { return tr, nil },
+					Probe:      func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort },
+					Sleep:      func(context.Context, time.Duration) error { return nil },
+				}
+				req := Request{
+					Host:        "192.168.5.1",
+					ProfileID:   "e2631",
+					WebPassword: "stock-admin-password",
+					WorkDir:     workDir,
+					SSHKeyPath:  filepath.Join(workDir, "keys", "zteplus_ed25519"),
+				}
+				_, err := SetupSSH(context.Background(), req, deps, SetupSSHOptions{LockUpgrade: true}, nil)
+				if err == nil {
+					t.Fatal("expected SetupSSH to fail")
+				}
+				if got := string(sh.files[liteStockOwdptsBinPath]); got != "STOCK-OWDPTS-ELF" {
+					t.Fatalf("stock binary after rollback = %q, want STOCK-OWDPTS-ELF", got)
+				}
+				if got := string(sh.files[LiteHookDir+"/start.sh"]); !strings.Contains(got, "stock wanchen start") {
+					t.Fatalf("stock start.sh after rollback = %q, want original stock script", got)
+				}
+				if got := string(sh.files[LiteHookDir+"/bin/.version"]); got != "2.3.16\n" {
+					t.Fatalf("stock .version after rollback = %q, want 2.3.16", got)
+				}
+			})
+		}
+	})
+
+	t.Run("hook_rollback_failure_warns_user_explicitly", func(t *testing.T) {
+		sh := newLiteFakeShell(4700)
+		sh.files[liteHookPrevBackupDir+"/bin/owdpts"] = []byte("STOCK")
+		tr := &customResultTransport{
+			Transport: sh,
+			onCmd: func(cmd string) (string, string, int, error, bool) {
+				if cmd == restoreLiteHookDirCmd() {
+					return "", "Input/output error", 1, nil, true
+				}
+				return "", "", 0, nil, false
+			},
+		}
+		if err := restoreLiteHookDir(context.Background(), tr); err == nil || !strings.Contains(err.Error(), "原厂玩辰插件可能需要重新恢复") {
+			t.Fatalf("restoreLiteHookDir err = %v, want explicit recovery warning", err)
+		}
+	})
+
+	t.Run("preflight_reprobe_telnet_drop_restores_stock_after_reconnect_failure", func(t *testing.T) {
+		workDir := t.TempDir()
+		blob := syntheticE2631ConfigBlob(t, true)
+		sh := newLiteFakeShell(4700)
+		sh.firmware = "V1.0.0.8B8.8000"
+		sh.hookFreeKB = 132
+		sh.hookFreeKBSet = true
+		sh.qdCfg["OwdptsplugindEnable"] = "1"
+		sh.files[liteStockOwdptsBinPath] = []byte("STOCK-OWDPTS-ELF")
+		sh.files[LiteHookDir+"/start.sh"] = []byte("#!/bin/sh\n# stock wanchen start\n")
+		sh.files[LiteHookDir+"/bin/.version"] = []byte("2.3.16\n")
+
+		var probes atomic.Int32
+		tr := &customResultTransport{
+			Transport: sh,
+			onCmd: func(cmd string) (string, string, int, error, bool) {
+				if strings.Contains(cmd, liteHookProbePath) {
+					n := probes.Add(1)
+					if n == 1 {
+						return "", "sh: can't create /owdptsplugin/bin/.zteplus-write-probe: No space left on device", 1, nil, true
+					}
+					return "", "", 0, telnet.ErrTimeout, true
+				}
+				return "", "", 0, nil, false
+			},
+		}
+		web := &fakeWeb{
+			password:   "stock-admin-password",
+			configBlob: blob,
+			deviceInfo: WebDeviceInfo{Model: "ZXHN E2631", Firmware: "V1.0.0.8B8.8000"},
+		}
+		deps := Deps{
+			NewWeb:     func(Request) WebAPI { return web },
+			OpenSSH:    func(context.Context, Request) (Transport, error) { return nil, errors.New("ssh closed") },
+			OpenTelnet: func(context.Context, Request) (Transport, error) { return tr, nil },
+			Probe:      func(_ context.Context, _ string, port int, _ time.Duration) bool { return port == TelnetPort },
+			Sleep:      func(context.Context, time.Duration) error { return nil },
+		}
+		req := Request{
+			Host:        "192.168.5.1",
+			ProfileID:   "e2631",
+			WebPassword: "stock-admin-password",
+			WorkDir:     workDir,
+			SSHKeyPath:  filepath.Join(workDir, "keys", "zteplus_ed25519"),
+		}
+		_, err := SetupSSH(context.Background(), req, deps, SetupSSHOptions{LockUpgrade: true}, nil)
+		if err == nil {
+			t.Fatal("expected SetupSSH to fail on repeated preflight timeout")
+		}
+		if got := string(sh.files[liteStockOwdptsBinPath]); got != "STOCK-OWDPTS-ELF" {
+			t.Fatalf("stock binary after timeout rollback = %q, want STOCK-OWDPTS-ELF", got)
+		}
+		if got := string(sh.files[LiteHookDir+"/bin/.version"]); got != "2.3.16\n" {
+			t.Fatalf("stock .version after timeout rollback = %q, want 2.3.16", got)
 		}
 	})
 }
