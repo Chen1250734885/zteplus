@@ -488,13 +488,16 @@ func TestDeviceTrafficWANBreakdownAccumulatesAndPersists(t *testing.T) {
 		t.Fatal("expected day rollover on the next day's first WAN delta")
 	}
 
-	rep := ledger.Report(7, []model.Device{{MAC: mac, Alias: "NAS", Online: true}}, 0.80, 1, false)
+	rep := ledger.Report(7, []model.Device{{MAC: mac, Alias: "NAS", Online: true}}, 0.80, 1, true)
 	if len(rep.Devices) != 1 {
 		t.Fatalf("devices = %d, want 1", len(rep.Devices))
 	}
 	d := rep.Devices[0]
 	if d.RxBytes != 10_000 || d.TxBytes != 2_000 || d.WANRxBytes != 9_000 || d.WANTxBytes != 700 {
 		t.Fatalf("WAN breakdown mismatch: %+v", d)
+	}
+	if len(rep.Daily) != 2 || rep.Daily[0].WANRxBytes != 8_000 || rep.Daily[1].WANRxBytes != 1_000 || rep.Daily[1].WANTxBytes != 200 {
+		t.Fatalf("daily WAN breakdown mismatch: %+v", rep.Daily)
 	}
 
 	// CSV keeps existing columns and appends the two WAN columns at the end.

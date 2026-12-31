@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"time"
@@ -29,6 +30,12 @@ func (a *App) SetWANBreakdown(enabled bool) (stewards.WANBreakdownStatus, error)
 	if a.wanAcct == nil {
 		return stewards.WANBreakdownStatus{}, stewards.ErrWANAccountingUnsupported
 	}
+	a.wanAcctMu.Lock()
+	defer a.wanAcctMu.Unlock()
+	if a.wanAcctClosed {
+		return a.wanAcct.Status(), errors.New("服务正在停止，已拒绝变更外网流量拆分开关")
+	}
+	prevEnabled := a.wanAcct.Enabled()
 	var err error
 	if enabled {
 		err = a.wanAcct.Enable()
@@ -43,11 +50,13 @@ func (a *App) SetWANBreakdown(enabled bool) (stewards.WANBreakdownStatus, error)
 			c.Traffic.WANBreakdown = enabled
 			return nil
 		}); uerr != nil {
-			// Roll back the runtime switch when persisting config failed.
-			if enabled {
-				_ = a.wanAcct.Disable()
-			} else {
-				_ = a.wanAcct.Enable()
+			// Roll back the runtime switch to its pre-call state when persisting config failed.
+			if prevEnabled != enabled {
+				if prevEnabled {
+					_ = a.wanAcct.Enable()
+				} else {
+					_ = a.wanAcct.Disable()
+				}
 			}
 			return a.wanAcct.Status(), uerr
 		}
@@ -113,7 +122,7 @@ func (a *App) wanAccountTick() {
 		}
 	}
 	if a.devTraffic.Dirty() {
-		go a.saveDeviceTraffic(false)
+		a.saveDeviceTraffic(false)
 	}
 	if rolled {
 		a.publishDayRolledEvent("conntrack-acct")

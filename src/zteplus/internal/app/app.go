@@ -159,6 +159,8 @@ type App struct {
 	devTrafficMu   sync.Mutex
 	devTrafficSave time.Time
 	wanAcct        *stewards.WANAccounting
+	wanAcctMu      sync.Mutex
+	wanAcctClosed  bool
 	wanAcctLastErr string
 	telemetry      *stewards.TelemetryStore
 	teleState      telemetryRuntimeState
@@ -1003,6 +1005,14 @@ func (a *App) Close(ctx context.Context) error {
 		if a.telemetry != nil {
 			a.telemetry.Flush()
 		}
+		a.wanAcctMu.Lock()
+		a.wanAcctClosed = true
+		if a.wanAcct != nil {
+			if err := a.wanAcct.Disable(); err != nil && first == nil {
+				first = err
+			}
+		}
+		a.wanAcctMu.Unlock()
 		a.saveDeviceTraffic(true)
 	})
 	return first

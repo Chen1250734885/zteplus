@@ -73,6 +73,8 @@ type DeviceTrafficDailyRow struct {
 	RxBytes    uint64 `json:"rx_bytes"`
 	TxBytes    uint64 `json:"tx_bytes"`
 	TotalBytes uint64 `json:"total_bytes"`
+	WANRxBytes uint64 `json:"wan_rx_bytes,omitempty"`
+	WANTxBytes uint64 `json:"wan_tx_bytes,omitempty"`
 	Source     string `json:"source,omitempty"`
 }
 
@@ -356,7 +358,7 @@ func trimDayBucket(bucket map[string]*DeviceDayTraffic, maxEntries int) {
 	}
 	items := make([]pair, 0, len(bucket))
 	for mac, d := range bucket {
-		items = append(items, pair{mac: mac, total: d.RxBytes + d.TxBytes + d.WANRxBytes + d.WANTxBytes})
+		items = append(items, pair{mac: mac, total: max(d.RxBytes+d.TxBytes, d.WANRxBytes+d.WANTxBytes)})
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].total != items[j].total {
@@ -699,7 +701,7 @@ func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.De
 			windowKeys = append(windowKeys, dayKey)
 		}
 		for mac, entry := range bucket {
-			totalStoredBytes += entry.RxBytes + entry.TxBytes + entry.WANRxBytes + entry.WANTxBytes
+			totalStoredBytes += max(entry.RxBytes+entry.TxBytes, entry.WANRxBytes+entry.WANTxBytes)
 			if !inWindow {
 				continue
 			}
@@ -728,7 +730,7 @@ func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.De
 			sort.Strings(macs)
 			for _, mac := range macs {
 				e := bucket[mac]
-				if e == nil || (e.RxBytes == 0 && e.TxBytes == 0) {
+				if e == nil || (e.RxBytes == 0 && e.TxBytes == 0 && e.WANRxBytes == 0 && e.WANTxBytes == 0) {
 					continue
 				}
 				d := devByMAC[mac]
@@ -739,6 +741,8 @@ func (l *DeviceTrafficLedger) ReportWithWANCoverage(days int, devices []model.De
 					RxBytes:    e.RxBytes,
 					TxBytes:    e.TxBytes,
 					TotalBytes: e.RxBytes + e.TxBytes,
+					WANRxBytes: e.WANRxBytes,
+					WANTxBytes: e.WANTxBytes,
 					Source:     e.Source,
 				})
 			}

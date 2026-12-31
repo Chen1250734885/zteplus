@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"zteplus/internal/stewards"
@@ -95,5 +96,56 @@ func TestSetWANBreakdownUnsupportedReturnsSentinel(t *testing.T) {
 	}
 	if a.Store().Get().Traffic.WANBreakdown {
 		t.Fatal("config must stay false when enabling failed")
+	}
+}
+
+func TestCloseRestoresConntrackAcctAndRejectsLateToggle(t *testing.T) {
+	a, acct, _ := newWANAcctTestApp(t)
+	if _, err := a.SetWANBreakdown(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if got, _ := os.ReadFile(acct); string(got) != "1\n" {
+		t.Fatalf("acct after enable = %q, want 1", got)
+	}
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got, _ := os.ReadFile(acct); string(got) != "0\n" {
+		t.Fatalf("acct after Close = %q, want restored 0", got)
+	}
+	if _, err := a.SetWANBreakdown(true); err == nil {
+		t.Fatal("expected SetWANBreakdown after Close to fail")
+	}
+	if got, _ := os.ReadFile(acct); string(got) != "0\n" {
+		t.Fatalf("acct after rejected late enable = %q, want 0", got)
+	}
+}
+
+func TestSetWANBreakdownConcurrentTogglesStayConsistent(t *testing.T) {
+	a, acct, _ := newWANAcctTestApp(t)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := range 10 {
+				if _, err := a.SetWANBreakdown((id+j)%2 == 0); err != nil {
+					t.Errorf("concurrent SetWANBreakdown failed: %v", err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	enabled := a.WANBreakdownStatus().Enabled
+	persisted := a.Store().Get().Traffic.WANBreakdown
+	if enabled != persisted {
+		t.Fatalf("split-brain after concurrent toggles: runtime=%v config=%v", enabled, persisted)
+	}
+	wantAcct := "0\n"
+	if enabled {
+		wantAcct = "1\n"
+	}
+	if got, _ := os.ReadFile(acct); string(got) != wantAcct {
+		t.Fatalf("acct=%q want %q", got, wantAcct)
 	}
 }

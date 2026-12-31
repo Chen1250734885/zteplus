@@ -334,8 +334,8 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 			return parsed.txBytes, parsed.rxBytes
 		}
 		dtx, drx = byteGrowth(st.tx, parsed.txBytes), byteGrowth(st.rx, parsed.rxBytes)
-		st.tx = max(st.tx, parsed.txBytes)
-		st.rx = max(st.rx, parsed.rxBytes)
+		st.tx = parsed.txBytes
+		st.rx = parsed.rxBytes
 		st.seen = gen
 		w.flows4[parsed.key4] = st
 		return dtx, drx
@@ -352,8 +352,8 @@ func (w *WANAccounting) accountFlowLocked(parsed wanParsedFlow, gen uint32) (dtx
 		return parsed.txBytes, parsed.rxBytes
 	}
 	dtx, drx = byteGrowth(st.tx, parsed.txBytes), byteGrowth(st.rx, parsed.rxBytes)
-	st.tx = max(st.tx, parsed.txBytes)
-	st.rx = max(st.rx, parsed.rxBytes)
+	st.tx = parsed.txBytes
+	st.rx = parsed.rxBytes
 	st.seen = gen
 	w.flows6[parsed.key6] = st
 	return dtx, drx

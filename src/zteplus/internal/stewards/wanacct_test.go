@@ -114,7 +114,8 @@ ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport
 		t.Fatal("unchanged IPv6 flow must not produce a delta")
 	}
 
-	// Shrinking counters (reset) must never produce negative/underflow credits.
+	// Shrinking counters (5-tuple reuse/reset) must never underflow, AND must
+	// reset the flow baseline so subsequent growth on the reused tuple is counted.
 	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=1 bytes=100 [ASSURED] mark=0 use=1
 `)
 	deltas, err = w.Scan()
@@ -127,6 +128,17 @@ ipv6     10 tcp     6 431997 ESTABLISHED src=2408:1::2 dst=2606:4700::1111 sport
 	// Stale entries were pruned; only the remaining flow is tracked.
 	if st := w.Status(); st.ActiveFlows != 1 {
 		t.Fatalf("ActiveFlows after prune = %d, want 1", st.ActiveFlows)
+	}
+
+	// Scan 4: growth after reset is counted from the reset baseline (100 -> 400 / 900).
+	writeTestConntrack(t, procPath, `ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.23 dst=93.184.216.34 sport=51234 dport=443 packets=3 bytes=400 src=93.184.216.34 dst=192.168.5.23 sport=443 dport=51234 packets=4 bytes=900 [ASSURED] mark=0 use=1
+`)
+	deltas, err = w.Scan()
+	if err != nil {
+		t.Fatalf("Scan 4: %v", err)
+	}
+	if len(deltas) != 1 || deltas[0].TxBytes != 300 || deltas[0].RxBytes != 800 {
+		t.Fatalf("Scan 4 deltas after reset = %+v, want tx=300 rx=800", deltas)
 	}
 
 	if err := w.Disable(); err != nil {
