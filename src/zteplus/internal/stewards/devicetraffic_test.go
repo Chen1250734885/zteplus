@@ -713,3 +713,68 @@ func TestClampWANDeltaDayRolloverViaRecordDeltaClearsPending(t *testing.T) {
 		t.Fatalf("new-day WAN credit leaked yesterday pending backlog: rx=%d tx=%d, want 1024/2048", rx, tx)
 	}
 }
+
+func TestClearTraffic(t *testing.T) {
+	const mac = "02:aa:bb:cc:dd:8b"
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.Local)
+	l := NewDeviceTrafficLedger(func() time.Time { return now }, 30)
+	day1 := now.Add(-24 * time.Hour)
+
+	// Yesterday and today both accumulate total + WAN bytes.
+	l.RecordDelta(mac, 1<<20, 2<<20, "wifi", day1)
+	_, _, _ = l.ClampWANDelta(mac, 100<<20, 200<<20, day1.Add(time.Minute))
+	l.RecordDelta(mac, 3<<20, 4<<20, "wifi", now)
+	_, _, _ = l.ClampWANDelta(mac, 150<<20, 250<<20, now.Add(time.Minute))
+
+	// WAN scope: both days' WAN fields zeroed, totals intact.
+	if got := l.ClearTraffic("wan", 0); got != 2 {
+		t.Fatalf("ClearTraffic(wan) cleared %d entries, want 2", got)
+	}
+	if l.Dirty() != true {
+		t.Fatal("clear should mark the ledger dirty")
+	}
+	rep := l.Report(7, []model.Device{{MAC: mac, Online: true}}, 0.80, 1, true)
+	d := rep.Devices[0]
+	if d.RxBytes != 4<<20 || d.TxBytes != 6<<20 {
+		t.Fatalf("totals lost after WAN clear: %+v", d)
+	}
+	if d.WANRxBytes != 0 || d.WANTxBytes != 0 || len(rep.Daily) != 2 {
+		t.Fatalf("WAN fields not fully cleared: %+v daily=%+v", d, rep.Daily)
+	}
+
+	// Parked WAN deltas are dropped by a clear.
+	l.ClampWANDelta(mac, 400<<20, 0, now.Add(2*time.Minute)) // parks most of it
+	if got := l.ClearTraffic("wan", 0); got != 1 {
+		t.Fatalf("ClearTraffic(wan) after re-accumulate cleared %d, want 1", got)
+	}
+	rx, _, _ := l.ClampWANDelta(mac, 1, 1, now.Add(3*time.Minute))
+	if rx != 1 {
+		t.Fatalf("parked delta survived clear: credited %d, want 1 (fresh slack only)", rx)
+	}
+
+	// days=1 restricts clearing to today only.
+	l.ClearTraffic("wan", 0)
+	l.RecordDelta(mac, 8<<20, 8<<20, "wifi", day1)
+	_, _, _ = l.ClampWANDelta(mac, 4<<20, 4<<20, day1.Add(2*time.Minute))
+	l.RecordDelta(mac, 16<<20, 16<<20, "wifi", now)
+	l.ClampWANDelta(mac, 32<<20, 32<<20, now.Add(4*time.Minute))
+	if got := l.ClearTraffic("wan", 1); got != 1 {
+		t.Fatalf("ClearTraffic(wan, days=1) cleared %d, want 1 (today only)", got)
+	}
+	rep = l.Report(7, []model.Device{{MAC: mac, Online: true}}, 0.80, 1, true)
+	if rep.Devices[0].WANRxBytes != 4<<20 {
+		t.Fatalf("yesterday's WAN bytes must survive days=1 clear: %+v", rep.Devices[0])
+	}
+
+	// all scope removes day entries entirely.
+	if got := l.ClearTraffic("all", 0); got != 2 {
+		t.Fatalf("ClearTraffic(all) cleared %d entries, want 2", got)
+	}
+	rep = l.Report(7, nil, 0.80, 1, false)
+	if len(rep.Devices) != 0 || len(rep.Daily) != 0 {
+		t.Fatalf("ledger not empty after clear all: %+v %+v", rep.Devices, rep.Daily)
+	}
+	if got := l.ClearTraffic("all", 0); got != 0 {
+		t.Fatalf("clear on empty ledger returned %d, want 0", got)
+	}
+}

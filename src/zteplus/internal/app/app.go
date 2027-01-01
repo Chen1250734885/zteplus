@@ -1204,6 +1204,28 @@ func (a *App) MarkDeviceTrafficExported() {
 	a.saveDeviceTraffic(false)
 }
 
+// ClearDeviceTraffic manually clears accumulated per-device traffic data on
+// user request (for example after counter anomalies poisoned the ledger) and
+// persists the compacted ledger immediately. scope "wan" zeroes only the
+// WAN split fields and keeps the total ledger; scope "all" removes every
+// matching day entry. days 0 clears the whole retention window; days n>0
+// restricts clearing to the last n calendar days including today.
+func (a *App) ClearDeviceTraffic(scope string, days int) (int, error) {
+	if scope != "wan" && scope != "all" {
+		return 0, errors.New("scope 仅支持 wan（仅外网拆分）或 all（全部累计）")
+	}
+	if days < 0 || days > 30 {
+		return 0, errors.New("days 取值 0（全部保留天数）或 1..30")
+	}
+	if a.devTraffic == nil {
+		return 0, errors.New("设备流量账本未启用")
+	}
+	cleared := a.devTraffic.ClearTraffic(scope, days)
+	a.saveDeviceTraffic(true)
+	a.log.Printf("device traffic: manually cleared scope=%s days=%d entries=%d", scope, days, cleared)
+	return cleared, nil
+}
+
 // SecGuard exposes the security steward for the daemon's 30 s loop.
 func (a *App) SecGuard() *stewards.SecGuard { return a.sec }
 
