@@ -176,7 +176,7 @@ export const t = {
   activeLinks: '活跃连接',
   ranking: '在线设备流量',
   dailyRatio: '今日上下行比',
-  wanScopeNote: '仅统计 WAN 口进出的外网流量，不含局域网互传；含路由器本机流量',
+  wanScopeNote: '仅统计 WAN 口外网流量（不含内网互传，含路由本机）；累计自本次开机或拨号起算（重启/重拨清零），今日按自然日保留',
   estimate: '估算',
   estimateHelp: '实时速率含设备之间的传输；带 ≈ 的数字是按公网连接占比估算的，仅供参考。外网与内网流量拆分见「流量监控 → 按设备累计流量」。',
   estimateRateTitle: '该设备没有独立速率计数，此数字按公网连接占比估算，仅供参考',

@@ -55,6 +55,7 @@ import {
   uptime,
   useAction,
   useConsole,
+  useSpeedUnit,
   type Close,
 } from './ui'
 
@@ -621,6 +622,7 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
   }, [pluginActionModal, currentAction])
   const resumeAction = useAction()
   const { notify, status } = useConsole()
+  const [speedUnit] = useSpeedUnit()
   const hooks = status?.plugins?.active_hooks ?? []
   const filters = { all: t.all, online: t.online, offline: t.offline, wired: '有线', wifi: '无线', paused: '已暂停', limits: '已设上限' }
   const devices = (source.data?.devices || []).filter((d) => !d.internal)
@@ -773,8 +775,8 @@ export function DeviceList({ view = 'full', maxRows = 5 }: { view?: 'full' | 'mi
               </div>
               {rows.map((device) => {
                 const pHooks = device.internal ? [] : devicePluginBadges(device, hooks)
-                const down = !device.online ? '—' : device.rate_source ? speed(device.rx_bps || 0) : `≈${speed(device.rx_bps_est)}`
-                const up = !device.online ? '—' : `${device.rate_source ? '' : '≈'}${speed(upload(device))}`
+                const down = !device.online ? '—' : device.rate_source ? speed(device.rx_bps || 0, speedUnit) : `≈${speed(device.rx_bps_est, speedUnit)}`
+                const up = !device.online ? '—' : `${device.rate_source ? '' : '≈'}${speed(upload(device), speedUnit)}`
                 return (
                 <div
                   key={device.mac}

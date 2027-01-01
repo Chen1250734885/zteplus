@@ -1229,7 +1229,9 @@ func (a *App) ClearDeviceTraffic(scope string, days int) (int, error) {
 		return 0, errors.New("设备流量账本未启用")
 	}
 	cleared := a.devTraffic.ClearTraffic(scope, days)
-	a.saveDeviceTraffic(true)
+	if cleared > 0 {
+		a.saveDeviceTraffic(true)
+	}
 	a.log.Printf("device traffic: manually cleared scope=%s days=%d entries=%d", scope, days, cleared)
 	return cleared, nil
 }
