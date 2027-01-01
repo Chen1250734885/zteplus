@@ -874,6 +874,10 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 			a.devs.SetSwitchStats(a.mon.Switch)
 		}
 		if a.mon.Switch != nil {
+			if mode := a.mon.Switch.Mode(); mode != "" {
+				swWAN, _ := a.mon.Switch.Mapping()
+				a.log.Printf("dataplane: hardware switch counters active (mode=%s wan=%s)", mode, firstNonEmpty(swWAN, activeWAN))
+			}
 			go a.mon.Switch.WatchPortSpeeds(daemonCtx)
 		}
 		go a.recheckStockDevAfterBoot(daemonCtx, 30*time.Second)
