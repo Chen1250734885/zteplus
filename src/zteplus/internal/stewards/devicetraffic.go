@@ -274,11 +274,12 @@ const (
 	// writeback amplification can credit hundreds of MiB per tick) and is
 	// discarded instead of being credited later.
 	wanPendingTTL = time.Hour
-	// wanPendingCapBytes bounds the parked backlog per MAC per direction so a
-	// garbage flood cannot grow memory without limit; real in-flight traffic
-	// never comes close because the total ledger drains the backlog every few
-	// sampling intervals.
-	wanPendingCapBytes uint64 = 64 << 20 // 64 MiB
+	// wanPendingCapBytes bounds the parked backlog per MAC per direction.
+	// Holding this value costs only two uint64 fields (no buffer allocation),
+	// and when nobody is viewing the console deviceLoop polls total counters
+	// every 20 s (LaninfoDev up to 60 s), so a legitimate 1-2.5 Gbps download
+	// can legitimately accumulate several GiB before total counters catch up.
+	wanPendingCapBytes uint64 = 4 << 30 // 4 GiB
 )
 
 type wanPendingDelta struct {

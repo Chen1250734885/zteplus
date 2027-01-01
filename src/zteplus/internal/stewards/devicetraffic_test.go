@@ -553,9 +553,10 @@ func TestClampWANDeltaBoundsToTotalLedger(t *testing.T) {
 	// Seed the device's total ledger: cumulative 1 MiB rx / 2 MiB tx.
 	l.RecordDelta(mac, 1<<20, 2<<20, "wifi", now)
 
-	// A garbage WAN delta (FFE writeback amplification) of 512 MiB per
-	// direction is capped at total + in-flight slack instead of being recorded.
-	rx, tx, rolled := l.ClampWANDelta(mac, 512<<20, 512<<20, now.Add(5*time.Second))
+	// A garbage WAN delta (FFE writeback amplification) of 5 GiB per
+	// direction is capped at total + in-flight slack at ingestion, and the
+	// parked excess is bounded by wanPendingCapBytes (4 GiB).
+	rx, tx, rolled := l.ClampWANDelta(mac, 5<<30, 5<<30, now.Add(5*time.Second))
 	if rolled {
 		t.Fatal("same-day clamp must not report day rollover")
 	}
@@ -567,7 +568,7 @@ func TestClampWANDeltaBoundsToTotalLedger(t *testing.T) {
 
 	// Parked excess drains automatically as soon as the total ledger catches up
 	// (bounded by the per-MAC pending cap), without needing another WAN delta.
-	l.RecordDelta(mac, 400<<20, 400<<20, "wifi", now.Add(10*time.Second))
+	l.RecordDelta(mac, 5<<30, 5<<30, "wifi", now.Add(10*time.Second))
 	rep := l.Report(1, []model.Device{{MAC: mac, Online: true}}, 0.80, 1, false)
 	d := rep.Devices[0]
 	if d.WANRxBytes != wantRx+wanPendingCapBytes || d.WANTxBytes != wantTx+wanPendingCapBytes {
@@ -600,19 +601,25 @@ func TestClampWANDeltaHighSpeedBurstNotTruncatedAndIdleDrain(t *testing.T) {
 		t.Fatalf("high-speed burst truncated: rx=%d tx=%d, want 200MiB/150MiB", rx, tx)
 	}
 
-	// 2) Burst arrives before total ledger updates, then download ends with no
-	// further WAN deltas: RecordDelta must drain the remaining 42 MiB.
+	// 2) Burst arrives before total ledger updates across an idle 20s deviceLoop
+	// window (3 x 200 MiB ticks before RecordDelta catches up with 600 MiB):
+	// must credit all 600 MiB with zero truncation once RecordDelta arrives.
 	const idleMAC = "02:aa:bb:cc:dd:92"
-	rx, tx, _ = l.ClampWANDelta(idleMAC, 50<<20, 0, now.Add(5*time.Second))
+	rx, tx, _ = l.ClampWANDelta(idleMAC, 200<<20, 0, now.Add(5*time.Second))
 	if rx != wanClampSlackBytes || tx != 0 {
 		t.Fatalf("initial slack credit = %d/%d, want %d/0", rx, tx, wanClampSlackBytes)
 	}
-	l.RecordDelta(idleMAC, 50<<20, 0, "wifi", now.Add(10*time.Second))
+	rx2, _, _ := l.ClampWANDelta(idleMAC, 200<<20, 0, now.Add(10*time.Second))
+	rx3, _, _ := l.ClampWANDelta(idleMAC, 200<<20, 0, now.Add(15*time.Second))
+	if rx2 != 0 || rx3 != 0 {
+		t.Fatalf("subsequent pre-total ticks leaked credit: %d, %d", rx2, rx3)
+	}
+	l.RecordDelta(idleMAC, 600<<20, 0, "port", now.Add(20*time.Second))
 	rep := l.Report(1, []model.Device{{MAC: idleMAC, Online: true}}, 0.80, 1, false)
 	for _, item := range rep.Devices {
 		if item.MAC == idleMAC {
-			if item.WANRxBytes != 50<<20 {
-				t.Fatalf("idle download drained WANRxBytes = %d, want 50MiB", item.WANRxBytes)
+			if item.WANRxBytes != 600<<20 {
+				t.Fatalf("idle 20s gigabit burst drained WANRxBytes = %d, want 600MiB", item.WANRxBytes)
 			}
 			return
 		}
