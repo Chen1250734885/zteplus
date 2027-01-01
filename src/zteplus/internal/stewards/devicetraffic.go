@@ -595,6 +595,49 @@ func (l *DeviceTrafficLedger) MarkExported(at time.Time) {
 	l.mu.Unlock()
 }
 
+// ClearTraffic manually clears accumulated ledger data on user request, for
+// example after counter anomalies poisoned the ledger (hardware-acceleration
+// writeback amplification) or after a benchmark the numbers should not keep
+// showing for the whole retention window. scope "wan" zeroes only the
+// WANRxBytes/WANTxBytes split on matching day entries and keeps the totals;
+// scope "all" removes the matching day entries entirely. days 0 clears the
+// whole rolling window; days n>0 restricts clearing to the last n calendar
+// days including today. Parked WAN deltas are dropped either way. Returns the
+// number of per-MAC entries cleared (or zeroed).
+func (l *DeviceTrafficLedger) ClearTraffic(scope string, days int) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := ""
+	if days > 0 {
+		cutoff = util.DayFloor(l.now()).AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	}
+	cleared := 0
+	for dayKey, bucket := range l.days {
+		if cutoff != "" && dayKey < cutoff {
+			continue
+		}
+		if scope == "wan" {
+			for _, e := range bucket {
+				if e == nil || (e.WANRxBytes == 0 && e.WANTxBytes == 0) {
+					continue
+				}
+				e.WANRxBytes, e.WANTxBytes = 0, 0
+				cleared++
+			}
+			continue
+		}
+		cleared += len(bucket)
+		delete(l.days, dayKey)
+	}
+	l.pendingWAN = nil
+	l.dirty = true
+	l.gen++
+	return cleared
+}
+
 // Dirty reports whether the ledger has unsaved updates.
 func (l *DeviceTrafficLedger) Dirty() bool {
 	if l == nil {
