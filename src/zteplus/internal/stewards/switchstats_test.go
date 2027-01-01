@@ -415,6 +415,9 @@ func TestSwitchScope(t *testing.T) {
 	if w := e2eMon.WAN(); w.Iface != "ppp0" || w.DailyRxBytes != 50_000_001 {
 		t.Fatalf("E3710P WAN status unexpected: %+v", w)
 	}
+	if src := e2eMon.WANCounterSource(); src != "switch:eth0" {
+		t.Fatalf("WANCounterSource = %q, want switch:eth0", src)
+	}
 	sw := testSwitch(cmd)
 	for _, tc := range []struct {
 		iface, pinned string

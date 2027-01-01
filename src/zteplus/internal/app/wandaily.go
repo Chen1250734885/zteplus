@@ -17,6 +17,10 @@ var readSystemBootID = func() string {
 	return strings.TrimSpace(string(b))
 }
 
+var readWANCounterSource = func(m *stewards.Monitor) string {
+	return m.WANCounterSource()
+}
+
 func (a *App) isWANBridgeFallbackIface(iface string) bool {
 	iface = strings.TrimSpace(iface)
 	if iface == "" {
@@ -86,11 +90,26 @@ func (a *App) reconstructWANDay(snap stewards.WANDailySnapshot) (rx, tx uint64, 
 	}
 	curBoot := readSystemBootID()
 	differentBoot := snap.BootID != "" && curBoot != "" && snap.BootID != curBoot
-	differentIface := snap.WanIface != "" && cur.Iface != "" && snap.WanIface != cur.Iface
-	if differentBoot || differentIface {
-		// Rebooted or switched WAN interface after snapshot: current live
-		// counters started fresh in this boot/interface on the same day.
+	if differentBoot {
+		// Rebooted after snapshot: current live counters started fresh in this
+		// boot on the same day.
 		return rx + cur.RxBytesTotal, tx + cur.TxBytesTotal, true
+	}
+	curSource := readWANCounterSource(a.mon)
+	// Never diff cumulative counters across incompatible sources in the same
+	// boot (e.g. hot-upgrading from netdev ppp0 to physical switch counters,
+	// switching physical WAN port, or loading a legacy snapshot without
+	// WanSource once hardware switch counters are active).
+	if (snap.WanSource != "" && curSource != "" && snap.WanSource != curSource) ||
+		(snap.WanSource == "" && strings.HasPrefix(curSource, "switch:")) {
+		return rx, tx, false
+	}
+	differentIface := snap.WanIface != "" && cur.Iface != "" && snap.WanIface != cur.Iface
+	if differentIface {
+		// Logical WAN interface changed in the same boot: keep saved day total
+		// plus post-start deltas rather than adding another interface's entire
+		// since-boot counter.
+		return rx, tx, false
 	}
 	if cur.RxBytesTotal >= snap.WanRxAtSave {
 		rx += cur.RxBytesTotal - snap.WanRxAtSave
@@ -136,6 +155,7 @@ func (a *App) saveWANDaily() {
 	if wan := a.mon.WAN(); !a.isWANBridgeFallbackIface(wan.Iface) && (wan.RxBytesTotal > 0 || wan.TxBytesTotal > 0) {
 		snap.WanRxAtSave, snap.WanTxAtSave = wan.RxBytesTotal, wan.TxBytesTotal
 		snap.WanIface = wan.Iface
+		snap.WanSource = readWANCounterSource(a.mon)
 	}
 	var floor int64
 	if a.store != nil {

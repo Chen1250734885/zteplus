@@ -310,3 +310,88 @@ func TestRestoreWANDailyHandlesDifferentBootIDAndBridgeFallback(t *testing.T) {
 		t.Fatalf("br0 fallback restore = rx=%d tx=%d, want 10000/5000", rx2, tx2)
 	}
 }
+
+func TestRestoreWANDailySkipsCrossSourceDiffOnHotUpgrade(t *testing.T) {
+	origBoot := readSystemBootID
+	origSource := readWANCounterSource
+	t.Cleanup(func() {
+		readSystemBootID = origBoot
+		readWANCounterSource = origSource
+	})
+	readSystemBootID = func() string { return "boot-1" }
+
+	loc := time.Local
+	now := time.Date(2026, 12, 31, 16, 30, 0, 0, loc)
+	const gib = uint64(1024 * 1024 * 1024)
+
+	t.Run("legacy_v245_netdev_to_v246_switch_no_spike", func(t *testing.T) {
+		readWANCounterSource = func(*stewards.Monitor) string { return "switch:eth0" }
+		a := newWANDailyTestAppAt(t, t.TempDir())
+		a.opts.Now = func() time.Time { return now }
+		// Live switch counter is 100 GiB (1x), while legacy v2.4.5 snapshot
+		// saved 200 GiB from 2x ppp0 with empty WanSource in the same boot.
+		proc := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(100*gib, 10*gib),
+		}
+		a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+		a.mon.Tick()
+		if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+			Version: 1, Date: "2026-12-31", RxBytes: 2 * gib, TxBytes: 512 * 1024 * 1024,
+			WanRxAtSave: 200 * gib, WanTxAtSave: 10 * gib, BootID: "boot-1", WanIface: "ppp0",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.restoreWANDaily()
+		_, rx, tx := a.mon.DailyWAN()
+		if rx != 2*gib || tx != 512*1024*1024 {
+			t.Fatalf("cross-source hot-upgrade inflated daily: rx=%d tx=%d, want %d/%d", rx, tx, 2*gib, 512*1024*1024)
+		}
+	})
+
+	t.Run("different_switch_port_same_boot_no_spike", func(t *testing.T) {
+		readWANCounterSource = func(*stewards.Monitor) string { return "switch:eth4" }
+		a := newWANDailyTestAppAt(t, t.TempDir())
+		a.opts.Now = func() time.Time { return now }
+		proc := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(50*gib, 5*gib),
+		}
+		a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+		a.mon.Tick()
+		if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+			Version: 1, Date: "2026-12-31", RxBytes: 2 * gib, TxBytes: gib,
+			WanRxAtSave: 100 * gib, WanTxAtSave: 10 * gib, BootID: "boot-1", WanIface: "ppp0", WanSource: "switch:eth0",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.restoreWANDaily()
+		_, rx, tx := a.mon.DailyWAN()
+		if rx != 2*gib || tx != gib {
+			t.Fatalf("port-switch restore inflated daily: rx=%d tx=%d, want %d/%d", rx, tx, 2*gib, gib)
+		}
+	})
+
+	t.Run("same_switch_source_same_boot_recovers_gap", func(t *testing.T) {
+		readWANCounterSource = func(*stewards.Monitor) string { return "switch:eth0" }
+		a := newWANDailyTestAppAt(t, t.TempDir())
+		a.opts.Now = func() time.Time { return now }
+		proc := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(100*gib+50_000, 10*gib+20_000),
+		}
+		a.mon = stewards.NewMonitor(proc, "ppp0", func() time.Time { return now }, nil)
+		a.mon.Tick()
+		if err := stewards.WriteWANDailySnapshot(a.wanDailyPath, stewards.WANDailySnapshot{
+			Version: 1, Date: "2026-12-31", RxBytes: 2 * gib, TxBytes: gib,
+			WanRxAtSave: 100 * gib, WanTxAtSave: 10 * gib, BootID: "boot-1", WanIface: "ppp0", WanSource: "switch:eth0",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.restoreWANDaily()
+		_, rx, tx := a.mon.DailyWAN()
+		if rx != 2*gib+50_000 || tx != gib+20_000 {
+			t.Fatalf("same switch source gap = rx=%d tx=%d, want %d/%d", rx, tx, 2*gib+50_000, gib+20_000)
+		}
+	})
+}

@@ -34,6 +34,25 @@ type WANDailySnapshot struct {
 	WanTxAtSave uint64 `json:"wan_tx_at_save,omitempty"`
 	BootID      string `json:"boot_id,omitempty"`
 	WanIface    string `json:"wan_iface,omitempty"`
+	WanSource   string `json:"wan_source,omitempty"`
+}
+
+// WANCounterSource returns a stable identifier for the current WAN counter
+// domain ("switch:<ethN>", "netdev:<iface>", or "multi") so checkpoint restore
+// never diffs cumulative counters across incompatible sources.
+func (m *Monitor) WANCounterSource() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.lastStatus.Interfaces) > 1 {
+		return "multi"
+	}
+	if m.cache.port.name != "" {
+		return "switch:" + m.cache.port.name
+	}
+	if m.wanIface != "" {
+		return "netdev:" + m.wanIface
+	}
+	return ""
 }
 
 // DailyWAN returns the local calendar day key ("2006-01-02") and the day's WAN

@@ -787,14 +787,17 @@ func resolveStartupWANPort(fs hwprofile.FSReader, dp config.DataplaneConfig, por
 		if hwprofile.ApplyWANPort(ports, port) {
 			return port, "config", ""
 		}
-		return origWAN, "ignored", port
+		ignored = port
 	}
 	if detected, ok := hwprofile.DetectBridgeWANPort(fs, dp.BrIface, ports); ok && hwprofile.ApplyWANPort(ports, detected) {
-		return detected, "bridge", ""
+		return detected, "bridge", ignored
 	}
 	if origWAN != "" && hwprofile.IsBridgeMember(fs, dp.BrIface, origWAN) {
 		hwprofile.ClearWANPort(ports)
-		return "", "unverified", ""
+		return "", "unverified", ignored
+	}
+	if ignored != "" {
+		return origWAN, "ignored", ignored
 	}
 	return origWAN, "", ""
 }
@@ -841,6 +844,9 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		origWAN := hwprofile.WANPortName(hw.Ports)
 		silkLoaded := hwprofile.LoadPortSilk(ctx, commandRunner{}, hw.Ports, origWAN)
 		activeWAN, source, ignored := configureWANPorts(nil, cfg.Dataplane, &hw)
+		if ignored != "" {
+			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
+		}
 		switch source {
 		case "config":
 			a.log.Printf("dataplane: WAN port accounting pinned to %s", activeWAN)
@@ -852,8 +858,6 @@ func (a *App) Start(ctx context.Context) (outcomeErr error) {
 		case "unverified":
 			a.log.Printf("dataplane: cannot verify a unique physical WAN (declared %s, bridge %s); falling back to logical WAN counters",
 				origWAN, firstNonEmpty(strings.TrimSpace(cfg.Dataplane.BrIface), "br0"))
-		case "ignored":
-			a.log.Printf("dataplane: wan_port %q ignored (not a mapped switch port)", ignored)
 		}
 		if hw.UsesBridgePorts() || activeWAN != origWAN || source == "unverified" || silkLoaded {
 			a.hwMu.Lock()
