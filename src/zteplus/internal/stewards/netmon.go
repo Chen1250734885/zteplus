@@ -87,9 +87,10 @@ type Monitor struct {
 	fallbackPerIP      map[string]int
 	fallbackWANPerIP   map[string]int
 
-	pcdn       PCDNConfig
-	pcdnActive bool
-	lastStatus model.WANStatus
+	pcdn          PCDNConfig
+	pcdnActive    bool
+	lastStatus    model.WANStatus
+	lastWANSource string
 
 	dualWANProvider  DualWANMetaProvider
 	ifaceIPCheck     IfaceIPChecker
@@ -351,6 +352,16 @@ func (m *Monitor) Tick() model.TrafficSample {
 		status.DualWAN = buildDualWANInfo(meta, slots)
 	}
 	m.lastStatus = status
+	switch {
+	case multi:
+		m.lastWANSource = "multi"
+	case cache.port.name != "":
+		m.lastWANSource = "switch:" + cache.port.name
+	case primary != "":
+		m.lastWANSource = "netdev:" + primary
+	default:
+		m.lastWANSource = ""
+	}
 	alertFn := m.alert
 	m.mu.Unlock()
 	if alertEvt != nil && alertFn != nil {

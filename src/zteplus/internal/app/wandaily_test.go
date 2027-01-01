@@ -394,4 +394,47 @@ func TestRestoreWANDailySkipsCrossSourceDiffOnHotUpgrade(t *testing.T) {
 			t.Fatalf("same switch source gap = rx=%d tx=%d, want %d/%d", rx, tx, 2*gib+50_000, gib+20_000)
 		}
 	})
+
+	t.Run("flush_save_switch_then_fallback_to_netdev_no_spike", func(t *testing.T) {
+		base := t.TempDir()
+		readWANCounterSource = func(*stewards.Monitor) string { return "switch:eth0" }
+		a1 := newWANDailyTestAppAt(t, base)
+		a1.opts.Now = func() time.Time { return now }
+		proc1 := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(60_000_001, 2_000_001),
+		}
+		a1.mon = stewards.NewMonitor(proc1, "ppp0", func() time.Time { return now }, nil)
+		a1.mon.Tick()
+		if !a1.mon.RestoreDailyWAN("2026-12-31", 50_000_001, 1_000_001) {
+			t.Fatal("could not seed a1 daily counters")
+		}
+		a1.mon.Flush()
+		a1.saveWANDaily()
+
+		snap, err := stewards.ReadWANDailySnapshot(a1.wanDailyPath)
+		if err != nil {
+			t.Fatalf("read saved snapshot: %v", err)
+		}
+		if snap.WanSource != "switch:eth0" {
+			t.Fatalf("saved WanSource after Flush = %q, want switch:eth0", snap.WanSource)
+		}
+
+		// Restart in same boot pinned to logical ppp0 whose cumulative counter
+		// is 220M (2x double-counted); restore must keep 50_000_001, not jump to 210M.
+		readWANCounterSource = func(m *stewards.Monitor) string { return m.WANCounterSource() }
+		a2 := newWANDailyTestAppAt(t, base)
+		a2.opts.Now = func() time.Time { return now }
+		proc2 := wanDailyProc{
+			"/proc/net/route": "Iface Destination Gateway Flags\nppp0 00000000 0100000A 0003\n",
+			"/proc/net/dev":   wanDailyNetDev(220_000_000, 3_000_000),
+		}
+		a2.mon = stewards.NewMonitor(proc2, "ppp0", func() time.Time { return now }, nil)
+		a2.mon.Tick()
+		a2.restoreWANDaily()
+		_, rx, tx := a2.mon.DailyWAN()
+		if rx != 50_000_001 || tx != 1_000_001 {
+			t.Fatalf("switch->netdev fallback restore = rx=%d tx=%d, want 50000001/1000001", rx, tx)
+		}
+	})
 }

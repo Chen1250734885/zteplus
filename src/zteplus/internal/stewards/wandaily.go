@@ -38,21 +38,12 @@ type WANDailySnapshot struct {
 }
 
 // WANCounterSource returns a stable identifier for the current WAN counter
-// domain ("switch:<ethN>", "netdev:<iface>", or "multi") so checkpoint restore
-// never diffs cumulative counters across incompatible sources.
+// domain ("switch:<ethN>", "netdev:<iface>", or "multi") captured alongside
+// lastStatus so Flush() never clears the recorded counter source before save.
 func (m *Monitor) WANCounterSource() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.lastStatus.Interfaces) > 1 {
-		return "multi"
-	}
-	if m.cache.port.name != "" {
-		return "switch:" + m.cache.port.name
-	}
-	if m.wanIface != "" {
-		return "netdev:" + m.wanIface
-	}
-	return ""
+	return m.lastWANSource
 }
 
 // DailyWAN returns the local calendar day key ("2006-01-02") and the day's WAN

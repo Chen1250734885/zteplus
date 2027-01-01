@@ -418,6 +418,15 @@ func TestSwitchScope(t *testing.T) {
 	if src := e2eMon.WANCounterSource(); src != "switch:eth0" {
 		t.Fatalf("WANCounterSource = %q, want switch:eth0", src)
 	}
+	// Flush settles pending cache before shutdown save, but must preserve the
+	// recorded counter source matching lastStatus.RxBytesTotal/TxBytesTotal.
+	e2eMon.Flush()
+	if e2eMon.cache.port.name != "" {
+		t.Fatalf("expected Flush() to clear pending cache, got %+v", e2eMon.cache)
+	}
+	if src := e2eMon.WANCounterSource(); src != "switch:eth0" {
+		t.Fatalf("WANCounterSource after Flush = %q, want switch:eth0", src)
+	}
 	sw := testSwitch(cmd)
 	for _, tc := range []struct {
 		iface, pinned string
