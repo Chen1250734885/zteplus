@@ -1383,7 +1383,7 @@ export default function System() {
                     const adminURL = node.online ? meshAdminURL(node.ip) : ''
                     const meta = [
                       formatMeshBackhaul(node),
-                      node.online ? `${count(node.client_count)} 台终端` : '',
+                      node.online && !node.stock_offline ? `${count(node.client_count)} 台终端` : '',
                       node.online && (node.uptime_seconds ?? 0) > 0 ? `在线 ${uptime(node.uptime_seconds!)}` : '',
                       node.parent_name && (node.hops ?? 1) > 1 ? `经由 ${node.parent_name}` : '',
                     ].filter(Boolean)
@@ -1402,7 +1402,7 @@ export default function System() {
                         }}
                       >
                         <div class="system-mesh-card-top">
-                          <i class={`mesh-dot ${node.online ? 'on' : 'off'}`} />
+                          <i class={`mesh-dot ${node.online ? (node.stock_offline ? 'warn' : 'on') : 'off'}`} />
                           <div class="system-mesh-card-id">
                             <b class="truncate">{node.name}</b>
                             {node.model && node.model !== node.name && <small class="truncate">{node.model}</small>}

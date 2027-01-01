@@ -1617,6 +1617,7 @@ dd { text-align: right; min-width: 0; }
 .mesh-node-btn { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 10px; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
 .mesh-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .mesh-dot.on { background: var(--green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 18%, transparent); }
+.mesh-dot.warn { background: var(--amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 18%, transparent); }
 .mesh-dot.off { background: var(--muted); opacity: .55; }
 .mesh-node-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mesh-node-main b { font-size: 12.5px; font-weight: 560; line-height: 1.3; }

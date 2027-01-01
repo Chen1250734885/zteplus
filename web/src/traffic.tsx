@@ -739,14 +739,18 @@ function RouterCard() {
                   class="mesh-node-btn"
                   onClick={() => setActiveNodeId(node.id)}
                 >
-                  <i class={`mesh-dot ${node.online ? 'on' : 'off'}`} />
+                  <i class={`mesh-dot ${node.online ? (node.stock_offline ? 'warn' : 'on') : 'off'}`} />
                   <span class="mesh-node-main">
                     <b class="truncate">{node.name}</b>
                     <small class="truncate">{formatMeshBackhaul(node)}</small>
                   </span>
                   <span class="mesh-node-right">
                     {node.online ? (
-                      <span class="mesh-clients">{count(node.client_count)} 台</span>
+                      node.stock_offline ? (
+                        <span class="mesh-off-pill">原厂离线</span>
+                      ) : (
+                        <span class="mesh-clients">{count(node.client_count)} 台</span>
+                      )
                     ) : (
                       <span class="mesh-off-pill">离线</span>
                     )}

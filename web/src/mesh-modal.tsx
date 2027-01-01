@@ -68,14 +68,21 @@ export function MeshNodeModal({ node, close }: { node: MeshNode; close: () => vo
       <div class="device-identity">
         <div class="device-glyph" aria-hidden="true">
           <Router />
-          <i class={`dot ${node.online ? 'green' : 'muted'}`} />
+          <i class={`dot ${node.online ? (node.stock_offline ? 'amber' : 'green') : 'muted'}`} />
         </div>
         <div class="shrink">
           <b>{node.model || 'Mesh 子路由'}</b>
           <small>{formatMeshBackhaul(node)}</small>
         </div>
-        <Badge tone={node.online ? 'green' : 'amber'}>{node.online ? '在线' : '离线'}</Badge>
+        <Badge tone={node.online && !node.stock_offline ? 'green' : 'amber'}>
+          {node.online ? (node.stock_offline ? '原厂离线' : '在线') : '离线'}
+        </Badge>
       </div>
+      {node.online && node.stock_offline && (
+        <small class="amber">
+          原厂后台显示该子路由已离线（仅网络连通），下挂无线设备可能显示为有线；重启主路由或子路由通常可恢复。
+        </small>
+      )}
       {node.mac && (
         <form class="stack" onSubmit={submitRename}>
           <label>
