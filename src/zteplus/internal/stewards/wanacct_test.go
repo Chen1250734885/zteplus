@@ -394,3 +394,57 @@ func TestWANAccountingIPv6InboundIdentityChangeDoesNotSpike(t *testing.T) {
 		t.Fatalf("expected zero phantom delta on client identity flip, got %+v", deltas)
 	}
 }
+func TestWANAccountingSoftDeleteGrace(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "nf_conntrack_acct")
+	procPath := filepath.Join(dir, "nf_conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConntrack(t, procPath, "")
+
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath})
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	flow := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.27 dst=93.184.216.34 sport=64873 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.27 sport=443 dport=64873 packets=8 bytes=9000 [ASSURED] mark=0 use=1\n"
+
+	// Scan 1: first-seen flow is credited in full.
+	writeTestConntrack(t, procPath, flow)
+	deltas, err := w.Scan()
+	if err != nil || len(deltas) != 1 || deltas[0].TxBytes != 1000 || deltas[0].RxBytes != 9000 {
+		t.Fatalf("Scan 1 first-seen = %+v, %v; want tx=1000 rx=9000", deltas, err)
+	}
+
+	// Scan 2: flow absent -> no delta, baseline retained within the grace window.
+	writeTestConntrack(t, procPath, "")
+	if deltas, err = w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("Scan 2 absent flow produced deltas: %+v, %v", deltas, err)
+	}
+
+	// Scan 3: flow back with grown counters -> incremental delta, not a full re-credit.
+	grown := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.27 dst=93.184.216.34 sport=64873 dport=443 packets=12 bytes=1200 src=93.184.216.34 dst=192.168.5.27 sport=443 dport=64873 packets=9 bytes=9500 [ASSURED] mark=0 use=1\n"
+	writeTestConntrack(t, procPath, grown)
+	if deltas, err = w.Scan(); err != nil || len(deltas) != 1 || deltas[0].TxBytes != 200 || deltas[0].RxBytes != 500 {
+		t.Fatalf("Scan 3 re-seen growth = %+v, %v; want tx=200 rx=500 (grace kept baseline)", deltas, err)
+	}
+
+	// Scans 4-6: three consecutive absences drop the baseline.
+	for i := 0; i < wanFlowMissGrace; i++ {
+		writeTestConntrack(t, procPath, "")
+		if deltas, err = w.Scan(); err != nil || len(deltas) != 0 {
+			t.Fatalf("Scan %d absent produced deltas: %+v, %v", 4+i, deltas, err)
+		}
+	}
+
+	// Scan 7: flow re-appears (counters restarted) -> treated as new and
+	// credited in full only because the baseline was dropped after grace.
+	writeTestConntrack(t, procPath, flow)
+	if deltas, err = w.Scan(); err != nil || len(deltas) != 1 || deltas[0].TxBytes != 1000 || deltas[0].RxBytes != 9000 {
+		t.Fatalf("Scan 7 post-grace first-seen = %+v, %v; want tx=1000 rx=9000", deltas, err)
+	}
+	if w.Status().ActiveFlows != 1 {
+		t.Fatalf("ActiveFlows = %d, want 1", w.Status().ActiveFlows)
+	}
+}

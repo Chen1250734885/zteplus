@@ -167,6 +167,10 @@ type App struct {
 	wanAcctCancel   context.CancelFunc
 	wanAcctDone     chan struct{}
 	wanAcctLastErr  string
+	wanLastWANRx    uint64
+	wanLastWANTx    uint64
+	wanWANSeen      bool
+	wanClampMsg     string
 	wanAcctStatMu   sync.Mutex
 	wanAcctAttrRx   uint64
 	wanAcctAttrTx   uint64

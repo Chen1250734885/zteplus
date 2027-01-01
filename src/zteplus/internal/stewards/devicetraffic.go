@@ -125,6 +125,7 @@ type DeviceTrafficLedger struct {
 	days            map[string]map[string]*DeviceDayTraffic
 	lastDirect      map[string]time.Time
 	lastCounter     map[string]deviceCounterBaseline
+	pendingWAN      map[string]wanPendingDelta
 	lastExportedAt  time.Time
 	currentDay      string
 	lastObservedDay string
@@ -257,6 +258,136 @@ func (l *DeviceTrafficLedger) recordWANDeltaLocked(mac string, rxDelta, txDelta 
 		trimDayBucket(bucket, l.maxMACsPerDay)
 	}
 	return rolled
+}
+
+const (
+	// wanClampSlackBytes is the per-device in-flight allowance: cumulative
+	// per-day WAN credit may lead the device's cumulative total ledger by at
+	// most this many bytes, because the total ledger (laninfo/wifi/port
+	// counters) can lag WAN ticks by up to a few sampling intervals.
+	wanClampSlackBytes uint64 = 8 << 20 // 8 MiB
+	// wanPendingTTL drops parked WAN deltas older than this. A real backlog
+	// older than the TTL is indistinguishable from garbage (FFE teardown
+	// writeback amplification can credit hundreds of MiB per tick) and is
+	// discarded instead of being credited later.
+	wanPendingTTL = time.Hour
+	// wanPendingCapBytes bounds the parked backlog per MAC per direction so a
+	// garbage flood cannot grow memory without limit; real in-flight traffic
+	// never comes close because the total ledger drains the backlog every few
+	// sampling intervals.
+	wanPendingCapBytes uint64 = 64 << 20 // 64 MiB
+)
+
+type wanPendingDelta struct {
+	rx uint64
+	tx uint64
+	at time.Time
+}
+
+// wanHeadroom returns the bytes a device may still be credited for one
+// direction: its cumulative total minus cumulative WAN credit, plus the
+// in-flight slack. Saturates instead of overflowing.
+func wanHeadroom(total, credited uint64) uint64 {
+	var h uint64
+	if total > credited {
+		h = total - credited
+	}
+	if wanClampSlackBytes > ^uint64(0)-h {
+		return ^uint64(0)
+	}
+	return h + wanClampSlackBytes
+}
+
+func minUint64(a, b uint64) uint64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// ClampWANDelta credits a conntrack-derived WAN delta while enforcing the
+// physical invariant that a device's cumulative WAN bytes can never exceed its
+// cumulative total bytes (LAN + WAN) for the same day plus the in-flight
+// slack. On platforms where FFE teardown writeback amplifies conntrack
+// counters, raw deltas can exceed everything that actually crossed the WAN
+// port; clamping at ingestion bounds the error to the device's own total
+// instead of inventing traffic. Excess is parked per MAC and credited once the
+// total ledger catches up; parked deltas expire after wanPendingTTL. Returns
+// the credited bytes and whether the calendar day rolled over.
+func (l *DeviceTrafficLedger) ClampWANDelta(mac string, rxDelta, txDelta uint64, at time.Time) (uint64, uint64, bool) {
+	if l == nil || (rxDelta == 0 && txDelta == 0) {
+		return 0, 0, false
+	}
+	norm, err := util.NormalizeMAC(mac)
+	if err != nil || norm == "" {
+		return 0, 0, false
+	}
+	if at.IsZero() {
+		at = l.now()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.isClockSuspectLocked() {
+		return 0, 0, false
+	}
+	dayKey := at.Format("2006-01-02")
+	rolled := l.lastObservedDay != "" && dayKey != l.lastObservedDay
+	l.currentDay = dayKey
+	l.lastObservedDay = dayKey
+	if rolled {
+		// Day buckets reset, so parked deltas belong to the old day.
+		l.pendingWAN = nil
+	}
+	for k, p := range l.pendingWAN {
+		if at.Sub(p.at) > wanPendingTTL {
+			delete(l.pendingWAN, k)
+		}
+	}
+	bucket := l.days[dayKey]
+	if bucket == nil {
+		bucket = make(map[string]*DeviceDayTraffic)
+		l.days[dayKey] = bucket
+	}
+	entry := bucket[norm]
+	if entry == nil {
+		entry = &DeviceDayTraffic{}
+		bucket[norm] = entry
+	}
+	p := l.pendingWAN[norm]
+	p.rx += rxDelta
+	p.tx += txDelta
+	p.at = at
+	// Bound the parked backlog before crediting.
+	if p.rx > wanPendingCapBytes {
+		p.rx = wanPendingCapBytes
+	}
+	if p.tx > wanPendingCapBytes {
+		p.tx = wanPendingCapBytes
+	}
+	creditRx := minUint64(p.rx, wanHeadroom(entry.RxBytes, entry.WANRxBytes))
+	creditTx := minUint64(p.tx, wanHeadroom(entry.TxBytes, entry.WANTxBytes))
+	if creditRx > 0 || creditTx > 0 {
+		entry.WANRxBytes += creditRx
+		entry.WANTxBytes += creditTx
+		entry.LastSeen = at.Unix()
+		l.dirty = true
+		l.gen++
+	}
+	p.rx -= creditRx
+	p.tx -= creditTx
+	if p.rx == 0 && p.tx == 0 {
+		delete(l.pendingWAN, norm)
+	} else {
+		if l.pendingWAN == nil {
+			l.pendingWAN = make(map[string]wanPendingDelta, 8)
+		}
+		l.pendingWAN[norm] = p
+	}
+	l.pruneLocked(at)
+	if len(bucket) > l.maxMACsPerDay {
+		trimDayBucket(bucket, l.maxMACsPerDay)
+	}
+	return creditRx, creditTx, rolled
 }
 
 // RecordCounter tracks an absolute per-MAC byte counter (such as stock ZTE

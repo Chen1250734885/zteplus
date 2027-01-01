@@ -17,6 +17,12 @@ const (
 	defaultConntrackProcPath = "/proc/net/nf_conntrack"
 	defaultConntrackAcctPath = "/proc/sys/net/netfilter/nf_conntrack_acct"
 	defaultWANFlowLimit      = 16384
+	// wanFlowMissGrace keeps a flow's byte baseline for this many consecutive
+	// scans where the flow is absent before dropping it. Transient absences
+	// (seq_file hiccups, teardown rows excluded from parsing, FFE counter
+	// writeback windows) must not reset the baseline, or the flow's whole
+	// cumulative counter is re-credited in full on re-appearance.
+	wanFlowMissGrace = 3
 )
 
 // ErrWANAccountingUnsupported reports that the kernel has no writable
@@ -61,16 +67,18 @@ type WANBreakdownStatus struct {
 }
 
 type wanFlowState struct {
-	rx   uint64
-	tx   uint64
-	seen uint32
+	rx     uint64
+	tx     uint64
+	seen   uint32
+	misses uint8 // consecutive scans where the flow was absent
 }
 
 // WANAccounting tracks per-connection byte counters from /proc/net/nf_conntrack
 // while nf_conntrack_acct is enabled, accumulating WAN-only deltas per source
 // IP. The flow map uses pointer-free keys/values to keep GC scanning low on
-// 256 MB routers; entries not seen in a scan are dropped without subtracting
-// already-credited bytes.
+// 256 MB routers; a flow's baseline survives up to wanFlowMissGrace missed
+// scans so a re-appearing flow is credited incrementally instead of having its
+// whole counter re-credited in full.
 type WANAccounting struct {
 	mu         sync.Mutex
 	procPath   string
@@ -437,18 +445,37 @@ func (w *WANAccounting) Scan() ([]WANFlowDelta, error) {
 		return nil, err
 	}
 
+	// Grace-period pruning: a flow missing from this scan keeps its baseline
+	// for wanFlowMissGrace consecutive misses before it is dropped, so a
+	// re-appearing flow is accounted incrementally from its last baseline.
+	// active reports only flows actually present in this scan.
+	active := 0
 	for k, st := range w.flows4 {
 		if st.seen != gen {
-			delete(w.flows4, k)
+			st.misses++
+			if st.misses >= wanFlowMissGrace {
+				delete(w.flows4, k)
+				continue
+			}
+			w.flows4[k] = st
+			continue
 		}
+		active++
 	}
 	for k, st := range w.flows6 {
 		if st.seen != gen {
-			delete(w.flows6, k)
+			st.misses++
+			if st.misses >= wanFlowMissGrace {
+				delete(w.flows6, k)
+				continue
+			}
+			w.flows6[k] = st
+			continue
 		}
+		active++
 	}
 	w.overflowed = scanOverflow
-	w.active = len(w.flows4) + len(w.flows6)
+	w.active = active
 	w.lastScanAt = time.Now()
 	w.lastErr = ""
 
@@ -474,7 +501,16 @@ func (w *WANAccounting) accountFlowLocked(p wanParsedFlow, gen uint32, baselineO
 		st, ok := w.flows4[p.key4]
 		if !ok {
 			if len(w.flows4)+len(w.flows6) >= w.maxFlows {
-				return 0, 0, true
+				// Capacity pressure: release baselines of flows not seen in
+				// this scan (the pre-grace end-of-scan behavior). Sustained
+				// overflow already runs baseline-only, so this only affects
+				// transient pressure where at most one scan interval of
+				// bytes is re-credited for flows whose line appears later
+				// in the same read.
+				w.evictUnseenLocked(gen)
+				if len(w.flows4)+len(w.flows6) >= w.maxFlows {
+					return 0, 0, true
+				}
 			}
 			w.flows4[p.key4] = wanFlowState{rx: reply, tx: orig, seen: gen}
 			if baselineOnly {
@@ -483,7 +519,7 @@ func (w *WANAccounting) accountFlowLocked(p wanParsedFlow, gen uint32, baselineO
 			return orig, reply, false
 		}
 		dOrig, dReply = byteGrowth(st.tx, orig), byteGrowth(st.rx, reply)
-		st.tx, st.rx, st.seen = orig, reply, gen
+		st.tx, st.rx, st.seen, st.misses = orig, reply, gen, 0
 		w.flows4[p.key4] = st
 		return dOrig, dReply, false
 	}
@@ -493,7 +529,10 @@ func (w *WANAccounting) accountFlowLocked(p wanParsedFlow, gen uint32, baselineO
 	st, ok := w.flows6[p.key6]
 	if !ok {
 		if len(w.flows4)+len(w.flows6) >= w.maxFlows {
-			return 0, 0, true
+			w.evictUnseenLocked(gen)
+			if len(w.flows4)+len(w.flows6) >= w.maxFlows {
+				return 0, 0, true
+			}
 		}
 		w.flows6[p.key6] = wanFlowState{rx: reply, tx: orig, seen: gen}
 		if baselineOnly {
@@ -502,7 +541,7 @@ func (w *WANAccounting) accountFlowLocked(p wanParsedFlow, gen uint32, baselineO
 		return orig, reply, false
 	}
 	dOrig, dReply = byteGrowth(st.tx, orig), byteGrowth(st.rx, reply)
-	st.tx, st.rx, st.seen = orig, reply, gen
+	st.tx, st.rx, st.seen, st.misses = orig, reply, gen, 0
 	w.flows6[p.key6] = st
 	return dOrig, dReply, false
 }
@@ -512,6 +551,21 @@ func byteGrowth(prev, cur uint64) uint64 {
 		return cur - prev
 	}
 	return 0
+}
+
+// evictUnseenLocked drops baselines of flows not seen in the current scan.
+// Only called under flow-table capacity pressure.
+func (w *WANAccounting) evictUnseenLocked(gen uint32) {
+	for k, st := range w.flows4 {
+		if st.seen != gen {
+			delete(w.flows4, k)
+		}
+	}
+	for k, st := range w.flows6 {
+		if st.seen != gen {
+			delete(w.flows6, k)
+		}
+	}
 }
 
 // parseWANConntrackLine parses one /proc/net/nf_conntrack row with acct
