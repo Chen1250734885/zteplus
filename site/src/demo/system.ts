@@ -23,7 +23,7 @@ declare const DEMO_TOOLS: {
   stock_tuning: boolean
   stock_web?: boolean
 }[]
-const updateNotes = '### 体验优化\n\n- 工具箱单份冷备默认导出带同机校验清单的压缩包，换手机或重装后可直接导入还原\n- 工具箱迁移包支持纳入手机端当前选中的上传 SSH 私钥，并修复 BE3600 Pro 原厂 UU 冷备识别\n- 路由器开机自动同步实际局域网网段，修改路由器管理 IP 后无需手动调整配置\n\n### 问题修复\n\n- 修复部分机型外网流量拆分数值虚高的问题，同时保证高速下载不截断（感谢 @Chen1250734885，#86）\n- 修复 IPv6 端口放行重拨后失效、ZTEPlus-Lite 0.2.5-beta 冷启动未拉取广告订阅与闪存插件 USB 掉盘问题\n- 加固 512M 机型插件总内存池上限、内存运行日志轮转，并自动修复旧 64m 内存盘与早期 SSH 阻塞脚本'
+const updateNotes = '### 体验优化\n\n- 网速显示支持在「Mbps / MB/s / 自动」间自由切换，默认固定 Mbps 不再来回跳单位，曲线图与设备列表同步生效\n- 按设备累计流量新增手动「清空」入口，支持仅清空外网拆分或全部累计记录（感谢 @Chen1250734885，#89）\n- 流量监控 WAN 卡片补充时间口径说明（#88），Mesh 子路由支持区分「原厂离线」状态并附带恢复提示\n\n### 问题修复\n\n- 修复 BE5100、星云 MAX 等多款路由在拨号模式下下载网速与今日流量翻倍的问题\n- 修复热更新切换底层计数方式后，今日累计流量可能出现一次性跳变的问题'
 const epoch = 'demo-session'
 const events: Body[] = []
 const automation: { rules: Body[]; history: Body[]; revision: number } = {
