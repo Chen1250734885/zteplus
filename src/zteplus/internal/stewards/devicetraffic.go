@@ -236,6 +236,9 @@ func (l *DeviceTrafficLedger) recordWANDeltaLocked(mac string, rxDelta, txDelta 
 	rolled := l.lastObservedDay != "" && dayKey != l.lastObservedDay
 	l.currentDay = dayKey
 	l.lastObservedDay = dayKey
+	if rolled {
+		l.pendingWAN = nil
+	}
 
 	bucket := l.days[dayKey]
 	if bucket == nil {
@@ -284,18 +287,18 @@ type wanPendingDelta struct {
 	at time.Time
 }
 
-// wanHeadroom returns the bytes a device may still be credited for one
-// direction: its cumulative total minus cumulative WAN credit, plus the
-// in-flight slack. Saturates instead of overflowing.
+// wanHeadroom returns the remaining bytes a device may be credited for one
+// direction before reaching total + wanClampSlackBytes. Saturates instead of
+// overflowing.
 func wanHeadroom(total, credited uint64) uint64 {
-	var h uint64
-	if total > credited {
-		h = total - credited
+	limit := total + wanClampSlackBytes
+	if limit < total {
+		limit = ^uint64(0)
 	}
-	if wanClampSlackBytes > ^uint64(0)-h {
-		return ^uint64(0)
+	if credited >= limit {
+		return 0
 	}
-	return h + wanClampSlackBytes
+	return limit - credited
 }
 
 func minUint64(a, b uint64) uint64 {
@@ -303,6 +306,47 @@ func minUint64(a, b uint64) uint64 {
 		return a
 	}
 	return b
+}
+
+func addUint64Sat(a, b uint64) uint64 {
+	if b > ^uint64(0)-a {
+		return ^uint64(0)
+	}
+	return a + b
+}
+
+// drainPendingWANLocked credits any non-expired parked WAN backlog for mac
+// once the device's total ledger has grown enough headroom. Expired entries
+// are discarded.
+func (l *DeviceTrafficLedger) drainPendingWANLocked(mac string, entry *DeviceDayTraffic, at time.Time) {
+	if len(l.pendingWAN) == 0 {
+		return
+	}
+	p, ok := l.pendingWAN[mac]
+	if !ok {
+		return
+	}
+	if at.Sub(p.at) > wanPendingTTL {
+		delete(l.pendingWAN, mac)
+		return
+	}
+	creditRx := minUint64(p.rx, wanHeadroom(entry.RxBytes, entry.WANRxBytes))
+	creditTx := minUint64(p.tx, wanHeadroom(entry.TxBytes, entry.WANTxBytes))
+	if creditRx == 0 && creditTx == 0 {
+		return
+	}
+	entry.WANRxBytes += creditRx
+	entry.WANTxBytes += creditTx
+	entry.LastSeen = at.Unix()
+	l.dirty = true
+	l.gen++
+	p.rx -= creditRx
+	p.tx -= creditTx
+	if p.rx == 0 && p.tx == 0 {
+		delete(l.pendingWAN, mac)
+	} else {
+		l.pendingWAN[mac] = p
+	}
 }
 
 // ClampWANDelta credits a conntrack-derived WAN delta while enforcing the
@@ -354,18 +398,13 @@ func (l *DeviceTrafficLedger) ClampWANDelta(mac string, rxDelta, txDelta uint64,
 		bucket[norm] = entry
 	}
 	p := l.pendingWAN[norm]
-	p.rx += rxDelta
-	p.tx += txDelta
-	p.at = at
-	// Bound the parked backlog before crediting.
-	if p.rx > wanPendingCapBytes {
-		p.rx = wanPendingCapBytes
-	}
-	if p.tx > wanPendingCapBytes {
-		p.tx = wanPendingCapBytes
-	}
-	creditRx := minUint64(p.rx, wanHeadroom(entry.RxBytes, entry.WANRxBytes))
-	creditTx := minUint64(p.tx, wanHeadroom(entry.TxBytes, entry.WANTxBytes))
+	availRx := addUint64Sat(p.rx, rxDelta)
+	availTx := addUint64Sat(p.tx, txDelta)
+	// Credit against available headroom BEFORE capping leftover parked backlog,
+	// so legitimate multi-gigabit bursts (>64 MiB per 5s tick) are never truncated
+	// when the total ledger already covers them.
+	creditRx := minUint64(availRx, wanHeadroom(entry.RxBytes, entry.WANRxBytes))
+	creditTx := minUint64(availTx, wanHeadroom(entry.TxBytes, entry.WANTxBytes))
 	if creditRx > 0 || creditTx > 0 {
 		entry.WANRxBytes += creditRx
 		entry.WANTxBytes += creditTx
@@ -373,14 +412,24 @@ func (l *DeviceTrafficLedger) ClampWANDelta(mac string, rxDelta, txDelta uint64,
 		l.dirty = true
 		l.gen++
 	}
-	p.rx -= creditRx
-	p.tx -= creditTx
-	if p.rx == 0 && p.tx == 0 {
+	remRx := availRx - creditRx
+	remTx := availTx - creditTx
+	if remRx > wanPendingCapBytes {
+		remRx = wanPendingCapBytes
+	}
+	if remTx > wanPendingCapBytes {
+		remTx = wanPendingCapBytes
+	}
+	if remRx == 0 && remTx == 0 {
 		delete(l.pendingWAN, norm)
 	} else {
 		if l.pendingWAN == nil {
 			l.pendingWAN = make(map[string]wanPendingDelta, 8)
 		}
+		if p.at.IsZero() {
+			p.at = at
+		}
+		p.rx, p.tx = remRx, remTx
 		l.pendingWAN[norm] = p
 	}
 	l.pruneLocked(at)
@@ -455,6 +504,9 @@ func (l *DeviceTrafficLedger) recordDeltaLocked(mac string, rxDelta, txDelta uin
 	rolled := l.lastObservedDay != "" && dayKey != l.lastObservedDay
 	l.currentDay = dayKey
 	l.lastObservedDay = dayKey
+	if rolled {
+		l.pendingWAN = nil
+	}
 
 	bucket := l.days[dayKey]
 	if bucket == nil {
@@ -472,6 +524,7 @@ func (l *DeviceTrafficLedger) recordDeltaLocked(mac string, rxDelta, txDelta uin
 	entry.LastSeen = at.Unix()
 	l.dirty = true
 	l.gen++
+	l.drainPendingWANLocked(mac, entry, at)
 
 	l.pruneLocked(at)
 	if len(bucket) > l.maxMACsPerDay {

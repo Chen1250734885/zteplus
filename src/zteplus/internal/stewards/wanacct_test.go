@@ -394,6 +394,7 @@ func TestWANAccountingIPv6InboundIdentityChangeDoesNotSpike(t *testing.T) {
 		t.Fatalf("expected zero phantom delta on client identity flip, got %+v", deltas)
 	}
 }
+
 func TestWANAccountingSoftDeleteGrace(t *testing.T) {
 	dir := t.TempDir()
 	acctPath := filepath.Join(dir, "nf_conntrack_acct")
@@ -446,5 +447,101 @@ func TestWANAccountingSoftDeleteGrace(t *testing.T) {
 	}
 	if w.Status().ActiveFlows != 1 {
 		t.Fatalf("ActiveFlows = %d, want 1", w.Status().ActiveFlows)
+	}
+}
+
+func TestWANAccountingCapacityPressurePreservesActiveFlows(t *testing.T) {
+	dir := t.TempDir()
+	acctPath := filepath.Join(dir, "nf_conntrack_acct")
+	procPath := filepath.Join(dir, "nf_conntrack")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConntrack(t, procPath, "")
+
+	w := NewWANAccounting(WANAccountingOptions{ProcPath: procPath, AcctPath: acctPath, MaxFlows: 2})
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	flowA := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.10 dst=93.184.216.34 sport=40001 dport=443 packets=100 bytes=5000000 src=93.184.216.34 dst=192.168.5.10 sport=443 dport=40001 packets=100 bytes=9000000 [ASSURED] mark=0 use=1\n"
+	flowB := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.11 dst=93.184.216.34 sport=40002 dport=443 packets=10 bytes=1000 src=93.184.216.34 dst=192.168.5.11 sport=443 dport=40002 packets=10 bytes=2000 [ASSURED] mark=0 use=1\n"
+	flowC := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.12 dst=93.184.216.34 sport=40003 dport=443 packets=5 bytes=300 src=93.184.216.34 dst=192.168.5.12 sport=443 dport=40003 packets=5 bytes=400 [ASSURED] mark=0 use=1\n"
+
+	// Scan 1: seed A and B (table full at 2/2).
+	writeTestConntrack(t, procPath, flowA+flowB)
+	if _, err := w.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan 2: B disappears into grace (misses=1), A remains active (misses=0).
+	writeTestConntrack(t, procPath, flowA)
+	if deltas, err := w.Scan(); err != nil || len(deltas) != 0 {
+		t.Fatalf("Scan 2 = %+v, %v; want empty", deltas, err)
+	}
+
+	// Scan 3: new flow C appears BEFORE active flow A in nf_conntrack.
+	// Capacity pressure must evict grace flow B (misses>0) and NEVER evict A
+	// (misses==0) which appears later in the same scan.
+	flowAGrown := "ipv4     2 tcp      6 431997 ESTABLISHED src=192.168.5.10 dst=93.184.216.34 sport=40001 dport=443 packets=101 bytes=5000100 src=93.184.216.34 dst=192.168.5.10 sport=443 dport=40001 packets=101 bytes=9000200 [ASSURED] mark=0 use=1\n"
+	writeTestConntrack(t, procPath, flowC+flowAGrown)
+	deltas, err := w.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byIP := map[string]WANFlowDelta{}
+	for _, d := range deltas {
+		byIP[d.IP] = d
+	}
+	if d := byIP["192.168.5.10"]; d.TxBytes != 100 || d.RxBytes != 200 {
+		t.Fatalf("active flow A was evicted mid-scan and re-credited: got %+v, want tx=100 rx=200", d)
+	}
+	if d := byIP["192.168.5.12"]; d.TxBytes != 300 || d.RxBytes != 400 {
+		t.Fatalf("new flow C = %+v, want tx=300 rx=400", d)
+	}
+
+	// Scan 4: all 2 slots hold active flows (A, C) and a 3rd new flow appears BEFORE A.
+	// Must overflow cleanly instead of evicting active flow A.
+	writeTestConntrack(t, procPath, flowB+flowAGrown+flowC)
+	deltas, err = w.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.overflowed {
+		t.Fatal("expected overflow when all slots hold active flows")
+	}
+	for _, d := range deltas {
+		if d.IP == "192.168.5.10" {
+			t.Fatalf("active flow A re-credited during overflow: %+v", d)
+		}
+	}
+}
+
+func TestWANAccountingOwnershipMarkerLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	procPath := filepath.Join(dir, "nf_conntrack")
+	acctPath := filepath.Join(dir, "nf_conntrack_acct")
+	markerPath := filepath.Join(dir, "conntrack-acct-owned")
+	writeTestConntrack(t, procPath, "")
+	if err := os.WriteFile(acctPath, []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewWANAccounting(WANAccountingOptions{
+		ProcPath:   procPath,
+		AcctPath:   acctPath,
+		MarkerPath: markerPath,
+	})
+	if err := w.Enable(); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("expected ownership marker after Enable: %v", err)
+	}
+	if err := w.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("expected ownership marker removed after Disable, err=%v", err)
 	}
 }
