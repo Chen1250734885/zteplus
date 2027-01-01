@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"net/netip"
 	"strings"
 	"time"
@@ -12,7 +14,10 @@ import (
 	"zteplus/internal/stewards"
 )
 
-const wanAccountInterval = 5 * time.Second
+const (
+	wanAccountInterval   = 5 * time.Second
+	wanMonitorStaleLimit = 30 * time.Second
+)
 
 // WANBreakdownStatus returns the current state of the optional WAN/LAN split.
 func (a *App) WANBreakdownStatus() stewards.WANBreakdownStatus {
@@ -107,6 +112,29 @@ func (a *App) wanAccountTick() {
 		return
 	}
 	a.wanAcctLastErr = ""
+	// Global clamp: the WAN port's own byte delta for this interval is the
+	// physical upper bound for all attributed traffic. On platforms with FFE
+	// teardown writeback amplification, raw conntrack deltas can exceed the
+	// whole-house WAN total (measured >100x on SR7410); scale the batch down
+	// proportionally instead of recording invented traffic.
+	clampMsg := ""
+	if wanRx, wanTx, ok := a.wanPortDeltaSinceLastTick(a.now()); ok {
+		if clamped := clampWANDeltasToWANPort(deltas, wanRx, wanTx); clamped {
+			var sumRx, sumTx uint64
+			for _, d := range deltas {
+				sumRx += d.RxBytes
+				sumTx += d.TxBytes
+			}
+			clampMsg = fmt.Sprintf("attributed %d/%d bytes exceeded WAN port delta %d/%d, scaled to fit", sumRx, sumTx, wanRx, wanTx)
+		}
+	}
+	if clampMsg != a.wanClampMsg {
+		a.wanClampMsg = clampMsg
+		if clampMsg != "" {
+			a.log.Printf("wan breakdown: %s", clampMsg)
+		}
+	}
+
 	// Attribute active conntrack flows only to online non-internal devices so
 	// an offline stale entry after DHCP lease reuse never steals traffic.
 	macByIP := make(map[string]string, 32)
@@ -135,7 +163,10 @@ func (a *App) wanAccountTick() {
 			unattrTx += delta.TxBytes
 			continue
 		}
-		if a.devTraffic.RecordWANDelta(mac, delta.RxBytes, delta.TxBytes, now) {
+		// Device-level clamp: cumulative per-day WAN credit can never lead the
+		// device's cumulative total ledger (plus in-flight slack); excess is
+		// parked in the ledger and drains once the total counters catch up.
+		if _, _, rolledDay := a.devTraffic.ClampWANDelta(mac, delta.RxBytes, delta.TxBytes, now); rolledDay {
 			rolled = true
 		}
 		attrRx += delta.RxBytes
@@ -208,6 +239,74 @@ func (a *App) isLANClientAddr(addr netip.Addr) bool {
 		return true
 	}
 	return hasPrefix && prefix.Contains(addr.Unmap())
+}
+
+// wanPortDeltaSinceLastTick returns the WAN port's byte delta since the
+// previous accounting tick, derived from the monitor's cumulative counters.
+// The first call only primes the baseline; a stale sample or a counter reset
+// yields no usable delta for this tick.
+func (a *App) wanPortDeltaSinceLastTick(now time.Time) (uint64, uint64, bool) {
+	if a.mon == nil {
+		return 0, 0, false
+	}
+	st := a.mon.WAN()
+	if st.UpdatedAt.IsZero() || now.Sub(st.UpdatedAt) > wanMonitorStaleLimit {
+		return 0, 0, false
+	}
+	rx, tx := st.RxBytesTotal, st.TxBytesTotal
+	defer func() {
+		a.wanLastWANRx = rx
+		a.wanLastWANTx = tx
+		a.wanWANSeen = true
+	}()
+	if !a.wanWANSeen {
+		return 0, 0, false
+	}
+	var dRx, dTx uint64
+	if a.wanLastWANRx <= rx {
+		dRx = rx - a.wanLastWANRx
+	}
+	if a.wanLastWANTx <= tx {
+		dTx = tx - a.wanLastWANTx
+	}
+	return dRx, dTx, true
+}
+
+// clampWANDeltasToWANPort scales a batch of per-IP WAN deltas down when their
+// sum exceeds the WAN port's own byte delta for the same interval. It returns
+// true when scaling was applied. Both directions are scaled by the smaller
+// factor so neither rx nor tx can exceed the port counter.
+func clampWANDeltasToWANPort(deltas []stewards.WANFlowDelta, wanRx, wanTx uint64) bool {
+	if len(deltas) == 0 {
+		return false
+	}
+	if wanRx == 0 && wanTx == 0 {
+		for i := range deltas {
+			deltas[i].RxBytes = 0
+			deltas[i].TxBytes = 0
+		}
+		return true
+	}
+	var sumRx, sumTx uint64
+	for i := range deltas {
+		sumRx += deltas[i].RxBytes
+		sumTx += deltas[i].TxBytes
+	}
+	factor := 1.0
+	if sumRx > wanRx {
+		factor = math.Min(factor, float64(wanRx)/float64(sumRx))
+	}
+	if sumTx > wanTx {
+		factor = math.Min(factor, float64(wanTx)/float64(sumTx))
+	}
+	if factor >= 1 {
+		return false
+	}
+	for i := range deltas {
+		deltas[i].RxBytes = uint64(float64(deltas[i].RxBytes) * factor)
+		deltas[i].TxBytes = uint64(float64(deltas[i].TxBytes) * factor)
+	}
+	return true
 }
 
 func deviceIPs(d model.Device) []string {

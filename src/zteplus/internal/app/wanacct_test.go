@@ -390,3 +390,40 @@ ipv4     2 tcp      6 431997 ESTABLISHED src=198.51.100.7 dst=203.0.113.1 sport=
 		t.Fatalf("inbound device ledger = %+v, want rx=4500 tx=2600 (directions swapped)", d)
 	}
 }
+func TestClampWANDeltasToWANPort(t *testing.T) {
+	deltas := []stewards.WANFlowDelta{
+		{IP: "192.168.5.27", RxBytes: 6 << 20, TxBytes: 4 << 20},
+		{IP: "192.168.5.124", RxBytes: 4 << 20, TxBytes: 6 << 20},
+	}
+	if clampWANDeltasToWANPort(deltas, 100<<20, 100<<20) {
+		t.Fatal("no clamp expected when the sum fits the WAN port delta")
+	}
+	if deltas[0].RxBytes != 6<<20 || deltas[1].TxBytes != 6<<20 {
+		t.Fatal("unchanged batch was mutated")
+	}
+
+	if !clampWANDeltasToWANPort(deltas, 5<<20, 5<<20) {
+		t.Fatal("expected clamp when the sum exceeds the WAN port delta")
+	}
+	var sumRx, sumTx uint64
+	for _, d := range deltas {
+		sumRx += d.RxBytes
+		sumTx += d.TxBytes
+	}
+	if sumRx > 5<<20 || sumTx > 5<<20 {
+		t.Fatalf("scaled sums exceed WAN port delta: rx %d tx %d", sumRx, sumTx)
+	}
+	if deltas[0].RxBytes != 3<<20 || deltas[0].TxBytes != 2<<20 {
+		t.Fatalf("proportional scaling mismatch: %+v", deltas[0])
+	}
+
+	zeroed := []stewards.WANFlowDelta{{IP: "192.168.5.27", RxBytes: 1, TxBytes: 2}}
+	if !clampWANDeltasToWANPort(zeroed, 0, 0) || zeroed[0].RxBytes != 0 || zeroed[0].TxBytes != 0 {
+		t.Fatal("zero WAN delta must zero all attributed bytes")
+	}
+
+	empty := []stewards.WANFlowDelta{}
+	if clampWANDeltasToWANPort(empty, 100<<20, 100<<20) {
+		t.Fatal("empty batch must be a no-op")
+	}
+}
