@@ -46,6 +46,7 @@ import { computeMiniDeviceLimit, formatMeshBackhaul, formatMeshSummary } from '.
 import { MeshNodeModal } from './mesh-modal'
 import type { DeviceTrafficItem, DeviceTrafficReport, Rate, WANInterface } from './model'
 import {
+  formatCounterSince,
   formatCoverageNote,
   formatHistoryTick,
   summarizeHistoryWindow,
@@ -815,6 +816,7 @@ function WANStats() {
   const [scope, setScope] = useState<WANStatsScope>('total')
   const ratio = formatUploadRatio(wan.daily_rx_bytes, wan.daily_tx_bytes).text
   const connections = count(live && sample ? sample.conntrack_entries : wan.conntrack_entries)
+  const since = formatCounterSince(wan.counter_since, wan.counter_since_estimated)
 
   if (!multiWAN) {
     return (
@@ -832,7 +834,15 @@ function WANStats() {
           <Metric label={t.dailyRatio} value={ratio} />
           <Metric label={t.activeLinks} value={connections} />
         </div>
-        <small class="muted wan-scope-note">{t.wanScopeNote}</small>
+        <div class="wan-scope-foot">
+          <small class="muted wan-scope-note">{t.wanScopeNote}</small>
+          {since && (
+            <small class="wan-since" title={t.wanSinceHelp}>
+              <Clock3 />
+              {since}
+            </small>
+          )}
+        </div>
       </Card>
     )
   }
@@ -874,6 +884,12 @@ function WANStats() {
         <Metric label={t.dailyRatio} value={ratio} />
         <Metric label={t.activeLinks} value={connections} />
       </div>
+      {scope === 'total' && since && (
+        <small class="wan-since wan-since-agg" title={t.wanSinceHelp}>
+          <Clock3 />
+          {since}
+        </small>
+      )}
 
       <div class="wan-split" aria-label="双 WAN 流量分担比例">
         <div class="wan-split-head">
@@ -912,6 +928,7 @@ function WANStats() {
           const numericRatio = wanUploadRatio(w.daily_rx_bytes, w.daily_tx_bytes)
           const ratioHigh = rInfo.high || (numericRatio !== null && numericRatio >= ratioThreshold)
           const colorCls = wanColors[idx % wanColors.length]
+          const wSince = formatCounterSince(w.counter_since, w.counter_since_estimated)
           return (
             <div key={w.id} class={`wan-stat-card ${w.up ? '' : 'offline'}`}>
               <div class="wan-stat-head">
@@ -946,6 +963,12 @@ function WANStats() {
                 <small>{t.dailyRatio}</small>
                 <b class={ratioHigh ? 'amber' : undefined}>{rInfo.text}</b>
               </div>
+              {wSince && (
+                <small class="wan-since wan-since-card" title={t.wanSinceHelp}>
+                  <Clock3 />
+                  {wSince}
+                </small>
+              )}
             </div>
           )
         })}

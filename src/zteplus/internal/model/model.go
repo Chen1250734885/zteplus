@@ -192,6 +192,14 @@ type WANInterfaceStatus struct {
 	TxBytesTotal uint64 `json:"tx_bytes_total"`
 	DailyRxBytes uint64 `json:"daily_rx_bytes"`
 	DailyTxBytes uint64 `json:"daily_tx_bytes"`
+	// CounterSince is the time the interface byte counters behind
+	// rx_bytes_total / tx_bytes_total started from zero (redial, interface
+	// recreation or reboot). Zero when unknown.
+	CounterSince time.Time `json:"counter_since,omitzero"`
+	// CounterSinceEstimated is set when the start instant could not be
+	// observed directly (e.g. first reading after a plugin update), meaning
+	// the counters started no later than CounterSince.
+	CounterSinceEstimated bool `json:"counter_since_estimated,omitempty"`
 }
 
 // DualWANInfo describes stock dual-WAN mode and policy metadata when detected.
@@ -248,6 +256,12 @@ type WANStatus struct {
 	UpdatedAt      time.Time            `json:"updated_at"`
 	Interfaces     []WANInterfaceStatus `json:"interfaces,omitempty"`
 	DualWAN        *DualWANInfo         `json:"dual_wan,omitempty"`
+
+	// CounterSince / CounterSinceEstimated describe the start of the
+	// aggregate WAN counter series, i.e. the latest start among the
+	// contributing interfaces (see WANInterfaceStatus).
+	CounterSince          time.Time `json:"counter_since,omitzero"`
+	CounterSinceEstimated bool      `json:"counter_since_estimated,omitempty"`
 }
 
 // AdblockStatus is the aggregate adblock state.

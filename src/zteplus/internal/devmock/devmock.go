@@ -212,7 +212,8 @@ func New() (*Backend, error) {
 	b.wan = model.WANStatus{
 		Iface: "ppp0", RxBytesTotal: 812_345_678_901, TxBytesTotal: 91_234_567_890,
 		DailyRxBytes: 18_446_744_073, DailyTxBytes: 3_221_225_472,
-		Ratio: 0.17, PCDNWindowMin: 60, PCDNThreshold: 0.8, PCDNMinUploadM: 512,
+		CounterSince: now.Add(-6*time.Hour - 42*time.Minute),
+		Ratio:        0.17, PCDNWindowMin: 60, PCDNThreshold: 0.8, PCDNMinUploadM: 512,
 		Conntrack: 428, UpdatedAt: now,
 	}
 	return b, nil

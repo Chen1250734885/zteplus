@@ -67,6 +67,12 @@ func (a *App) restoreWANDaily() {
 	if restored {
 		a.log.Printf("wan daily counters restored: date=%s rx=%d tx=%d", snap.Date, dayRx, dayTx)
 	}
+	// Counter origins are independent of the calendar day: keep the real
+	// "since" instant across a hot update on the same boot even when the day
+	// has rolled over since the checkpoint was written.
+	if a.mon.RestoreWANOrigins(snap.WANOrigins, readSystemBootID()) {
+		a.log.Printf("wan counter origins restored: %d interface(s)", len(snap.WANOrigins))
+	}
 	a.wanDailyDone = true
 }
 
@@ -139,7 +145,8 @@ func (a *App) saveWANDaily() {
 	// never overwrite it with smaller post-boot counters.
 	a.restoreWANDaily()
 	date, rx, tx := a.mon.DailyWAN()
-	if rx == 0 && tx == 0 {
+	origins := a.mon.WANOrigins()
+	if rx == 0 && tx == 0 && len(origins) == 0 {
 		return
 	}
 	a.wanDailyMu.Lock()
@@ -156,6 +163,14 @@ func (a *App) saveWANDaily() {
 		snap.WanRxAtSave, snap.WanTxAtSave = wan.RxBytesTotal, wan.TxBytesTotal
 		snap.WanIface = wan.Iface
 		snap.WanSource = readWANCounterSource(a.mon)
+	}
+	if len(origins) > 0 {
+		snap.WANOrigins = make(map[string]stewards.CounterOrigin, len(origins))
+		bootID := readSystemBootID()
+		for iface, o := range origins {
+			o.BootID = bootID
+			snap.WANOrigins[iface] = o
+		}
 	}
 	var floor int64
 	if a.store != nil {

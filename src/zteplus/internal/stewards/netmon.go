@@ -51,6 +51,35 @@ type netCounters struct{ Rx, Tx uint64 }
 
 type cpuTimes struct{ total, idle uint64 }
 
+// wanOrigin records when one WAN interface's cumulative byte counters started.
+// rx/tx hold the latest observed counter values, so a rollback (interface
+// recreation or counter reset) can be told apart from a continuous series.
+type wanOrigin struct {
+	since     time.Time
+	estimated bool
+	rx, tx    uint64
+	// hw is true when rx/tx came from the switch hardware counters instead of
+	// /proc/net/dev. The two series count different byte sets, so switching
+	// between them (e.g. a transient hardware read failure) is not a reset.
+	hw bool
+}
+
+// laterOrigin combines two origins for an aggregated total: the sum is only
+// complete from the later start, and is exact only when every interface that
+// starts last was observed to restart.
+func laterOrigin(a, b wanOrigin) wanOrigin {
+	if a.since.IsZero() || b.since.IsZero() {
+		return wanOrigin{}
+	}
+	if b.since.After(a.since) {
+		return b
+	}
+	if a.since.After(b.since) {
+		return a
+	}
+	return wanOrigin{since: a.since, estimated: a.estimated || b.estimated}
+}
+
 // Monitor maintains the 24 h 1-minute history plus 120 live 2 s samples.
 type Monitor struct {
 	Switch      *SwitchStats // optional, configured before the first Tick
@@ -64,10 +93,11 @@ type Monitor struct {
 	clockSuspect    func() bool
 	wasClockSuspect bool
 
-	lastNet  map[string]netCounters
-	lastAt   time.Time
-	haveLast bool
-	cache    wanCache
+	lastNet    map[string]netCounters
+	lastAt     time.Time
+	haveLast   bool
+	cache      wanCache
+	wanOrigins map[string]wanOrigin
 
 	samples *util.Ring[model.TrafficSample]
 	buckets *util.Ring[model.TrafficBucket]
@@ -114,11 +144,12 @@ func NewMonitor(r ProcReader, wanIface string, now func() time.Time, alert func(
 	}
 	return &Monitor{
 		r: r, pinnedIface: wanIface, wanIface: wanIface, now: now, alert: alert,
-		lastNet: map[string]netCounters{},
-		samples: util.NewRing[model.TrafficSample](120),
-		buckets: util.NewRing[model.TrafficBucket](1440),
-		pcdn:    DefaultPCDNConfig(),
-		day:     util.DayFloor(now()),
+		lastNet:    map[string]netCounters{},
+		wanOrigins: map[string]wanOrigin{},
+		samples:    util.NewRing[model.TrafficSample](120),
+		buckets:    util.NewRing[model.TrafficBucket](1440),
+		pcdn:       DefaultPCDNConfig(),
+		day:        util.DayFloor(now()),
 	}
 }
 
@@ -247,8 +278,12 @@ func (m *Monitor) Tick() model.TrafficSample {
 	}
 	primary := slots[0].Iface
 	foundUp := false
+	origins := make([]wanOrigin, 0, len(slots))
+	hwSource := !multi && cache.port.name != "" && cache.port.name == roles.wan
 	for _, sl := range slots {
-		nc := nets[sl.Iface]
+		nc, present := nets[sl.Iface]
+		origin := m.observeWANOriginLocked(sl.Iface, nc, present, hwSource && sl.Iface == slots[0].Iface, now, suspect)
+		origins = append(origins, origin)
 		var rxD, txD uint64
 		var rxB, txB int64
 		if prev, ok := m.lastNet[sl.Iface]; ok && sameSource && (dt > 0 || clockJump) {
@@ -312,6 +347,7 @@ func (m *Monitor) Tick() model.TrafficSample {
 			Role: sl.Role, Up: sl.Up, RxBps: rxB, TxBps: txB,
 			RxBytesTotal: nc.Rx, TxBytesTotal: nc.Tx,
 			DailyRxBytes: daily.RxBytes, DailyTxBytes: daily.TxBytes,
+			CounterSince: origin.since, CounterSinceEstimated: origin.estimated && !origin.since.IsZero(),
 		})
 	}
 	sampleRxDelta, sampleTxDelta := delta.Rx, delta.Tx
@@ -347,6 +383,17 @@ func (m *Monitor) Tick() model.TrafficSample {
 	sample.CPUPercent, sample.Conntrack = m.cpuPct, m.conntrack
 	m.samples.Add(sample)
 	status, alertEvt := m.wanStatusLocked(now, sample.RxBps, sample.TxBps, total)
+	// The aggregate totals are complete only from the latest start among the
+	// contributing interfaces (identical for the single-WAN case).
+	agg := wanOrigin{}
+	for i, o := range origins {
+		if i == 0 {
+			agg = o
+		} else {
+			agg = laterOrigin(agg, o)
+		}
+	}
+	status.CounterSince, status.CounterSinceEstimated = agg.since, agg.estimated && !agg.since.IsZero()
 	if multi {
 		status.Interfaces = links
 		status.DualWAN = buildDualWANInfo(meta, slots)
@@ -368,6 +415,140 @@ func (m *Monitor) Tick() model.TrafficSample {
 		alertFn(*alertEvt)
 	}
 	return sample
+}
+
+// observeWANOriginLocked tracks when the cumulative byte counters of iface
+// started. The kernel counters behind rx_bytes_total reset when the interface
+// is recreated (PPPoE redial, link flap, reboot) without an explicit event, so
+// a decrease between consecutive samples is the reliable reset signal. A first
+// reading cannot know when the counters began; it is recorded as estimated
+// ("started no later than now"). While the wall clock is unverified the
+// instant is left empty instead of recording a bogus 1970 timestamp. When the
+// interface is absent from this /proc/net/dev read (or the read failed), the
+// previous origin is kept untouched: a missing interface is not a reset.
+// hw marks counters taken from switch hardware instead of /proc/net/dev; the
+// two series cover different byte sets, so a change of source is not a reset.
+func (m *Monitor) observeWANOriginLocked(iface string, nc netCounters, present, hw bool, now time.Time, suspect bool) wanOrigin {
+	if !present {
+		return m.wanOrigins[iface]
+	}
+	if m.wanOrigins == nil {
+		m.wanOrigins = map[string]wanOrigin{}
+	}
+	prev, seen := m.wanOrigins[iface]
+	sameSource := !seen || prev.hw == hw
+	reset := sameSource && seen && (nc.Rx < prev.rx || nc.Tx < prev.tx)
+	if reset {
+		// The interface restarted (or its counters wrapped): the series begins
+		// now. While the wall clock is unverified the start stays empty and is
+		// stamped from the first trusted tick instead of recording 1970.
+		prev = wanOrigin{}
+	} else if !sameSource {
+		// Counter source switched (hardware read failure fallback and back):
+		// keep the start instant but re-baseline the saved counter values.
+		prev.rx, prev.tx, prev.hw = nc.Rx, nc.Tx, hw
+		if prev.since.IsZero() && !suspect {
+			prev.since, prev.estimated = now, true
+		}
+		m.wanOrigins[iface] = prev
+		return prev
+	}
+	prev.rx, prev.tx, prev.hw = nc.Rx, nc.Tx, hw
+	if reset && !suspect {
+		// The rollback tick is the first sample of the new series, so its
+		// start is observed directly rather than estimated.
+		prev.since, prev.estimated = now, false
+	} else if prev.since.IsZero() && !suspect {
+		// First trusted observation of a series whose real start we did not
+		// see: report it as "no later than now".
+		prev.since, prev.estimated = now, true
+	}
+	m.wanOrigins[iface] = prev
+	return prev
+}
+
+// WANOrigins returns a copy of the per-interface counter origins for
+// persistence (keyed by kernel interface name).
+func (m *Monitor) WANOrigins() map[string]CounterOrigin {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]CounterOrigin, len(m.wanOrigins))
+	for iface, o := range m.wanOrigins {
+		if o.since.IsZero() {
+			continue
+		}
+		out[iface] = CounterOrigin{Since: o.since, Estimated: o.estimated, Rx: o.rx, Tx: o.tx}
+	}
+	return out
+}
+
+// RestoreWANOrigins re-seeds per-interface counter origins from a trusted
+// previous process (e.g. a plugin hot update), so "since" survives restarts
+// instead of being reported as an estimate. A checkpoint written by another
+// boot or a different counter value is not trusted: a reboot resets the
+// kernel counters, and a changed counter means the interfaces restarted.
+func (m *Monitor) RestoreWANOrigins(origins map[string]CounterOrigin, bootID string) bool {
+	if len(origins) == 0 || (m.clockSuspect != nil && m.clockSuspect()) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	restored := false
+	for iface, o := range origins {
+		if o.Since.IsZero() || (o.BootID != "" && bootID != "" && o.BootID != bootID) {
+			continue
+		}
+		cur, ok := m.lastNet[iface]
+		if !ok || cur.Rx < o.Rx || cur.Tx < o.Tx {
+			// The interface restarted since the checkpoint (counters went
+			// backwards) or is not being sampled: do not trust the old start.
+			continue
+		}
+		if m.wanOrigins == nil {
+			m.wanOrigins = map[string]wanOrigin{}
+		}
+		m.wanOrigins[iface] = wanOrigin{since: o.Since, estimated: o.Estimated, rx: cur.Rx, tx: cur.Tx}
+		restored = true
+	}
+	if restored {
+		m.refreshOriginStatusLocked()
+	}
+	return restored
+}
+
+// refreshOriginStatusLocked updates the published status with tracked origins
+// without waiting for the next Tick (used after a restore).
+func (m *Monitor) refreshOriginStatusLocked() {
+	if len(m.lastStatus.Interfaces) > 0 {
+		for i := range m.lastStatus.Interfaces {
+			o, ok := m.wanOrigins[m.lastStatus.Interfaces[i].Iface]
+			if !ok || o.since.IsZero() {
+				m.lastStatus.Interfaces[i].CounterSince = time.Time{}
+				m.lastStatus.Interfaces[i].CounterSinceEstimated = false
+				continue
+			}
+			m.lastStatus.Interfaces[i].CounterSince = o.since
+			m.lastStatus.Interfaces[i].CounterSinceEstimated = o.estimated
+		}
+		agg := wanOrigin{}
+		for i := range m.lastStatus.Interfaces {
+			o, ok := m.wanOrigins[m.lastStatus.Interfaces[i].Iface]
+			if !ok || o.since.IsZero() {
+				agg = wanOrigin{}
+				break
+			}
+			if i == 0 {
+				agg = o
+			} else {
+				agg = laterOrigin(agg, o)
+			}
+		}
+		m.lastStatus.CounterSince, m.lastStatus.CounterSinceEstimated = agg.since, agg.estimated && !agg.since.IsZero()
+		return
+	}
+	if o, ok := m.wanOrigins[m.lastStatus.Iface]; ok && !o.since.IsZero() {
+		m.lastStatus.CounterSince, m.lastStatus.CounterSinceEstimated = o.since, o.estimated
+	}
 }
 
 func (m *Monitor) handleDayLocked(now time.Time, suspect, clockJump bool) {

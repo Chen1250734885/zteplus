@@ -13,7 +13,7 @@ import (
 
 const (
 	wanDailySnapshotVersion   = 1
-	wanDailySnapshotMaxBytes  = 1024
+	wanDailySnapshotMaxBytes  = 2048 // 今日 totals + per-WAN counter origins
 	wanDailySaveHeadroomBytes = 64 * 1024
 )
 
@@ -35,6 +35,23 @@ type WANDailySnapshot struct {
 	BootID      string `json:"boot_id,omitempty"`
 	WanIface    string `json:"wan_iface,omitempty"`
 	WanSource   string `json:"wan_source,omitempty"`
+	// WANOrigins records when each WAN interface counter series started, so a
+	// plugin hot update on the same boot can keep the real "since" instant
+	// instead of reporting it as an estimate.
+	WANOrigins map[string]CounterOrigin `json:"wan_origins,omitempty"`
+}
+
+// CounterOrigin is one WAN interface's counter start checkpoint: the start
+// instant plus the counter values at save time, used to detect whether the
+// series is still the same one when the next process starts. A reboot resets
+// the kernel counters, and a counter that went backwards means the interface
+// restarted since the checkpoint, so both invalidate the stored start.
+type CounterOrigin struct {
+	Since     time.Time `json:"since"`
+	Estimated bool      `json:"estimated,omitempty"`
+	Rx        uint64    `json:"rx"`
+	Tx        uint64    `json:"tx"`
+	BootID    string    `json:"boot_id,omitempty"`
 }
 
 // WANCounterSource returns a stable identifier for the current WAN counter

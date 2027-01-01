@@ -22,7 +22,8 @@ func TestWANDailySnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadWANDailySnapshot: %v", err)
 	}
-	if got != snap {
+	if got.Version != snap.Version || got.Date != snap.Date || got.RxBytes != snap.RxBytes ||
+		got.TxBytes != snap.TxBytes || got.SavedAt != snap.SavedAt || len(got.WANOrigins) != 0 {
 		t.Fatalf("snapshot = %+v, want %+v", got, snap)
 	}
 	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, fs.ErrNotExist) {

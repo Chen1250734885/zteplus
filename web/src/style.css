@@ -1001,6 +1001,21 @@ aside {
 }
 .wan-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .wan-scope-note { line-height: 1.6; }
+.wan-scope-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; }
+.wan-since {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+.wan-since svg { width: 13px; height: 13px; flex: none; }
+.wan-since-agg { align-self: flex-start; }
+.wan-since-card { padding-top: 2px; }
 .more-list :is(a, button) { width: 100%; min-height: 54px; display: flex; align-items: center; gap: 14px; font-size: 15px; padding: 0 10px; border-radius: 12px; text-align: left; }
 .more-list :is(a, button):is([aria-current], :hover) { background: var(--nav-active); color: var(--nav-active-text); }
 .more-list .push { width: 16px; color: var(--muted); }

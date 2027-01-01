@@ -117,3 +117,21 @@ export function formatCoverageNote(range: TrafficRange, sampledSeconds: number):
   if (h > 0) return `已采集 ${h} 小时`
   return `已采集 ${m} 分钟`
 }
+
+// formatCounterSince renders the start instant of the WAN cumulative byte
+// counters (rx_bytes_total / tx_bytes_total) reported by the router. The
+// counters are kernel interface counters: they start at zero when the WAN
+// interface is created (redial, link flap, reboot) and are not reset by a
+// plugin update. When the router could not observe the real start (first
+// reading after a plugin update), the instant is flagged as "no later than".
+export function formatCounterSince(since?: string, estimated?: boolean, now: Date = new Date()): string {
+  const raw = (since ?? '').trim()
+  if (!raw || raw.startsWith('0001-')) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const stamp = d.getFullYear() === now.getFullYear() ? `${date} ${time}` : `${d.getFullYear()}-${date} ${time}`
+  return estimated ? `累计起点不晚于 ${stamp}` : `累计自 ${stamp} 起`
+}

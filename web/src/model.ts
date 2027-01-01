@@ -34,6 +34,8 @@ export interface WANInterface {
   tx_bytes_total: number
   daily_rx_bytes: number
   daily_tx_bytes: number
+  counter_since?: string
+  counter_since_estimated?: boolean
 }
 export interface DualWANInfo {
   enabled: boolean
@@ -61,6 +63,8 @@ export interface WAN {
   tx_bytes_total: number
   daily_rx_bytes: number
   daily_tx_bytes: number
+  counter_since?: string
+  counter_since_estimated?: boolean
   upload_download_ratio: number
   pcdn_alert: boolean
   pcdn_window_minutes: number
